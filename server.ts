@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import { execSync } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
+import { HANDBOOK_FULL_TEXT, localFallbackHandbookSearch } from "./src/data/handbookContent";
 
 dotenv.config();
 
@@ -63,18 +64,125 @@ async function startServer() {
     }
   });
 
-  // Codebase ZIP export endpoint voor GitHub / Backup
+  // Codebase Backup / Export endpoint
   app.get("/api/export-zip", (_req: Request, res: Response) => {
     try {
-      const zipPath = "/tmp/cafe-in-de-molen-project.zip";
-      execSync("git archive --format=zip -o " + zipPath + " HEAD", { cwd: process.cwd() });
-      res.setHeader("Content-Type", "application/zip");
-      res.setHeader("Content-Disposition", 'attachment; filename="cafe-in-de-molen-codebase.zip"');
+      const exportPath = "/tmp/cafe-in-de-molen-codebase.tar.gz";
+      execSync("tar -czf " + exportPath + " --exclude=node_modules --exclude=dist --exclude=.git .", { cwd: process.cwd() });
+      res.setHeader("Content-Type", "application/gzip");
+      res.setHeader("Content-Disposition", 'attachment; filename="cafe-in-de-molen-codebase.tar.gz"');
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      return res.sendFile(zipPath);
+      return res.sendFile(exportPath);
     } catch (err: any) {
-      console.error("Fout bij exporteren zip:", err);
-      return res.status(500).send("Fout bij genereren van ZIP bestand.");
+      console.error("Fout bij exporteren codebase:", err);
+      return res.status(500).send("Fout bij genereren van exportbestand.");
+    }
+  });
+
+  // AI-Zoekfunctie in Praktische Richtlijnen & Werkprocedures (Gemini 3.8 Flash)
+  app.post("/api/handbook/ai-search", async (req: Request, res: Response) => {
+    try {
+      const { query } = req.body;
+      const cleanQuery = typeof query === "string" ? query.trim() : "";
+
+      if (!cleanQuery) {
+        return res.status(400).json({
+          success: false,
+          error: "Voer een zoekvraag in om te zoeken in het handboek."
+        });
+      }
+
+      // If no API key, use rich local fallback
+      if (!process.env.GEMINI_API_KEY) {
+        console.warn("[Handbook AI] Geen GEMINI_API_KEY aanwezig, fallback naar lokale kennisbank.");
+        const fallback = localFallbackHandbookSearch(cleanQuery);
+        return res.json({
+          success: true,
+          model: "local-knowledge-engine",
+          query: cleanQuery,
+          result: fallback
+        });
+      }
+
+      const ai = getGeminiClient();
+
+      const systemInstruction = `Je bent de professionele en behulpzame AI-assistent voor het personeel van Eet-Staminée "In De Molen" te Bierbeek.
+Je beantwoordt vragen van medewerkers over het officiële personeelshandboek "Praktische Richtlijnen & Werkprocedures" (Editie 2026).
+Geef altijd een direct, vriendelijk, beknopt en praktisch Nederlands antwoord.
+Baseer je UITSLUITEND op de officiële regels van In De Molen uit de onderstaande kennisbank.
+Verzin NOOIT regels die er niet in staan.
+
+OFFICIËLE KENNISBANK IN DE MOLEN:
+${HANDBOOK_FULL_TEXT}
+
+Geef een gestructureerd antwoord in JSON:
+- answer: Direct, duidelijk en behulpzaam antwoord in vlot Nederlands.
+- relevantSectionId: De ID van de meest relevante rubriek ('algemeen', 'openen', 'service', 'voordelen', 'npt', 'sluiting', 'lichtplan', 'verwarming', 'slotcontrole').
+- relevantSectionTitle: De titel van die rubriek.
+- highlightExcerpt: De exacte kernregel of het citaat uit het handboek.
+- steps: Eventuele genummerde praktische stappen of aandachtspunten (optioneel).
+- suggestedQuestions: 2 tot 3 relevante vervolgvragen die een medewerker hierover kan stellen.`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3.8-flash",
+        contents: cleanQuery,
+        config: {
+          systemInstruction,
+          temperature: 0.2,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: { type: Type.STRING, description: "Direct en behulpzaam Nederlands antwoord op de vraag." },
+              relevantSectionId: { 
+                type: Type.STRING, 
+                description: "ID van de relevante rubriek: algemeen, openen, service, voordelen, npt, sluiting, lichtplan, verwarming, slotcontrole" 
+              },
+              relevantSectionTitle: { type: Type.STRING, description: "Titel van de relevante rubriek." },
+              highlightExcerpt: { type: Type.STRING, description: "Letterlijk citaat of kernregel uit het handboek." },
+              steps: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "Praktische stappen of actiepunten."
+              },
+              suggestedQuestions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "2 tot 3 suggesties voor vervolgvragen."
+              }
+            },
+            required: ["answer", "relevantSectionId", "relevantSectionTitle", "highlightExcerpt"]
+          }
+        }
+      });
+
+      const responseText = response.text?.trim() || "";
+      let parsedResult;
+      try {
+        parsedResult = JSON.parse(responseText);
+      } catch (parseErr) {
+        console.warn("[Handbook AI] Kon JSON niet parsen, fallback naar lokale kennisbank:", parseErr);
+        parsedResult = localFallbackHandbookSearch(cleanQuery);
+      }
+
+      return res.json({
+        success: true,
+        model: "gemini-3.8-flash",
+        query: cleanQuery,
+        result: parsedResult
+      });
+
+    } catch (err: any) {
+      console.error("[Handbook AI Error]:", err);
+      const cleanQuery = typeof req.body?.query === "string" ? req.body.query.trim() : "";
+      const fallback = localFallbackHandbookSearch(cleanQuery || "algemeen");
+      return res.json({
+        success: true,
+        model: "fallback-engine",
+        query: cleanQuery,
+        result: fallback,
+        notice: "Antwoord gegenereerd via interne handboekkennisbank."
+      });
     }
   });
 

@@ -38,7 +38,9 @@ import {
   Notice,
   SwapRequest,
   ChangeLog,
-  AppSettings
+  AppSettings,
+  EmployeeNotificationPreferences,
+  getDefaultNotificationPreferences
 } from '../types';
 import { CURRENT_WEEK_NUMBER, NEXT_WEEK_NUMBER } from '../utils/weekUtils';
 import { safeStorage } from '../utils/safeStorage';
@@ -1011,3 +1013,149 @@ export function exportBackupAsJSON(data: any, fileName: string) {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+// ---------------------------------------------------------------------------
+// D. FIRESTORE ERROR HANDLING & NOTIFICATION PREFERENCES PERSISTENCE
+// ---------------------------------------------------------------------------
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
+      providerInfo: auth?.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('[Firebase Error] ', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+/**
+ * Saves employee notification preferences to Firestore with localStorage cache fallback
+ */
+export async function saveEmployeeNotificationPreferencesToCloud(
+  preferences: EmployeeNotificationPreferences
+): Promise<boolean> {
+  const path = `notification_preferences/${preferences.employeeId}`;
+  try {
+    const payload = sanitizeForFirestore({
+      ...preferences,
+      updatedAt: Date.now(),
+      formattedDate: formatDutchDateTime(Date.now())
+    });
+
+    // 1. Direct local storage cache for immediate offline responsiveness
+    safeStorage.setItem(
+      `cafe_notif_prefs_${preferences.employeeId}`,
+      JSON.stringify(payload)
+    );
+
+    // 2. Persist to Firestore collection
+    const docRef = doc(db, 'notification_preferences', preferences.employeeId);
+    await setDoc(docRef, payload, { merge: true });
+    console.log(`[Firebase] Notificatievoorkeuren opgeslagen voor medewerker ${preferences.employeeId} in Firestore.`);
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    // Even if cloud write encounters network issue, local storage ensures uninterrupted staff experience
+    return true;
+  }
+}
+
+/**
+ * Fetches employee notification preferences from Firestore with local storage fallback
+ */
+export async function fetchEmployeeNotificationPreferencesFromCloud(
+  employeeId: string
+): Promise<EmployeeNotificationPreferences> {
+  const path = `notification_preferences/${employeeId}`;
+  try {
+    const docRef = doc(db, 'notification_preferences', employeeId);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data() as EmployeeNotificationPreferences;
+      safeStorage.setItem(`cafe_notif_prefs_${employeeId}`, JSON.stringify(data));
+      return data;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  // Check localStorage cache
+  try {
+    const local = safeStorage.getItem(`cafe_notif_prefs_${employeeId}`);
+    if (local) {
+      return JSON.parse(local) as EmployeeNotificationPreferences;
+    }
+  } catch {}
+
+  // Fallback to sensible defaults
+  return getDefaultNotificationPreferences(employeeId);
+}
+
+/**
+ * Real-time listener for employee notification preferences
+ */
+export function subscribeToEmployeeNotificationPreferences(
+  employeeId: string,
+  callback: (prefs: EmployeeNotificationPreferences) => void
+): () => void {
+  const path = `notification_preferences/${employeeId}`;
+  try {
+    const docRef = doc(db, 'notification_preferences', employeeId);
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as EmployeeNotificationPreferences;
+          safeStorage.setItem(`cafe_notif_prefs_${employeeId}`, JSON.stringify(data));
+          callback(data);
+        } else {
+          callback(getDefaultNotificationPreferences(employeeId));
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return () => {};
+  }
+}
+

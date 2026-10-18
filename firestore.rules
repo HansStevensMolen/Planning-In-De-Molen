@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Allow reading and writing of availabilities, shifts, and backup archives
+    // Allow reading and writing of availabilities, shifts, employees, notification_preferences, notices, and backups
     match /{document=**} {
       allow read, write: if true;
     }

@@ -1933,16 +1933,16 @@ export default function ManagerDashboard({
               <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
                 <BookOpen size={17} className="stroke-[2.5]" />
               </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Handboek
+              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white flex items-center gap-1">
+                <span>Handboek &amp; AI ✨</span>
               </span>
             </div>
             <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Praktische Richtlijnen
+              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform flex items-center gap-1">
+                <span>Praktische Richtlijnen</span>
               </div>
               <div className="text-[10.5px] text-cyan-100 font-medium leading-tight mt-0.5">
-                Werkafspraken & checklist
+                AI-zoekfunctie &amp; sluitingslijst
               </div>
             </div>
           </button>

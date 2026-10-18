@@ -44,7 +44,8 @@ import {
   Repeat,
   Volume2,
   Bell,
-  AlertOctagon
+  AlertOctagon,
+  ClipboardList
 } from 'lucide-react';
 import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings } from '../types';
 import InDeMolenLogo from './InDeMolenLogo';
@@ -54,6 +55,8 @@ import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import StaffLogin from './StaffLogin';
 import StaffShiftAlarmModal from './StaffShiftAlarmModal';
 import OpenShiftPopUpModal from './OpenShiftPopUpModal';
+import StaffNotificationSettingsModal from './StaffNotificationSettingsModal';
+import StaffAvailabilityConfirmationModal from './StaffAvailabilityConfirmationModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { 
   isPushNotificationSupported, 
@@ -451,7 +454,8 @@ export default function StaffPortal({
   };
   
   // Tabs within Staff Portal
-  const [activeSubTab, setActiveSubTab] = useState<'rooster' | 'uren' | 'beschikbaarheid' | 'ruilen' | 'berichten' | 'collegas'>('rooster');
+  const [activeSubTab, setActiveSubTab] = useState<'rooster' | 'uren' | 'beschikbaarheid' | 'ruilen' | 'berichten' | 'collegas' | 'instellingen'>('rooster');
+  const [showNotificationSettingsModal, setShowNotificationSettingsModal] = useState<boolean>(false);
 
   // Roster week selection state
   const [selectedRosterWeek, setSelectedRosterWeek] = useState<number>(CURRENT_WEEK_NUMBER);
@@ -461,6 +465,16 @@ export default function StaffPortal({
   // Availability state: default to the first open week (CURRENT_WEEK_NUMBER + 2)
   const [selectedWeek, setSelectedWeek] = useState<number>(CURRENT_WEEK_NUMBER + 2);
   const [tempAvailability, setTempAvailability] = useState<Record<number, { status: DayAvailability['status'], notes: string, startTime?: string, endTime?: string }>>({});
+  
+  // Availability submission confirmation modal state (eenmalige bevestiging per indiening)
+  const [showAvailConfirmModal, setShowAvailConfirmModal] = useState<boolean>(false);
+  const [availConfirmData, setAvailConfirmData] = useState<{
+    weekNumber: number;
+    days: DayAvailability[];
+    submittedAt: number;
+    isRecurring?: boolean;
+    notes?: string;
+  } | null>(null);
 
   // Input states for mandatory first-login contact data entry
   const [firstLoginEmail, setFirstLoginEmail] = useState<string>('');
@@ -627,6 +641,26 @@ export default function StaffPortal({
         onUpdateAvailability(currentEmployee.id, w.weekNumber, weekDays);
       });
     }
+
+    // Bevestigingsoverzicht tonen voor vaste beschikbaarheid
+    const recDaysArray: DayAvailability[] = (recurringDays || []).map(rd => ({
+      day: rd.day,
+      status: rd.status,
+      startTime: normalizeAvailabilityTime(rd.startTime) || 'Open',
+      endTime: normalizeAvailabilityTime(rd.endTime) || 'Sluit',
+      notes: rd.notes || ''
+    }));
+
+    const confirmation = {
+      weekNumber: selectedWeek,
+      days: recDaysArray,
+      submittedAt: Date.now(),
+      isRecurring: true,
+      notes: recurringNotes || undefined
+    };
+    setAvailConfirmData(confirmation);
+    setShowAvailConfirmModal(true);
+    playAlertChime();
 
     setSuccessMsg('🔁 Je vaste beschikbaarheid is succesvol opgeslagen! In alle weken staan nu enkel jouw vaste werkdag(en) op beschikbaar.');
     setTimeout(() => setSuccessMsg(null), 6000);
@@ -897,12 +931,14 @@ export default function StaffPortal({
   const [showReminderModal, setShowReminderModal] = useState<boolean>(false);
   const [hasAutoTriggeredAlert, setHasAutoTriggeredAlert] = useState<boolean>(false);
 
-  // Notificatie wanneer de beheerder een shift heeft gewijzigd of een shift is vrijgekomen
+  // Notificatie wanneer de beheerder een shift heeft gewijzigd of een shift is vrijgekomen (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee || shiftChangeNotices.length === 0) return;
     const latestChange = shiftChangeNotices[0];
     const key = `shift_alert_notif_seen_${latestChange.id}`;
-    if (!sessionStorage.getItem(key)) {
+    const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
+    if (!alreadySeen) {
+      localStorage.setItem(key, 'true');
       sessionStorage.setItem(key, 'true');
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
@@ -918,13 +954,15 @@ export default function StaffPortal({
     }
   }, [shiftChangeNotices.length, currentEmployee?.id]);
 
-  // Notificatie wanneer de beheerder een nieuw werkrooster heeft gepubliceerd
+  // Notificatie wanneer de beheerder een nieuw werkrooster heeft gepubliceerd (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee || notices.length === 0) return;
     const latestPlanningNotice = notices.find(n => n.category === 'planning');
     if (!latestPlanningNotice) return;
     const key = `planning_publish_notif_seen_${latestPlanningNotice.id}`;
-    if (!sessionStorage.getItem(key)) {
+    const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
+    if (!alreadySeen) {
+      localStorage.setItem(key, 'true');
       sessionStorage.setItem(key, 'true');
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
@@ -940,7 +978,7 @@ export default function StaffPortal({
     }
   }, [notices, currentEmployee?.id]);
 
-  // Notificatie wanneer er een herinnering binnenkomt over ontbrekende beschikbaarheid
+  // Notificatie wanneer er een herinnering binnenkomt over ontbrekende beschikbaarheid (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee || notices.length === 0) return;
     const availNotice = notices.find(n => 
@@ -949,7 +987,9 @@ export default function StaffPortal({
     );
     if (!availNotice) return;
     const key = `avail_reminder_seen_${availNotice.id}`;
-    if (!sessionStorage.getItem(key)) {
+    const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
+    if (!alreadySeen) {
+      localStorage.setItem(key, 'true');
       sessionStorage.setItem(key, 'true');
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
@@ -965,7 +1005,7 @@ export default function StaffPortal({
     }
   }, [notices, currentEmployee?.id]);
 
-  // Automatische Push-Notificatie & Automatisch Herinneringsbericht bij diensten die binnen 24 uur of 1 uur beginnen
+  // Automatische Push-Notificatie & Automatisch Herinneringsbericht bij diensten die binnen 24 uur of 1 uur beginnen (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee) return;
 
@@ -974,8 +1014,10 @@ export default function StaffPortal({
       upcomingShifts24h.forEach(alert => {
         // Urgent 1-uur herinnering
         if (alert.isWithin1Hour && !alert.isOngoing) {
-          const sent1h = sessionStorage.getItem(`shift_1h_notif_sent_${alert.shift.id}`) === 'true';
+          const sent1h = (localStorage.getItem(`shift_1h_notif_sent_${alert.shift.id}`) === 'true') || (sessionStorage.getItem(`shift_1h_notif_sent_${alert.shift.id}`) === 'true');
           if (!sent1h) {
+            localStorage.setItem(`shift_1h_notif_sent_${alert.shift.id}`, 'true');
+            sessionStorage.setItem(`shift_1h_notif_sent_${alert.shift.id}`, 'true');
             send1HourShiftNotification(currentEmployee, alert);
           }
         }
@@ -993,9 +1035,9 @@ export default function StaffPortal({
         }
       });
 
-      // 2. Toon automatisch in-app herinneringsbericht (pop-up) eenmalig per sessie
+      // 2. Toon automatisch in-app herinneringsbericht (pop-up) eenmalig (1 keer weergeven)
       try {
-        const isDismissed = sessionStorage.getItem(`dismissed_reminder_modal_${currentEmployee.id}`);
+        const isDismissed = (localStorage.getItem(`dismissed_reminder_modal_${currentEmployee.id}`) === 'true') || (sessionStorage.getItem(`dismissed_reminder_modal_${currentEmployee.id}`) === 'true');
         if (!hasAutoTriggeredAlert && !isDismissed) {
           setShowReminderModal(true);
           setHasAutoTriggeredAlert(true);
@@ -1004,9 +1046,9 @@ export default function StaffPortal({
       } catch {}
     }
 
-    // 3. Toon automatisch openstaande shiften pop-up venster (eenmalig per sessie) als er open diensten zijn en geen 24u dienstherinnering
+    // 3. Toon automatisch openstaande shiften pop-up venster (eenmalig) als er open diensten zijn en geen 24u dienstherinnering
     try {
-      const isDismissedOpenShifts = sessionStorage.getItem(`dismissed_open_shifts_modal_${currentEmployee.id}`);
+      const isDismissedOpenShifts = (localStorage.getItem(`dismissed_open_shifts_modal_${currentEmployee.id}`) === 'true') || (sessionStorage.getItem(`dismissed_open_shifts_modal_${currentEmployee.id}`) === 'true');
       if (!isDismissedOpenShifts && availableOpenShifts.length > 0 && !showReminderModal && upcomingShifts24h.length === 0) {
         setShowOpenShiftsModal(true);
       }
@@ -1032,7 +1074,8 @@ export default function StaffPortal({
   const handleSaveFirstLogin = (e: React.FormEvent) => {
     e.preventDefault();
     if (!firstLoginEmail.trim() || !firstLoginPhone.trim()) {
-      alert('Vul a.u.b. zowel je e-mailadres als je mobiele nummer (GSM) in.');
+      setSuccessMsg('Vul a.u.b. zowel je e-mailadres als je mobiele nummer (GSM) in.');
+      setTimeout(() => setSuccessMsg(null), 5000);
       return;
     }
     onUpdateEmployee({
@@ -1064,8 +1107,29 @@ export default function StaffPortal({
     });
 
     onUpdateAvailability(activeEmployeeId, selectedWeek, daysArray);
+
+    // Bevestigingsoverzicht genereren en tonen aan personeel (1 keer direct na opslaan)
+    const confirmation = {
+      weekNumber: selectedWeek,
+      days: daysArray,
+      submittedAt: Date.now(),
+      isRecurring: false
+    };
+    setAvailConfirmData(confirmation);
+    setShowAvailConfirmModal(true);
+    playAlertChime();
+
     setSuccessMsg(`✅ Bedankt! Je beschikbaarheid voor Week ${selectedWeek} is netjes opgeslagen & veilig gesynchroniseerd!`);
     setTimeout(() => setSuccessMsg(null), 5000);
+  };
+
+  const handleCloseAvailConfirmModal = () => {
+    setShowAvailConfirmModal(false);
+    if (activeEmployeeId && availConfirmData) {
+      try {
+        localStorage.setItem(`cafe_avail_confirmed_seen_${activeEmployeeId}_w${availConfirmData.weekNumber}`, 'true');
+      } catch {}
+    }
   };
 
   const handleAcknowledgeClick = (shiftId: string) => {
@@ -1088,6 +1152,7 @@ export default function StaffPortal({
     setShowReminderModal(false);
     if (currentEmployee) {
       try {
+        localStorage.setItem(`dismissed_reminder_modal_${currentEmployee.id}`, 'true');
         sessionStorage.setItem(`dismissed_reminder_modal_${currentEmployee.id}`, 'true');
       } catch {}
     }
@@ -1245,6 +1310,15 @@ export default function StaffPortal({
             </button>
             <button
               type="button"
+              onClick={() => setShowNotificationSettingsModal(true)}
+              className="px-3.5 py-2.5 bg-white hover:bg-orange-50 text-orange-700 border-2 border-orange-200 hover:border-orange-400 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap shadow-2xs"
+              title="Beheer je notificatievoorkeuren voor WhatsApp, e-mail en smartphone alerts (Firestore)"
+            >
+              <BellRing size={14} className="stroke-[2.5] text-orange-600" />
+              <span>Notificatievoorkeuren</span>
+            </button>
+            <button
+              type="button"
               onClick={handleStaffLogout}
               className="px-3.5 py-2.5 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
               title="Log uit van dit apparaat"
@@ -1320,22 +1394,32 @@ export default function StaffPortal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await requestPushNotificationPermission();
-              setPushStatus(res);
-              if (res === 'granted') {
-                playAlertChime();
-                setSuccessMsg('🔔 Push-notificaties succesvol geactiveerd! Je ontvangt meldingen voor diensten < 24u.');
-                setTimeout(() => setSuccessMsg(null), 5000);
-              }
-            }}
-            className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
-          >
-            <BellRing size={13} />
-            <span>Notificaties Inschakelen</span>
-          </button>
+          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowNotificationSettingsModal(true)}
+              className="px-3 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-900 rounded-xl text-xs font-bold transition cursor-pointer"
+              title="Beheer al je notificatie- en berichtvoorkeuren"
+            >
+              Voorkeuren
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await requestPushNotificationPermission();
+                setPushStatus(res);
+                if (res === 'granted') {
+                  playAlertChime();
+                  setSuccessMsg('🔔 Push-notificaties succesvol geactiveerd! Je ontvangt meldingen voor diensten < 24u.');
+                  setTimeout(() => setSuccessMsg(null), 5000);
+                }
+              }}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              <BellRing size={13} />
+              <span>Notificaties Inschakelen</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1622,16 +1706,18 @@ export default function StaffPortal({
             <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 bg-amber-100 text-amber-700">
               <BookOpen size={22} className="stroke-[2.5]" />
             </div>
-            <span className="text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded-md">
-              Handboek 📖
+            <span className="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-100 to-orange-100 text-amber-950 border border-amber-300 px-2 py-0.5 rounded-md flex items-center gap-1 shadow-2xs">
+              <Sparkles size={11} className="text-amber-600" />
+              <span>AI Zoeken ✨</span>
             </span>
           </div>
           <div>
-            <h4 className="text-base font-black tracking-tight uppercase">
-              Richtlijnen
+            <h4 className="text-base font-black tracking-tight uppercase flex items-center gap-1.5">
+              <span>Richtlijnen</span>
+              <span className="text-[10px] font-black px-1.5 py-0.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-md tracking-normal">AI</span>
             </h4>
             <p className="text-xs font-medium mt-0.5 text-slate-500 line-clamp-1">
-              Huisregels &amp; afspraken
+              Handboek &amp; AI-vraagbaak
             </p>
           </div>
         </button>
@@ -1662,7 +1748,7 @@ export default function StaffPortal({
                 setSuccessMsg(null);
               }
             }}
-            className="w-full sm:w-64 bg-slate-50 hover:bg-orange-50/50 border-2 border-slate-200 focus:border-orange-500 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 focus:outline-none cursor-pointer shadow-2xs"
+            className="w-full sm:w-72 bg-slate-50 hover:bg-orange-50/50 border-2 border-slate-200 focus:border-orange-500 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 focus:outline-none cursor-pointer shadow-2xs"
           >
             <option value="rooster">📅 Planning</option>
             <option value="beschikbaarheid">✨ Beschikbaarheden</option>
@@ -1670,7 +1756,8 @@ export default function StaffPortal({
             <option value="ruilen">🔄 Ruilen</option>
             <option value="berichten">📢 Berichten {unreadNoticesCount > 0 ? `(${unreadNoticesCount} nieuw)` : ''}</option>
             <option value="collegas">👥 Collega's</option>
-            <option value="richtlijnen">📖 Richtlijnen</option>
+            <option value="richtlijnen">✨ Praktische Richtlijnen &amp; AI-Zoeken</option>
+            <option value="instellingen">⚙️ Notificatie-instellingen (WhatsApp / E-mail)</option>
           </select>
         </div>
       </div>
@@ -4447,6 +4534,22 @@ export default function StaffPortal({
         </div>
       )}
 
+      {/* 5. INSTELLINGENPANEEL: NOTIFICATIEVOORKEUREN (WHATSAPP, E-MAIL, PUSH) & FIRESTORE OPSLAG */}
+      {activeSubTab === 'instellingen' && currentEmployee && (
+        <div className="space-y-4">
+          <StaffNotificationSettingsModal
+            inline={true}
+            employee={currentEmployee}
+            onClose={() => setActiveSubTab('rooster')}
+            onOpenEditProfile={handleOpenEditMyProfile}
+            onSuccessNotification={(msg) => {
+              setSuccessMsg(msg);
+              setTimeout(() => setSuccessMsg(null), 6000);
+            }}
+          />
+        </div>
+      )}
+
       {/* MODAL: COLLEAGUE CONTACT DETAILS ("BIJ DOORKLIKKEN TELEFOONNUMMER OF LINK NAAR FACEBOOK") */}
       {selectedColleagueForModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs font-sans">
@@ -5038,6 +5141,20 @@ export default function StaffPortal({
         onClose={() => setShowHandbookModal(false)}
         initialSection={handbookInitialSection}
       />
+
+      {/* Persoonlijke Notificatie- & Communicatievoorkeuren Modal (WhatsApp, E-mail, Push & Firestore) */}
+      {showNotificationSettingsModal && currentEmployee && (
+        <StaffNotificationSettingsModal
+          isOpen={showNotificationSettingsModal}
+          onClose={() => setShowNotificationSettingsModal(false)}
+          employee={currentEmployee}
+          onOpenEditProfile={handleOpenEditMyProfile}
+          onSuccessNotification={(msg) => {
+            setSuccessMsg(msg);
+            setTimeout(() => setSuccessMsg(null), 6000);
+          }}
+        />
+      )}
 
     </div>
   );

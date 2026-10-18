@@ -24,8 +24,26 @@ import {
   Square,
   KeyRound,
   DoorClosed,
-  RotateCcw
+  RotateCcw,
+  Bot,
+  Loader2,
+  ArrowRight,
+  MessageSquare,
+  HelpCircle,
+  Zap,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Copy,
+  Check
 } from 'lucide-react';
+import { 
+  HANDBOOK_SECTIONS, 
+  HANDBOOK_SUGGESTION_QUESTIONS, 
+  AISearchResult, 
+  localFallbackHandbookSearch 
+} from '../data/handbookContent';
 
 interface StaffHandbookModalProps {
   isOpen: boolean;
@@ -41,8 +59,138 @@ export default function StaffHandbookModal({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSection, setActiveSection] = useState<string>(initialSection);
   const [completedChecklistItems, setCompletedChecklistItems] = useState<{ [key: string]: boolean }>({});
+  
+  // AI Zoekfunctie State
+  const [searchMode, setSearchMode] = useState<'ai' | 'text'>('ai');
+  const [aiQuery, setAiQuery] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResult, setAiResult] = useState<AISearchResult | null>(null);
+  const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+
+  const toggleListening = () => {
+    setSpeechError(null);
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setSpeechError("Spraakherkenning is niet beschikbaar in deze browser. Typ je vraag in het zoekveld.");
+      setTimeout(() => setSpeechError(null), 4000);
+      return;
+    }
+
+    if (isListening) {
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRec();
+      recognition.lang = 'nl-BE';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => setIsListening(true);
+      recognition.onend = () => setIsListening(false);
+      recognition.onerror = (e: any) => {
+        console.warn("Speech recognition error:", e);
+        setIsListening(false);
+        if (e.error === 'not-allowed') {
+          setSpeechError("Microfoontoegang geweigerd. Geef toestemming in je browser.");
+          setTimeout(() => setSpeechError(null), 4000);
+        }
+      };
+
+      recognition.onresult = (event: any) => {
+        const transcript = event.results?.[0]?.[0]?.transcript;
+        if (transcript) {
+          setAiQuery(transcript);
+          setSearchMode('ai');
+          handleAiSearch(transcript);
+        }
+      };
+
+      recognition.start();
+    } catch (err) {
+      console.warn("Speech recognition start failed:", err);
+      setIsListening(false);
+    }
+  };
+
+  const toggleSpeakAnswer = () => {
+    if (!('speechSynthesis' in window) || !aiResult) return;
+    if (isSpeaking) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(aiResult.answer);
+    utterance.lang = 'nl-BE';
+    utterance.rate = 1.0;
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+    setIsSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleCopyAnswer = () => {
+    if (!aiResult) return;
+    const textToCopy = `${aiResult.answer}\n\nOfficieel citaat: "${aiResult.highlightExcerpt}"\nRubriek: ${aiResult.relevantSectionTitle} (Handboek In De Molen)`;
+    navigator.clipboard.writeText(textToCopy);
+    setCopiedAnswer(true);
+    setTimeout(() => setCopiedAnswer(false), 2500);
+  };
 
   if (!isOpen) return null;
+
+  const handleAiSearch = async (questionToAsk?: string) => {
+    const q = (questionToAsk || aiQuery || searchQuery).trim();
+    if (!q) return;
+
+    setAiQuery(q);
+    setSearchMode('ai');
+    setAiLoading(true);
+    setAiResult(null);
+
+    try {
+      const response = await fetch('/api/handbook/ai-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q })
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP error ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (data.success && data.result) {
+        setAiResult(data.result);
+      } else {
+        setAiResult(localFallbackHandbookSearch(q));
+      }
+    } catch (err) {
+      console.warn('[Handbook AI] Fetch error, fallback naar lokale zoekmotor:', err);
+      setAiResult(localFallbackHandbookSearch(q));
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const jumpToSection = (sectionId: string) => {
+    setActiveSection('all');
+    setHighlightedSectionId(sectionId);
+    setTimeout(() => {
+      const el = document.getElementById(`section-${sectionId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 150);
+    setTimeout(() => {
+      setHighlightedSectionId(null);
+    }, 5000);
+  };
 
   const toggleChecklistItem = (id: string) => {
     setCompletedChecklistItems(prev => ({
@@ -53,6 +201,33 @@ export default function StaffHandbookModal({
 
   const resetChecklist = () => {
     setCompletedChecklistItems({});
+  };
+
+  const matchesTextFilter = (sectionId: string): boolean => {
+    if (searchMode === 'ai' || !searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase().trim();
+    switch (sectionId) {
+      case 'algemeen':
+        return 'algemeen afspraken taakverdeling toog toogbeleid kassa bestellingen gerechten allergie planning beschikbaarheden buiten shift'.includes(q);
+      case 'openen':
+        return 'openen zaak muziek verwarming vaten acide kraan citroenen appelsienen doeken wasbakken becharein afwasmachine menu zaal'.includes(q);
+      case 'service':
+        return 'service tijdens shift barregels drank drankklaarmaking warme frisdrank flesbieren tapbieren glazen tappen ijs citroen appelsien sterke dranken aperol spritz cava wijn cocktail polo gsm oortjes 21:30 chips'.includes(q);
+      case 'voordelen':
+        return 'eten voordelen personeelsvoordelen drankafspraken alcohol personeelstarief 50% korting maaltijd shift pauze cash'.includes(q);
+      case 'npt':
+        return 'npt niet-prioritaire taken onderhoud proactief bierkaartjes suiker peper zout ketchup chips broodhoek glazenleggers sanitair koffiehoek bestek stoelen tafels'.includes(q);
+      case 'sluiting':
+        return 'sluiting checklist goede sluiting timing opruim tafels stoelen koffiemachine frigo asbakken vaatwasser javel stella kranen azijn kassa kassablad enveloppe luifels handdoeken'.includes(q);
+      case 'lichtplan':
+        return 'lichtplan licht lichten spots knoplocaties toog lusters toilet tafel buitenverlichting raamkozijnen zaaltje achterhuis tuinterras wagon sorteerkot keuken'.includes(q);
+      case 'verwarming':
+        return 'verwarming nacht thermostaat cafe uit wagon achterhuis toilet thermostatische kraan koude temperatuur'.includes(q);
+      case 'slotcontrole':
+        return 'slotcontrole slot controle veiligheid koelcellen achterdeur sleutel schuiframen voordeur keukenlicht keukendeur trekken'.includes(q);
+      default:
+        return true;
+    }
   };
 
   const sections = [
@@ -99,60 +274,348 @@ export default function StaffHandbookModal({
           </button>
         </div>
 
-        {/* Search & Section Quick Filter */}
-        <div className="py-3 border-b border-slate-100 shrink-0 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="relative w-full sm:w-80">
-            <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Zoek in het handboek (bijv. Aperol, kassa, sluiting, licht)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500"
-            />
+        {/* Search Mode Toggle & Input */}
+        <div className="py-3 border-b border-slate-100 shrink-0 space-y-2.5">
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
+            {/* Search form */}
+            <form 
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleAiSearch();
+              }}
+              className="relative flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+            >
+              <div className="relative flex-1">
+                {searchMode === 'ai' ? (
+                  <Sparkles size={16} className="absolute left-3.5 top-3 text-amber-500 animate-pulse" />
+                ) : (
+                  <Search size={16} className="absolute left-3.5 top-3 text-slate-400" />
+                )}
+                <input
+                  type="text"
+                  placeholder={
+                    searchMode === 'ai' 
+                      ? (isListening ? "Aan het luisteren... stel je vraag..." : "Stel een vraag aan de AI (bijv. 'Hoe maak ik Aperol Spritz?', 'Wat doe ik bij sluiting?')...")
+                      : "Filter op trefwoord (bijv. Aperol, kassa, sluiting, licht)..."
+                  }
+                  value={searchMode === 'ai' ? aiQuery : searchQuery}
+                  onChange={(e) => {
+                    if (searchMode === 'ai') {
+                      setAiQuery(e.target.value);
+                    } else {
+                      setSearchQuery(e.target.value);
+                    }
+                  }}
+                  className={`w-full pl-10 pr-36 py-2.5 bg-slate-50 border-2 rounded-2xl text-xs font-bold text-slate-800 placeholder:text-slate-400 focus:outline-none transition ${
+                    isListening
+                      ? 'border-red-500 bg-red-50/50 ring-2 ring-red-400/30'
+                      : searchMode === 'ai' 
+                        ? 'border-amber-300 focus:border-amber-500 bg-amber-50/20' 
+                        : 'border-slate-200 focus:border-orange-500'
+                  }`}
+                />
+                
+                {/* Clear button */}
+                {(searchMode === 'ai' ? aiQuery : searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (searchMode === 'ai') {
+                        setAiQuery('');
+                        setAiResult(null);
+                      } else {
+                        setSearchQuery('');
+                      }
+                    }}
+                    className="absolute right-30 top-2.5 text-slate-400 hover:text-slate-600 p-1 rounded-full cursor-pointer transition hover:bg-slate-200"
+                    title="Veld leegmaken"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+
+                {/* Voice Input (Microphone) button */}
+                {searchMode === 'ai' && (
+                  <button
+                    type="button"
+                    onClick={toggleListening}
+                    className={`absolute right-23 top-2 p-1.5 rounded-xl transition cursor-pointer ${
+                      isListening
+                        ? 'bg-red-500 text-white animate-pulse shadow-md shadow-red-500/30'
+                        : 'text-slate-400 hover:text-amber-600 hover:bg-amber-100/60'
+                    }`}
+                    title={isListening ? "Luisteren stoppen" : "Stel je vraag via microfoon (spraakherkenning)"}
+                  >
+                    {isListening ? <MicOff size={15} /> : <Mic size={15} />}
+                  </button>
+                )}
+
+                {/* Search submit button */}
+                <button
+                  type="submit"
+                  disabled={aiLoading || !(searchMode === 'ai' ? aiQuery.trim() : searchQuery.trim())}
+                  className="absolute right-2 top-1.5 px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 active:scale-95 text-white rounded-xl text-[11px] font-black uppercase tracking-tight shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  {aiLoading ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
+                  <span>{aiLoading ? 'Zoeken...' : 'Vraag AI'}</span>
+                </button>
+
+                {speechError && (
+                  <div className="absolute left-0 -bottom-6 z-20 text-[10.5px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-2.5 py-0.5 rounded-lg flex items-center gap-1 shadow-xs animate-in fade-in">
+                    <AlertCircle size={12} className="text-amber-600 shrink-0" />
+                    <span>{speechError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Mode Toggle Pills */}
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-2xl border border-slate-200 shrink-0 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setSearchMode('ai')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer flex items-center gap-1.5 ${
+                    searchMode === 'ai'
+                      ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Sparkles size={12} className={searchMode === 'ai' ? 'text-amber-100' : 'text-amber-500'} />
+                  <span>✨ AI Vraagbaak</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSearchMode('text')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer flex items-center gap-1.5 ${
+                    searchMode === 'text'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Search size={12} />
+                  <span>Tekstfilter</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Quick Section Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => { setActiveSection('all'); setSearchQuery(''); }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 ${
+                  activeSection === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Volledig Handboek
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveSection('sluiting'); setSearchQuery(''); }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 flex items-center gap-1 ${
+                  activeSection === 'sluiting'
+                    ? 'bg-orange-600 text-white'
+                    : 'bg-orange-50 text-orange-950 border border-orange-200 hover:bg-orange-100'
+                }`}
+              >
+                <ClipboardList size={13} />
+                <span>Sluitingschecklist</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveSection('slotcontrole'); setSearchQuery(''); }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 flex items-center gap-1 ${
+                  activeSection === 'slotcontrole'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-rose-50 text-rose-950 border border-rose-200 hover:bg-rose-100'
+                }`}
+              >
+                <Lock size={13} />
+                <span>Slotcontrole</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 text-xs">
-            <button
-              type="button"
-              onClick={() => setActiveSection('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 ${
-                activeSection === 'all'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              Volledig Handboek
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection('sluiting')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 flex items-center gap-1 ${
-                activeSection === 'sluiting'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-orange-50 text-orange-950 border border-orange-200 hover:bg-orange-100'
-              }`}
-            >
-              <ClipboardList size={13} />
-              <span>Sluitingschecklist</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSection('slotcontrole')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer shrink-0 flex items-center gap-1 ${
-                activeSection === 'slotcontrole'
-                  ? 'bg-red-600 text-white'
-                  : 'bg-rose-50 text-rose-950 border border-rose-200 hover:bg-rose-100'
-              }`}
-            >
-              <Lock size={13} />
-              <span>Slotcontrole</span>
-            </button>
+          {/* Quick AI Suggestion Chips */}
+          <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 text-[11px] no-scrollbar">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 shrink-0 flex items-center gap-1">
+              <Sparkles size={11} className="text-amber-500" />
+              <span>Snelle AI Vragen:</span>
+            </span>
+            {HANDBOOK_SUGGESTION_QUESTIONS.map((sug, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleAiSearch(sug)}
+                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200 rounded-xl font-bold whitespace-nowrap transition cursor-pointer shadow-2xs active:scale-95 shrink-0"
+              >
+                {sug}
+              </button>
+            ))}
           </div>
         </div>
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto py-4 space-y-6 text-slate-800 text-xs leading-relaxed pr-1">
+          {/* AI Search Loading State */}
+          {aiLoading && (
+            <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-200 rounded-3xl p-6 text-center space-y-3 animate-pulse">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/20 text-amber-600 flex items-center justify-center">
+                <Bot size={26} className="animate-bounce" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="font-black text-sm uppercase tracking-tight text-amber-950 flex items-center justify-center gap-2">
+                  <Sparkles size={15} className="text-amber-500" />
+                  <span>In De Molen AI doorzoekt het handboek...</span>
+                </h4>
+                <p className="text-xs text-amber-800 font-medium">
+                  Gemini 3.8 Flash formuleert een accuraat antwoord specifiek afgestemd op de procedures van In De Molen.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* AI Search Result Card */}
+          {aiResult && !aiLoading && (
+            <div className="bg-gradient-to-br from-amber-50/90 via-white to-orange-50/80 border-2 border-amber-300 rounded-3xl p-4 sm:p-5 shadow-md space-y-3.5 animate-in fade-in zoom-in-95 duration-200">
+              <div className="flex items-start justify-between gap-3 border-b border-amber-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Sparkles size={20} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">
+                        In De Molen AI Antwoord
+                      </span>
+                      <span className="text-[9px] font-black uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-200">
+                        ✓ Gemini 3.8 Flash
+                      </span>
+                    </div>
+                    <h4 className="font-extrabold text-xs text-slate-900 mt-1">
+                      Vraag: "{aiQuery}"
+                    </h4>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Voorlezen via Web Speech API */}
+                  {'speechSynthesis' in window && (
+                    <button
+                      type="button"
+                      onClick={toggleSpeakAnswer}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition flex items-center gap-1 cursor-pointer ${
+                        isSpeaking
+                          ? 'bg-amber-500 text-white border-amber-600 animate-pulse'
+                          : 'bg-white hover:bg-amber-50 text-slate-700 border-amber-200'
+                      }`}
+                      title={isSpeaking ? "Stop met voorlezen" : "Lees antwoord hardop voor"}
+                    >
+                      {isSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                      <span className="hidden sm:inline">{isSpeaking ? 'Stop' : 'Voorlezen'}</span>
+                    </button>
+                  )}
+
+                  {/* Kopiëren */}
+                  <button
+                    type="button"
+                    onClick={handleCopyAnswer}
+                    className="px-2.5 py-1 bg-white hover:bg-amber-50 text-slate-700 border border-amber-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                    title="Kopieer antwoord naar klembord"
+                  >
+                    {copiedAnswer ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                    <span className="hidden sm:inline">{copiedAnswer ? 'Gekopieerd!' : 'Kopiëren'}</span>
+                  </button>
+
+                  {/* Sluiten */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSpeaking) window.speechSynthesis.cancel();
+                      setIsSpeaking(false);
+                      setAiResult(null);
+                    }}
+                    className="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+                    title="Sluit AI antwoord"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+
+              {/* The Answer */}
+              <div className="text-xs sm:text-sm text-slate-800 leading-relaxed font-semibold bg-white p-3.5 rounded-2xl border border-amber-100 shadow-2xs">
+                {aiResult.answer}
+              </div>
+
+              {/* Steps if any */}
+              {aiResult.steps && aiResult.steps.length > 0 && (
+                <div className="bg-amber-50/60 rounded-2xl p-3 sm:p-3.5 border border-amber-200 space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-950 block">
+                    📋 Stappenplan &amp; Aandachtspunten:
+                  </span>
+                  <ul className="space-y-1.5 text-xs">
+                    {aiResult.steps.map((step, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <span className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center text-[10px] font-black shrink-0 mt-0.5 shadow-2xs">
+                          {idx + 1}
+                        </span>
+                        <span className="font-medium text-slate-800 pt-0.5">{step}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Highlight Excerpt Quote */}
+              {aiResult.highlightExcerpt && (
+                <div className="bg-orange-50/70 p-3 rounded-2xl border border-orange-200 text-xs text-orange-950 flex items-start gap-2.5">
+                  <Lightbulb size={16} className="text-orange-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-black text-[10px] uppercase block text-orange-850">
+                      Letterlijke richtlijn uit het handboek:
+                    </span>
+                    <span className="italic font-medium text-slate-800 block mt-0.5">"{aiResult.highlightExcerpt}"</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Jump to Section Button & Follow-ups */}
+              <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => jumpToSection(aiResult.relevantSectionId)}
+                  className="px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <BookOpen size={14} />
+                  <span>👉 Ga naar rubriek in handboek</span>
+                  <ArrowRight size={13} />
+                </button>
+
+                {/* Follow-up question chips */}
+                {aiResult.suggestedQuestions && aiResult.suggestedQuestions.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto text-[11px] no-scrollbar">
+                    <span className="text-[10px] text-slate-500 font-bold uppercase shrink-0">Vervolgvragen:</span>
+                    {aiResult.suggestedQuestions.map((q, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleAiSearch(q)}
+                        className="px-2.5 py-1 bg-white hover:bg-amber-100 text-slate-700 hover:text-amber-900 border border-slate-200 hover:border-amber-300 rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Quick jump menu when viewing all */}
           {activeSection === 'all' && !searchQuery && (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-200">
@@ -181,8 +644,13 @@ export default function StaffHandbookModal({
           )}
 
           {/* 1. Algemene Afspraken & Taakverdeling */}
-          {(activeSection === 'all' || activeSection === 'algemeen') && (
-            <section id="section-algemeen" className="bg-slate-50 rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-3">
+          {(activeSection === 'all' || activeSection === 'algemeen') && matchesTextFilter('algemeen') && (
+            <section 
+              id="section-algemeen" 
+              className={`bg-slate-50 rounded-2xl p-4 sm:p-5 border space-y-3 transition-all duration-300 ${
+                highlightedSectionId === 'algemeen' ? 'ring-4 ring-orange-500 shadow-xl border-orange-500 scale-[1.01]' : 'border-slate-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-blue-900 border-b border-slate-200 pb-2">
                 <ShieldCheck size={20} className="text-blue-600 shrink-0" />
                 <h4 className="text-sm font-black uppercase tracking-tight">
@@ -227,8 +695,13 @@ export default function StaffHandbookModal({
           )}
 
           {/* 2. Openen van de Zaak */}
-          {(activeSection === 'all' || activeSection === 'openen') && (
-            <section id="section-openen" className="bg-emerald-50/50 rounded-2xl p-4 sm:p-5 border border-emerald-200 space-y-3">
+          {(activeSection === 'all' || activeSection === 'openen') && matchesTextFilter('openen') && (
+            <section 
+              id="section-openen" 
+              className={`bg-emerald-50/50 rounded-2xl p-4 sm:p-5 border space-y-3 transition-all duration-300 ${
+                highlightedSectionId === 'openen' ? 'ring-4 ring-orange-500 shadow-xl border-orange-500 scale-[1.01]' : 'border-emerald-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-emerald-950 border-b border-emerald-200 pb-2">
                 <Clock size={20} className="text-emerald-700 shrink-0" />
                 <h4 className="text-sm font-black uppercase tracking-tight">
@@ -265,8 +738,13 @@ export default function StaffHandbookModal({
           )}
 
           {/* 3. Tijdens de Shift & Barregels */}
-          {(activeSection === 'all' || activeSection === 'service') && (
-            <section id="section-service" className="bg-amber-50/50 rounded-2xl p-4 sm:p-5 border border-amber-200 space-y-4">
+          {(activeSection === 'all' || activeSection === 'service') && matchesTextFilter('service') && (
+            <section 
+              id="section-service" 
+              className={`bg-amber-50/50 rounded-2xl p-4 sm:p-5 border space-y-4 transition-all duration-300 ${
+                highlightedSectionId === 'service' ? 'ring-4 ring-orange-500 shadow-xl border-orange-500 scale-[1.01]' : 'border-amber-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-amber-950 border-b border-amber-200 pb-2">
                 <Wine size={20} className="text-amber-700 shrink-0" />
                 <h4 className="text-sm font-black uppercase tracking-tight">
@@ -355,8 +833,13 @@ export default function StaffHandbookModal({
           )}
 
           {/* 4. Eten & Personeelsvoordelen */}
-          {(activeSection === 'all' || activeSection === 'voordelen') && (
-            <section id="section-voordelen" className="bg-purple-50/50 rounded-2xl p-4 sm:p-5 border border-purple-200 space-y-3">
+          {(activeSection === 'all' || activeSection === 'voordelen') && matchesTextFilter('voordelen') && (
+            <section 
+              id="section-voordelen" 
+              className={`bg-purple-50/50 rounded-2xl p-4 sm:p-5 border space-y-3 transition-all duration-300 ${
+                highlightedSectionId === 'voordelen' ? 'ring-4 ring-orange-500 shadow-xl border-orange-500 scale-[1.01]' : 'border-purple-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-purple-950 border-b border-purple-200 pb-2">
                 <Utensils size={20} className="text-purple-700 shrink-0" />
                 <h4 className="text-sm font-black uppercase tracking-tight">
@@ -392,8 +875,13 @@ export default function StaffHandbookModal({
           )}
 
           {/* 5. Niet-Prioritaire Taken (NPT's) */}
-          {(activeSection === 'all' || activeSection === 'npt') && (
-            <section id="section-npt" className="bg-cyan-50/50 rounded-2xl p-4 sm:p-5 border border-cyan-200 space-y-3">
+          {(activeSection === 'all' || activeSection === 'npt') && matchesTextFilter('npt') && (
+            <section 
+              id="section-npt" 
+              className={`bg-cyan-50/50 rounded-2xl p-4 sm:p-5 border space-y-3 transition-all duration-300 ${
+                highlightedSectionId === 'npt' ? 'ring-4 ring-orange-500 shadow-xl border-orange-500 scale-[1.01]' : 'border-cyan-200'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-cyan-950 border-b border-cyan-200 pb-2">
                 <Sparkles size={20} className="text-cyan-700 shrink-0" />
                 <h4 className="text-sm font-black uppercase tracking-tight">

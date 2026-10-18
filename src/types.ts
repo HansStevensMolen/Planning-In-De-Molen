@@ -214,3 +214,36 @@ export interface ScheduleTemplate {
   updatedAt?: number;
   isBuiltIn?: boolean; // Systeemsjabloon of door beheerder aangemaakt
 }
+
+export interface EmployeeNotificationPreferences {
+  employeeId: string;
+  // WhatsApp kanaal
+  whatsappNewShifts: boolean; // 'stuur WhatsApp voor nieuwe diensten'
+  whatsappShiftChanges: boolean; // 'stuur WhatsApp voor wijzigingen'
+  whatsappFreedShifts: boolean; // 'stuur WhatsApp bij vrijgekomen open diensten'
+  whatsappReminders24h: boolean; // 'stuur WhatsApp herinnering 24u vóór dienst'
+  // E-mail kanaal
+  emailNewShifts: boolean; // 'stuur e-mail voor nieuwe diensten / nieuw weekrooster'
+  emailShiftChanges: boolean; // 'stuur e-mail voor wijzigingen'
+  emailSwapUpdates: boolean; // 'stuur e-mail bij updates van ruilverzoeken'
+  // Push- & Browsernotificaties
+  pushUrgentReminders: boolean; // 'stuur push-notificatie op smartphone (< 24u voor dienst)'
+  pushOpenShifts: boolean; // 'stuur push-notificatie bij openstaande diensten'
+  // Metadata
+  updatedAt?: number;
+  formattedDate?: string;
+}
+
+export const getDefaultNotificationPreferences = (employeeId: string): EmployeeNotificationPreferences => ({
+  employeeId,
+  whatsappNewShifts: true,
+  whatsappShiftChanges: true,
+  whatsappFreedShifts: true,
+  whatsappReminders24h: true,
+  emailNewShifts: true,
+  emailShiftChanges: true,
+  emailSwapUpdates: true,
+  pushUrgentReminders: true,
+  pushOpenShifts: true,
+  updatedAt: Date.now()
+});
