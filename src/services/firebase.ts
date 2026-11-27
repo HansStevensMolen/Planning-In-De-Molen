@@ -81,6 +81,77 @@ googleProvider.setCustomParameters({
 
 export { app, db, auth, googleProvider };
 
+const QUOTA_STORAGE_KEY = 'cafe_firestore_write_quota_day';
+let writeQuotaExceededInMemory = false;
+const quotaListeners = new Set<(exceeded: boolean) => void>();
+
+function getUtcDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function isQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const code = typeof error === 'object' && error !== null ? (error as any).code : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'resource-exhausted' ||
+    /quota.*exceeded|resource-exhausted/i.test(msg)
+  );
+}
+
+export function isWriteQuotaPaused(): boolean {
+  if (writeQuotaExceededInMemory) return true;
+  try {
+    const storedDay = safeStorage.getItem(QUOTA_STORAGE_KEY);
+    if (storedDay && storedDay === getUtcDayKey()) {
+      writeQuotaExceededInMemory = true;
+      return true;
+    }
+    if (storedDay && storedDay !== getUtcDayKey()) {
+      safeStorage.removeItem(QUOTA_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+export function markWriteQuotaExceeded(): void {
+  const alreadyMarked = writeQuotaExceededInMemory;
+  writeQuotaExceededInMemory = true;
+  try {
+    safeStorage.setItem(QUOTA_STORAGE_KEY, getUtcDayKey());
+  } catch {
+    // ignore
+  }
+  if (!alreadyMarked) {
+    console.warn('[Firebase] Dagelijkse Firestore schrijflimiet bereikt. Wijzigingen worden lokaal opgeslagen tot reset.');
+    quotaListeners.forEach(cb => {
+      try { cb(true); } catch {}
+    });
+  }
+}
+
+export function resetWriteQuotaGuard(): void {
+  writeQuotaExceededInMemory = false;
+  try {
+    safeStorage.removeItem(QUOTA_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  quotaListeners.forEach(cb => {
+    try { cb(false); } catch {}
+  });
+}
+
+export function subscribeToWriteQuotaStatus(callback: (exceeded: boolean) => void): () => void {
+  quotaListeners.add(callback);
+  callback(isWriteQuotaPaused());
+  return () => {
+    quotaListeners.delete(callback);
+  };
+}
+
 /**
  * Validate connection to Firestore on boot as per Firestore skill instructions
  */
@@ -90,6 +161,10 @@ export async function testConnection(): Promise<boolean> {
     console.log('[Firebase] Cloud Firestore connection verified.');
     return true;
   } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+      return false;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.warn('[Firebase] Client is offline or Firestore is initializing.');
       return false;
@@ -180,29 +255,35 @@ export async function saveAvailabilityToCloudAndBackup(
     source
   };
 
-  try {
-    // 1. Save to active availabilities doc: key by week_employee
-    const activeDocRef = doc(db, 'availabilities', `w${availability.weekNumber}_${availability.employeeId}`);
-    const activePayload = sanitizeForFirestore({
-      id: availability.id || `av_${now}`,
-      employeeId: availability.employeeId,
-      weekNumber: availability.weekNumber,
-      days: cleanDays,
-      employeeName,
-      department,
-      lastUpdated: now,
-      formattedDate
-    });
-    await setDoc(activeDocRef, activePayload, { merge: true });
+  if (!isWriteQuotaPaused()) {
+    try {
+      // 1. Save to active availabilities doc: key by week_employee
+      const activeDocRef = doc(db, 'availabilities', `w${availability.weekNumber}_${availability.employeeId}`);
+      const activePayload = sanitizeForFirestore({
+        id: availability.id || `av_${now}`,
+        employeeId: availability.employeeId,
+        weekNumber: availability.weekNumber,
+        days: cleanDays,
+        employeeName,
+        department,
+        lastUpdated: now,
+        formattedDate
+      });
+      await setDoc(activeDocRef, activePayload, { merge: true });
 
-    // 2. Write an immutable historical backup record in 'availability_backups'
-    const backupDocRef = doc(db, 'availability_backups', backupId);
-    const backupPayload = sanitizeForFirestore(backupRecord);
-    await setDoc(backupDocRef, backupPayload);
+      // 2. Write an immutable historical backup record in 'availability_backups'
+      const backupDocRef = doc(db, 'availability_backups', backupId);
+      const backupPayload = sanitizeForFirestore(backupRecord);
+      await setDoc(backupDocRef, backupPayload);
 
-    console.log(`[Firebase] Availability and backup saved successfully for ${employeeName} (W${availability.weekNumber})`);
-  } catch (error) {
-    console.error('[Firebase] Error saving availability backup to Firestore:', error);
+      console.log(`[Firebase] Availability and backup saved successfully for ${employeeName} (W${availability.weekNumber})`);
+    } catch (error) {
+      if (isQuotaError(error)) {
+        markWriteQuotaExceeded();
+      } else {
+        console.error('[Firebase] Error saving availability backup to Firestore:', error);
+      }
+    }
   }
 
   // Also maintain in safeStorage as immediate fallback
@@ -313,13 +394,19 @@ export async function createScheduleBackupInCloud(
     autoGenerated
   };
 
-  try {
-    const backupDocRef = doc(db, 'schedule_backups', backupId);
-    const sanitizedBackup = sanitizeForFirestore(backup);
-    await setDoc(backupDocRef, sanitizedBackup);
-    console.log(`[Firebase] Schedule backup created: ${backupId} (${targetShifts.length} shifts)`);
-  } catch (error) {
-    console.error('[Firebase] Error creating schedule backup in Firestore:', error);
+  if (!isWriteQuotaPaused()) {
+    try {
+      const backupDocRef = doc(db, 'schedule_backups', backupId);
+      const sanitizedBackup = sanitizeForFirestore(backup);
+      await setDoc(backupDocRef, sanitizedBackup);
+      console.log(`[Firebase] Schedule backup created: ${backupId} (${targetShifts.length} shifts)`);
+    } catch (error) {
+      if (isQuotaError(error)) {
+        markWriteQuotaExceeded();
+      } else {
+        console.error('[Firebase] Error creating schedule backup in Firestore:', error);
+      }
+    }
   }
 
   // Also save to safeStorage archive
@@ -365,6 +452,7 @@ export async function fetchScheduleBackupsFromCloud(): Promise<ScheduleBackup[]>
  * Saves the active shifts list to Firestore.
  */
 export async function saveShiftsToCloud(shifts: Shift[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const activeScheduleRef = doc(db, 'current_schedule', 'active_shifts');
     const sanitizedPayload = sanitizeForFirestore({
@@ -375,7 +463,37 @@ export async function saveShiftsToCloud(shifts: Shift[]): Promise<void> {
     await setDoc(activeScheduleRef, sanitizedPayload);
     console.log(`[Firebase] Saved ${shifts.length} shifts to Firestore.`);
   } catch (error) {
-    console.warn('[Firebase] Could not save active shifts to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save active shifts to Firestore:', error);
+    }
+  }
+}
+
+export interface CloudFetchResult<T> {
+  ok: boolean;
+  data: T | null;
+}
+
+/**
+ * Fetches active shifts from Firestore with fetch-status awareness.
+ */
+export async function fetchShiftsFromCloudWithStatus(): Promise<CloudFetchResult<Shift[]>> {
+  try {
+    const docRef = doc(db, 'current_schedule', 'active_shifts');
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      if (Array.isArray(data?.shifts)) {
+        return { ok: true, data: data.shifts as Shift[] };
+      }
+    }
+    return { ok: true, data: null };
+  } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
+    console.warn('[Firebase] Could not fetch active shifts from Firestore:', error);
+    return { ok: false, data: null };
   }
 }
 
@@ -383,19 +501,8 @@ export async function saveShiftsToCloud(shifts: Shift[]): Promise<void> {
  * Fetches active shifts from Firestore.
  */
 export async function fetchShiftsFromCloud(): Promise<Shift[] | null> {
-  try {
-    const docRef = doc(db, 'current_schedule', 'active_shifts');
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      if (Array.isArray(data?.shifts)) {
-        return data.shifts as Shift[];
-      }
-    }
-  } catch (error) {
-    console.warn('[Firebase] Could not fetch active shifts from Firestore:', error);
-  }
-  return null;
+  const res = await fetchShiftsFromCloudWithStatus();
+  return res.data;
 }
 
 /**
@@ -412,6 +519,7 @@ export function subscribeToCloudShifts(callback: (shifts: Shift[]) => void): () 
         }
       }
     }, (error) => {
+      if (isQuotaError(error)) markWriteQuotaExceeded();
       console.warn('[Firebase] subscribeToCloudShifts listener error:', error);
     });
   } catch (error) {
@@ -425,6 +533,7 @@ export function subscribeToCloudShifts(callback: (shifts: Shift[]) => void): () 
 // ---------------------------------------------------------------------------
 
 export async function saveEmployeesToCloud(employees: Employee[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const cleanEmployees = deduplicateEmployees(employees);
     const docRef = doc(db, 'team', 'employees_list');
@@ -435,34 +544,23 @@ export async function saveEmployeesToCloud(employees: Employee[]): Promise<void>
     });
     await setDoc(docRef, sanitizedPayload);
     console.log(`[Firebase] Saved ${cleanEmployees.length} employees to team/employees_list.`);
-
-    // Also sync individual documents in background batches of 25
-    try {
-      for (let i = 0; i < cleanEmployees.length; i += 25) {
-        const chunk = cleanEmployees.slice(i, i + 25);
-        const batch = writeBatch(db);
-        chunk.forEach(e => {
-          const empDocRef = doc(db, 'employees', e.id);
-          batch.set(empDocRef, sanitizeForFirestore(e), { merge: true });
-        });
-        await batch.commit();
-      }
-    } catch (batchErr) {
-      console.warn('[Firebase] Warning syncing individual employee docs:', batchErr);
-    }
   } catch (error) {
-    console.warn('[Firebase] Could not save employees to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save employees to Firestore:', error);
+    }
   }
 }
 
-export async function fetchEmployeesFromCloud(): Promise<Employee[] | null> {
+export async function fetchEmployeesFromCloudWithStatus(): Promise<CloudFetchResult<Employee[]>> {
   try {
     const docRef = doc(db, 'team', 'employees_list');
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       const data = docSnap.data();
       if (Array.isArray(data?.employees) && data.employees.length > 0) {
-        return data.employees as Employee[];
+        return { ok: true, data: data.employees as Employee[] };
       }
     }
 
@@ -472,13 +570,20 @@ export async function fetchEmployeesFromCloud(): Promise<Employee[] | null> {
       const list: Employee[] = [];
       empCol.forEach(d => list.push(d.data() as Employee));
       if (list.length > 0) {
-        return list;
+        return { ok: true, data: list };
       }
     }
+    return { ok: true, data: null };
   } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
     console.warn('[Firebase] Could not fetch employees from Firestore:', error);
+    return { ok: false, data: null };
   }
-  return null;
+}
+
+export async function fetchEmployeesFromCloud(): Promise<Employee[] | null> {
+  const res = await fetchEmployeesFromCloudWithStatus();
+  return res.data;
 }
 
 export function subscribeToCloudEmployees(callback: (employees: Employee[]) => void): () => void {
@@ -505,17 +610,9 @@ export function subscribeToCloudEmployees(callback: (employees: Employee[]) => v
  * Updates both the individual employee record and the centralized employees_list.
  */
 export async function saveEmployeeAvatarToCloud(employeeId: string, avatarUrl: string | null): Promise<boolean> {
+  if (isWriteQuotaPaused()) return false;
   try {
-    // 1. Update individual employee doc
-    const empDocRef = doc(db, 'employees', employeeId);
-    await setDoc(empDocRef, sanitizeForFirestore({
-      id: employeeId,
-      avatarUrl: avatarUrl || null,
-      avatarUpdatedAt: Date.now(),
-      avatarUpdatedAtFormatted: formatDutchDateTime()
-    }), { merge: true });
-
-    // 2. Also update in the team/employees_list document
+    // Update in the team/employees_list document (single write)
     const listDocRef = doc(db, 'team', 'employees_list');
     const snap = await getDoc(listDocRef);
     if (snap.exists()) {
@@ -537,7 +634,11 @@ export async function saveEmployeeAvatarToCloud(employeeId: string, avatarUrl: s
     console.log(`[Firebase] Successfully updated avatar in cloud for employee: ${employeeId}`);
     return true;
   } catch (error) {
-    console.error('[Firebase] Failed to save avatar to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.error('[Firebase] Failed to save avatar to Firestore:', error);
+    }
     return false;
   }
 }
@@ -547,6 +648,7 @@ export async function saveEmployeeAvatarToCloud(employeeId: string, avatarUrl: s
 // ---------------------------------------------------------------------------
 
 export async function saveNoticesToCloud(notices: Notice[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const docRef = doc(db, 'bulletin', 'notices_list');
     const sanitizedPayload = sanitizeForFirestore({
@@ -555,7 +657,11 @@ export async function saveNoticesToCloud(notices: Notice[]): Promise<void> {
     });
     await setDoc(docRef, sanitizedPayload);
   } catch (error) {
-    console.warn('[Firebase] Could not save notices to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save notices to Firestore:', error);
+    }
   }
 }
 
@@ -598,6 +704,7 @@ export function subscribeToCloudNotices(callback: (notices: Notice[]) => void): 
 // ---------------------------------------------------------------------------
 
 export async function saveSwapRequestsToCloud(swapRequests: SwapRequest[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const docRef = doc(db, 'schedule_requests', 'swaps_list');
     const sanitizedPayload = sanitizeForFirestore({
@@ -606,7 +713,11 @@ export async function saveSwapRequestsToCloud(swapRequests: SwapRequest[]): Prom
     });
     await setDoc(docRef, sanitizedPayload);
   } catch (error) {
-    console.warn('[Firebase] Could not save swap requests to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save swap requests to Firestore:', error);
+    }
   }
 }
 
@@ -649,6 +760,7 @@ export function subscribeToCloudSwapRequests(callback: (swaps: SwapRequest[]) =>
 // ---------------------------------------------------------------------------
 
 export async function saveAllAvailabilitiesToCloud(availabilities: EmployeeAvailability[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const docRef = doc(db, 'planning_data', 'all_availabilities');
     const sanitizedPayload = sanitizeForFirestore({
@@ -657,17 +769,23 @@ export async function saveAllAvailabilitiesToCloud(availabilities: EmployeeAvail
     });
     await setDoc(docRef, sanitizedPayload);
   } catch (error) {
-    console.warn('[Firebase] Could not save all availabilities to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save all availabilities to Firestore:', error);
+    }
   }
 }
 
-export async function fetchAllAvailabilitiesFromCloud(): Promise<EmployeeAvailability[] | null> {
+export async function fetchAllAvailabilitiesFromCloudWithStatus(): Promise<CloudFetchResult<EmployeeAvailability[]>> {
   const map = new Map<string, EmployeeAvailability>();
+  let anySucceeded = false;
 
   // 1. Fetch individual docs from collection `availabilities` (primary resilient storage)
   try {
     const colRef = collection(db, 'availabilities');
     const snapshot = await getDocs(colRef);
+    anySucceeded = true;
     snapshot.forEach(docSnap => {
       const data = docSnap.data();
       if (data.employeeId && data.weekNumber) {
@@ -683,6 +801,7 @@ export async function fetchAllAvailabilitiesFromCloud(): Promise<EmployeeAvailab
       }
     });
   } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
     console.warn('[Firebase] Could not fetch from availabilities collection:', error);
   }
 
@@ -690,6 +809,7 @@ export async function fetchAllAvailabilitiesFromCloud(): Promise<EmployeeAvailab
   try {
     const docRef = doc(db, 'planning_data', 'all_availabilities');
     const docSnap = await getDoc(docRef);
+    anySucceeded = true;
     if (docSnap.exists()) {
       const data = docSnap.data();
       if (Array.isArray(data?.availabilities)) {
@@ -704,13 +824,19 @@ export async function fetchAllAvailabilitiesFromCloud(): Promise<EmployeeAvailab
       }
     }
   } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
     console.warn('[Firebase] Could not fetch all availabilities doc from Firestore:', error);
   }
 
   if (map.size > 0) {
-    return Array.from(map.values());
+    return { ok: true, data: Array.from(map.values()) };
   }
-  return null;
+  return { ok: anySucceeded, data: null };
+}
+
+export async function fetchAllAvailabilitiesFromCloud(): Promise<EmployeeAvailability[] | null> {
+  const res = await fetchAllAvailabilitiesFromCloudWithStatus();
+  return res.data;
 }
 
 /**
@@ -893,6 +1019,7 @@ export function subscribeToCloudAllAvailabilities(callback: (availabilities: Emp
 // ---------------------------------------------------------------------------
 
 export async function saveLogsToCloud(logs: ChangeLog[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
   try {
     const docRef = doc(db, 'audit', 'activity_logs');
     const sanitizedPayload = sanitizeForFirestore({
@@ -901,7 +1028,11 @@ export async function saveLogsToCloud(logs: ChangeLog[]): Promise<void> {
     });
     await setDoc(docRef, sanitizedPayload);
   } catch (error) {
-    console.warn('[Firebase] Could not save logs to Firestore:', error);
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save logs to Firestore:', error);
+    }
   }
 }
 
@@ -926,6 +1057,9 @@ export async function fetchLogsFromCloud(): Promise<ChangeLog[] | null> {
 // ---------------------------------------------------------------------------
 
 export async function saveAppSettingsToCloud(settings: Partial<AppSettings>): Promise<void> {
+  const current = getLocalAppSettings();
+  safeStorage.setItem('cafe_app_settings', JSON.stringify({ ...current, ...settings }));
+  if (isWriteQuotaPaused()) return;
   try {
     const docRef = doc(db, 'settings', 'general');
     const payload = sanitizeForFirestore({
@@ -933,13 +1067,12 @@ export async function saveAppSettingsToCloud(settings: Partial<AppSettings>): Pr
       updatedAt: Date.now()
     });
     await setDoc(docRef, payload, { merge: true });
-    // Cache locally
-    const current = getLocalAppSettings();
-    safeStorage.setItem('cafe_app_settings', JSON.stringify({ ...current, ...settings }));
   } catch (error) {
-    console.warn('[Firebase] Could not save app settings to Firestore:', error);
-    const current = getLocalAppSettings();
-    safeStorage.setItem('cafe_app_settings', JSON.stringify({ ...current, ...settings }));
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      console.warn('[Firebase] Could not save app settings to Firestore:', error);
+    }
   }
 }
 
@@ -1085,14 +1218,22 @@ export async function saveEmployeeNotificationPreferencesToCloud(
       JSON.stringify(payload)
     );
 
+    if (isWriteQuotaPaused()) {
+      return true;
+    }
+
     // 2. Persist to Firestore collection
     const docRef = doc(db, 'notification_preferences', preferences.employeeId);
     await setDoc(docRef, payload, { merge: true });
     console.log(`[Firebase] Notificatievoorkeuren opgeslagen voor medewerker ${preferences.employeeId} in Firestore.`);
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-    // Even if cloud write encounters network issue, local storage ensures uninterrupted staff experience
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+    // Even if cloud write encounters network/quota issue, local storage ensures uninterrupted staff experience
     return true;
   }
 }

@@ -35,9 +35,11 @@ import {
   createScheduleBackupInCloud,
   saveShiftsToCloud,
   fetchShiftsFromCloud,
+  fetchShiftsFromCloudWithStatus,
   subscribeToCloudShifts,
   saveEmployeesToCloud,
   fetchEmployeesFromCloud,
+  fetchEmployeesFromCloudWithStatus,
   subscribeToCloudEmployees,
   saveNoticesToCloud,
   fetchNoticesFromCloud,
@@ -47,6 +49,7 @@ import {
   subscribeToCloudSwapRequests,
   saveAllAvailabilitiesToCloud,
   fetchAllAvailabilitiesFromCloud,
+  fetchAllAvailabilitiesFromCloudWithStatus,
   subscribeToCloudAllAvailabilities,
   saveLogsToCloud,
   fetchLogsFromCloud,
@@ -55,7 +58,9 @@ import {
   fetchAppSettingsFromCloud,
   subscribeToAppSettings,
   getLocalAppSettings,
-  restoreFullTeamAndAvailabilitiesFromCloudArchive
+  restoreFullTeamAndAvailabilitiesFromCloudArchive,
+  subscribeToWriteQuotaStatus,
+  resetWriteQuotaGuard
 } from './services/firebase';
 import { AppSettings } from './types';
 import { CURRENT_WEEK_NUMBER, getWeekMeta } from './utils/weekUtils';
@@ -309,14 +314,28 @@ export default function App() {
 
   // Global App Settings (e.g. Availability Submissions enabled/locked by manager)
   const [appSettings, setAppSettings] = useState<AppSettings>(() => getLocalAppSettings());
+  const [appSettingsLoadedFromCloud, setAppSettingsLoadedFromCloud] = useState<boolean>(false);
+  const [writeQuotaExceeded, setWriteQuotaExceeded] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsubQuota = subscribeToWriteQuotaStatus((exceeded) => {
+      setWriteQuotaExceeded(exceeded);
+    });
+    return () => unsubQuota();
+  }, []);
 
   // Subscribe to live App Settings from Firestore
   useEffect(() => {
-    fetchAppSettingsFromCloud().then(settings => {
-      if (settings) setAppSettings(settings);
-    });
+    fetchAppSettingsFromCloud()
+      .then(settings => {
+        if (settings) setAppSettings(settings);
+      })
+      .finally(() => {
+        setAppSettingsLoadedFromCloud(true);
+      });
     const unsubscribe = subscribeToAppSettings((newSettings) => {
       setAppSettings(newSettings);
+      setAppSettingsLoadedFromCloud(true);
     });
     return () => unsubscribe();
   }, []);
@@ -369,9 +388,14 @@ export default function App() {
   // ⏰ Automatische Herinneringsfunctie voor medewerkers die beschikbaarheid nog niet hebben ingevuld:
   // Wordt automatisch uitgevoerd op de dag dat de planning wordt opgesteld (woensdag, 2 weken vooraf).
   useEffect(() => {
+    // Wait until cloud appSettings are loaded so lastAutoReminderRunDate is known
+    if (!appSettingsLoadedFromCloud) return;
     // Controleren of automatische herinneringen ingeschakeld zijn (standaard true)
     if (appSettings.autoAvailabilityRemindersEnabled === false) return;
     if (employees.length <= 1 || availabilities.length === 0) return;
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    if (localStorage.getItem('cafe_last_auto_reminder_date') === todayStr) return;
 
     const checkResult = checkUpcomingAvailabilityReminders(employees, availabilities, appSettings);
     const { isReminderDay, alreadyRunToday, missingEmployees, targetWeekNumber } = checkResult;
@@ -379,8 +403,8 @@ export default function App() {
     // Alleen uitvoeren als het vandaag de opsteldag is (woensdag) en nog niet eerder vandaag is gedraaid
     if (isReminderDay && !alreadyRunToday && missingEmployees.length > 0) {
       console.log(`[AutoReminder] Woensdag planningsdag gedetecteerd voor Week ${targetWeekNumber}. Versturen van herinneringen naar ${missingEmployees.length} medewerkers...`);
+      localStorage.setItem('cafe_last_auto_reminder_date', todayStr);
 
-      const todayStr = new Date().toISOString().split('T')[0];
       const now = Date.now();
 
       // 1. Groepsoproep op het prikbord
@@ -416,7 +440,7 @@ export default function App() {
         `Woensdag-planningsdag: herinneringsnotificaties automatisch klaargezet voor ${missingEmployees.length} medewerkers voor Week ${targetWeekNumber}`
       );
     }
-  }, [appSettings.autoAvailabilityRemindersEnabled, appSettings.lastAutoReminderRunDate, employees.length, availabilities.length]);
+  }, [appSettingsLoadedFromCloud, appSettings.autoAvailabilityRemindersEnabled, appSettings.lastAutoReminderRunDate, employees.length, availabilities.length]);
 
   // Sync to localStorage
   useEffect(() => {
@@ -451,22 +475,26 @@ export default function App() {
     async function loadCloudDataOnBoot() {
       try {
         const [
-          cloudEmployees,
-          cloudShifts,
-          cloudAvailabilities,
+          employeesRes,
+          shiftsRes,
+          availsRes,
           cloudNotices,
           cloudSwaps,
           cloudLogs
         ] = await Promise.all([
-          fetchEmployeesFromCloud(),
-          fetchShiftsFromCloud(),
-          fetchAllAvailabilitiesFromCloud(),
+          fetchEmployeesFromCloudWithStatus(),
+          fetchShiftsFromCloudWithStatus(),
+          fetchAllAvailabilitiesFromCloudWithStatus(),
           fetchNoticesFromCloud(),
           fetchSwapRequestsFromCloud(),
           fetchLogsFromCloud()
         ]);
 
         if (!isMounted) return;
+
+        const cloudEmployees = employeesRes.data;
+        const cloudShifts = shiftsRes.data;
+        const cloudAvailabilities = availsRes.data;
 
         let hasDataInCloud = false;
 
@@ -475,6 +503,8 @@ export default function App() {
 
         if (cloudEmployees && cloudEmployees.length > 1) {
           const { cleanEmployees, idRemap } = mergeAndDeduplicateTeam(INITIAL_EMPLOYEES, cloudEmployees);
+          const sorted = sortEmployeesByFirstName(cleanEmployees);
+          const needsTeamCloudUpdate = idRemap.size > 0 || sorted.length !== cloudEmployees.length;
 
           if (idRemap.size > 0) {
             console.log(`[Firestore Boot] Succesvol ${idRemap.size} dubbele personeelsrecords opgeschoond en samengevoegd.`);
@@ -488,13 +518,15 @@ export default function App() {
             }
           }
 
-          const sorted = sortEmployeesByFirstName(cleanEmployees);
           setEmployees(sorted);
-          saveEmployeesToCloud(sorted);
           localStorage.setItem('cafe_employees', JSON.stringify(sorted));
+          // Only write back to Firestore if merge/dedup actually modified the team list
+          if (needsTeamCloudUpdate) {
+            saveEmployeesToCloud(sorted);
+          }
           hasDataInCloud = true;
-        } else if (INITIAL_EMPLOYEES.length > 1) {
-          // If cloud has <= 1 employee, restore our complete team with full data immediately
+        } else if (employeesRes.ok && INITIAL_EMPLOYEES.length > 1) {
+          // Only seed if the cloud read succeeded and the team list was genuinely missing
           const restoredTeam = sortEmployeesByFirstName(deduplicateEmployees(INITIAL_EMPLOYEES));
           setEmployees(restoredTeam);
           saveEmployeesToCloud(restoredTeam);
@@ -503,13 +535,13 @@ export default function App() {
 
         if (currentShifts && currentShifts.length > 0) {
           setShifts(currentShifts);
-          hasDataInCloud = true;
+          if (cloudShifts) hasDataInCloud = true;
         }
 
-        if (currentAvails && currentAvails.length > 0) {
-          setAvailabilities(currentAvails);
+        if (cloudAvailabilities && cloudAvailabilities.length > 0) {
+          setAvailabilities(cloudAvailabilities);
           hasDataInCloud = true;
-        } else if (INITIAL_AVAILABILITIES.length > 0) {
+        } else if (availsRes.ok && INITIAL_AVAILABILITIES.length > 0 && (!currentAvails || currentAvails.length === 0)) {
           setAvailabilities(INITIAL_AVAILABILITIES);
           saveAllAvailabilitiesToCloud(INITIAL_AVAILABILITIES);
           hasDataInCloud = true;
@@ -525,8 +557,8 @@ export default function App() {
           setLogs(cloudLogs);
         }
 
-        // If Cloud Firestore is empty on boot, seed initial state so team members see data immediately
-        if (!hasDataInCloud) {
+        // Only seed initial state if reads succeeded and Cloud Firestore is genuinely empty
+        if (!hasDataInCloud && employeesRes.ok && shiftsRes.ok && availsRes.ok) {
           console.log('[Firestore] Seeding initial data to Cloud...');
           await Promise.all([
             saveEmployeesToCloud(employees),
@@ -593,6 +625,7 @@ export default function App() {
   }, []);
 
   const handleForceCloudSync = async () => {
+    resetWriteQuotaGuard();
     setCloudSyncStatus('syncing');
     try {
       await Promise.all([
@@ -1659,12 +1692,20 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowShareModal(true)}
-              className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl text-[11px] font-black uppercase text-emerald-800 transition flex items-center space-x-1.5 cursor-pointer"
-              title="Google Cloud Firestore Real-time verbinding actief • Klik voor details en directe link"
+              className={`px-3 py-1.5 border rounded-xl text-[11px] font-black uppercase transition flex items-center space-x-1.5 cursor-pointer ${
+                writeQuotaExceeded
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
+                  : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
+              }`}
+              title={
+                writeQuotaExceeded
+                  ? 'Dagelijkse Firestore schrijflimiet bereikt — wijzigingen worden lokaal opgeslagen'
+                  : 'Google Cloud Firestore Real-time verbinding actief • Klik voor details en directe link'
+              }
             >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span className="hidden sm:inline">Cloud Live</span>
-              <Cloud size={13} className="text-emerald-700" />
+              <span className={`w-2 h-2 rounded-full shrink-0 ${writeQuotaExceeded ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
+              <span className="hidden sm:inline">{writeQuotaExceeded ? 'Lokaal (Quota)' : 'Cloud Live'}</span>
+              <Cloud size={13} className={writeQuotaExceeded ? 'text-amber-700' : 'text-emerald-700'} />
             </button>
 
             {/* Cloud Archive Restore Button */}

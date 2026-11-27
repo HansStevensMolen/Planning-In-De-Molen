@@ -1,7 +1,7 @@
 import { ScheduleTemplate, TemplateShift, Shift, Employee, EmployeeAvailability, Department } from '../types';
 import { safeStorage } from './safeStorage';
 import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
-import { db } from '../services/firebase';
+import { db, isWriteQuotaPaused, isQuotaError, markWriteQuotaExceeded } from '../services/firebase';
 import { canEmployeeWorkSluitOrHulpsluit } from './employeeSortUtils';
 import { getEffectiveEmployeeAvailability } from './weekUtils';
 
@@ -166,11 +166,17 @@ export async function saveTemplate(template: ScheduleTemplate): Promise<Schedule
   safeStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
 
   // Async save naar Firestore
-  try {
-    const docRef = doc(db, 'schedule_templates', template.id);
-    await setDoc(docRef, template, { merge: true });
-  } catch (err) {
-    console.warn('[Firebase] Kon sjabloon niet naar cloud opslaan:', err);
+  if (!isWriteQuotaPaused()) {
+    try {
+      const docRef = doc(db, 'schedule_templates', template.id);
+      await setDoc(docRef, template, { merge: true });
+    } catch (err) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded();
+      } else {
+        console.warn('[Firebase] Kon sjabloon niet naar cloud opslaan:', err);
+      }
+    }
   }
 
   return updated;
@@ -184,11 +190,17 @@ export async function deleteTemplate(templateId: string): Promise<ScheduleTempla
   const updated = current.filter(t => t.id !== templateId);
   safeStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
 
-  try {
-    const docRef = doc(db, 'schedule_templates', templateId);
-    await deleteDoc(docRef);
-  } catch (err) {
-    console.warn('[Firebase] Kon sjabloon niet uit cloud verwijderen:', err);
+  if (!isWriteQuotaPaused()) {
+    try {
+      const docRef = doc(db, 'schedule_templates', templateId);
+      await deleteDoc(docRef);
+    } catch (err) {
+      if (isQuotaError(err)) {
+        markWriteQuotaExceeded();
+      } else {
+        console.warn('[Firebase] Kon sjabloon niet uit cloud verwijderen:', err);
+      }
+    }
   }
 
   return updated;
