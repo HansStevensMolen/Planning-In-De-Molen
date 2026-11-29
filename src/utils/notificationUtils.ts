@@ -274,7 +274,7 @@ export function generateOutlookWebUrl(employee: Employee, shift: Shift, weekNumb
   return `https://outlook.live.com/calendar/0/deeplink/compose?subject=${subject}&body=${body}&location=${location}&startdt=${startDt}&enddt=${endDt}`;
 }
 
-export const PUBLIC_APP_URL = 'https://ais-pre-m2somphks3peywsj3udb6b-287536891405.europe-west3.run.app';
+export const PUBLIC_APP_URL = 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app';
 
 export function getShareableAppUrl(): string {
   if (typeof window !== 'undefined') {

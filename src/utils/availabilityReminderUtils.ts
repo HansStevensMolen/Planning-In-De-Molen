@@ -127,7 +127,7 @@ export function createGroupAvailabilityReminderNotice(
 export function generateAvailabilityReminderWhatsAppText(
   employee: Employee,
   targetWeekNumber: number,
-  appUrl: string = 'https://ais-pre-m2somphks3peywsj3udb6b-287536891405.europe-west3.run.app'
+  appUrl: string = 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app'
 ): string {
   const meta = getWeekMeta(targetWeekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';

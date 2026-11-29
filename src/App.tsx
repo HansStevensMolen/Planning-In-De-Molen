@@ -104,9 +104,9 @@ const DAYS_OF_WEEK = [
 
 const SHARED_APP_URL = typeof window !== 'undefined'
   ? (window.location.hostname.includes('ais-dev')
-      ? 'https://ais-pre-m2somphks3peywsj3udb6b-287536891405.europe-west3.run.app'
+      ? 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app'
       : window.location.origin)
-  : 'https://ais-pre-m2somphks3peywsj3udb6b-287536891405.europe-west3.run.app';
+  : 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app';
 
 export default function App() {
   // Load state from localStorage or fallback to defaults (with intelligent field merging and strict deduplication)
