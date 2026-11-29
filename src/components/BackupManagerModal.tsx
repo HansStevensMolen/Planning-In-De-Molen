@@ -16,6 +16,7 @@ import {
   googleProvider
 } from '../services/firebase';
 import { signInWithPopup, signOut, User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { 
   Database, 
   CloudCheck, 
@@ -163,8 +164,19 @@ export default function BackupManagerModal({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err: any) {
-      console.error('Google Sign-in error:', err);
-      setAuthError(err.message || 'Kon niet inloggen met Google.');
+      const code = err?.code || '';
+      if (code === 'auth/unauthorized-domain' || String(err?.message || '').includes('auth/unauthorized-domain')) {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        console.warn('[Firebase Auth] Domein niet geautoriseerd voor Google Sign-in:', currentHost);
+        setAuthError(
+          `Het huidige domein (${currentHost}) is nog niet geautoriseerd in Firebase-project "${firebaseConfig.projectId}". Voeg dit domein toe bij Firebase Console → Authentication → Settings → Authorized domains, of koppel een nieuw Firebase-project onder je eigen account.`
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Het Google-inlogvenster is gesloten voordat het inloggen was voltooid.');
+      } else {
+        console.warn('Google Sign-in warning:', err);
+        setAuthError(err?.message || 'Kon niet inloggen met Google.');
+      }
     }
   };
 
@@ -730,7 +742,7 @@ export default function BackupManagerModal({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                   <div className="bg-slate-800/80 p-3.5 rounded-2xl border border-slate-700">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block">Database Project</span>
-                    <span className="text-xs font-mono font-bold text-orange-400">gen-lang-client-0036186270</span>
+                    <span className="text-xs font-mono font-bold text-orange-400">{firebaseConfig.projectId}</span>
                   </div>
                   <div className="bg-slate-800/80 p-3.5 rounded-2xl border border-slate-700">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block">Beschikbaarheden Backups</span>

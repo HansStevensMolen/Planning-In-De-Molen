@@ -81,7 +81,7 @@ googleProvider.setCustomParameters({
 
 export { app, db, auth, googleProvider };
 
-const QUOTA_STORAGE_KEY = 'cafe_firestore_write_quota_day';
+const QUOTA_STORAGE_KEY = `cafe_firestore_write_quota_day_${firebaseConfig.firestoreDatabaseId || firebaseConfig.projectId}`;
 let writeQuotaExceededInMemory = false;
 const quotaListeners = new Set<(exceeded: boolean) => void>();
 

@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0036186270",
-  "appId": "1:231850273821:web:d0e0bba4f0ee181b1faaf4",
-  "apiKey": "AIzaSyDaZE8wBjerVVCEUW2d-iuDOLKOIY7QpGM",
-  "authDomain": "gen-lang-client-0036186270.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-cafplanningcommu-8a93431d-de5b-4bc1-8e7e-faeaec947c1c",
-  "storageBucket": "gen-lang-client-0036186270.firebasestorage.app",
-  "messagingSenderId": "231850273821",
+  "projectId": "planning-in-de-molen",
+  "appId": "1:140730969604:web:b66bcd6b2ee680d704cf51",
+  "apiKey": "AIzaSyCf5vzUOO8UQhKOLof3jWrgSSuFxR2S-Z8",
+  "authDomain": "planning-in-de-molen.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-planningindemole-05181db6-016d-428c-a2c1-091555ae8775",
+  "storageBucket": "planning-in-de-molen.firebasestorage.app",
+  "messagingSenderId": "140730969604",
   "measurementId": "",
-  "oAuthClientId": "231850273821-4ncfpcgt6rbng1h7t5pj3dij46uqcmvi.apps.googleusercontent.com",
+  "oAuthClientId": "140730969604-3scpot46c8sg34rhqd6d6n3368c512d9.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

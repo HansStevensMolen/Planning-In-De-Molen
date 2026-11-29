@@ -525,12 +525,9 @@ export default function App() {
             saveEmployeesToCloud(sorted);
           }
           hasDataInCloud = true;
-        } else if (employeesRes.ok && INITIAL_EMPLOYEES.length > 1) {
-          // Only seed if the cloud read succeeded and the team list was genuinely missing
+        } else if (employeesRes.ok && employees.length <= 1 && INITIAL_EMPLOYEES.length > 1) {
           const restoredTeam = sortEmployeesByFirstName(deduplicateEmployees(INITIAL_EMPLOYEES));
           setEmployees(restoredTeam);
-          saveEmployeesToCloud(restoredTeam);
-          hasDataInCloud = true;
         }
 
         if (currentShifts && currentShifts.length > 0) {
@@ -543,8 +540,6 @@ export default function App() {
           hasDataInCloud = true;
         } else if (availsRes.ok && INITIAL_AVAILABILITIES.length > 0 && (!currentAvails || currentAvails.length === 0)) {
           setAvailabilities(INITIAL_AVAILABILITIES);
-          saveAllAvailabilitiesToCloud(INITIAL_AVAILABILITIES);
-          hasDataInCloud = true;
         }
 
         if (cloudNotices && cloudNotices.length > 0) {
@@ -557,13 +552,18 @@ export default function App() {
           setLogs(cloudLogs);
         }
 
-        // Only seed initial state if reads succeeded and Cloud Firestore is genuinely empty
+        // Only seed initial/local state if reads succeeded and Cloud Firestore is genuinely empty
         if (!hasDataInCloud && employeesRes.ok && shiftsRes.ok && availsRes.ok) {
           console.log('[Firestore] Seeding initial data to Cloud...');
+          const seedEmployees = employees.length > 1
+            ? employees
+            : sortEmployeesByFirstName(deduplicateEmployees(INITIAL_EMPLOYEES));
+          const seedShifts = currentShifts && currentShifts.length > 0 ? currentShifts : INITIAL_SHIFTS;
+          const seedAvails = currentAvails && currentAvails.length > 0 ? currentAvails : INITIAL_AVAILABILITIES;
           await Promise.all([
-            saveEmployeesToCloud(employees),
-            saveShiftsToCloud(shifts),
-            saveAllAvailabilitiesToCloud(availabilities),
+            saveEmployeesToCloud(seedEmployees),
+            saveShiftsToCloud(seedShifts),
+            saveAllAvailabilitiesToCloud(seedAvails),
             saveNoticesToCloud(notices),
             saveSwapRequestsToCloud(swapRequests),
             saveLogsToCloud(logs)
