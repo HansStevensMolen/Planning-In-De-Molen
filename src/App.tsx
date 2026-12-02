@@ -7,28 +7,22 @@ import {
   INITIAL_LOGS,
   INITIAL_AVAILABILITIES
 } from './data/mockData';
-import { Employee, Shift, Notice, SwapRequest, SwapCandidate, ChangeLog, EmployeeAvailability, DayAvailability } from './types';
+import { Employee, Shift, Notice, SwapRequest, SwapCandidate, ChangeLog, EmployeeAvailability, DayAvailability, WorkedHoursEntry, ManagerWorkLogEntry } from './types';
 import ManagerDashboard from './components/ManagerDashboard';
 import StaffPortal from './components/StaffPortal';
 import InDeMolenLogo from './components/InDeMolenLogo';
+import { formatDurationCompact, getISOWeekFromDate, getLocalDateStr } from './components/ManagerAppTimeTracker';
 import { 
-  Coffee, 
-  ClipboardList, 
   Sparkles, 
   History, 
-  HelpCircle, 
-  Eye, 
-  RotateCcw,
-  ArrowRight,
-  TrendingUp,
   X,
-  MessageSquare,
   Mail,
   Phone,
   AlertTriangle,
   Share2,
-  Cloud,
-  CheckCircle2
+  CheckCircle2,
+  Database,
+  Clock
 } from 'lucide-react';
 import { 
   saveAvailabilityToCloudAndBackup, 
@@ -60,7 +54,24 @@ import {
   getLocalAppSettings,
   restoreFullTeamAndAvailabilitiesFromCloudArchive,
   subscribeToWriteQuotaStatus,
-  resetWriteQuotaGuard
+  resetWriteQuotaGuard,
+  getLastEmployeesFetchError,
+  getActiveFirebaseConfigInfo,
+  saveAllWorkedHoursToCloud,
+  saveWorkedHoursEntryToCloud,
+  deleteWorkedHoursEntryFromCloud,
+  fetchAllWorkedHoursFromCloudWithStatus,
+  subscribeToCloudWorkedHours,
+  saveAllManagerWorkLogsToCloud,
+  saveManagerWorkLogToCloud,
+  deleteManagerWorkLogFromCloud,
+  fetchAllManagerWorkLogsFromCloudWithStatus,
+  subscribeToManagerWorkLogs,
+  getDeletedEmployeeTombstones,
+  addDeletedEmployeeTombstones,
+  removeDeletedEmployeeTombstones,
+  mergeDeletedEmployeeTombstones,
+  deleteEmployeeFromCloudStorage
 } from './services/firebase';
 import { AppSettings } from './types';
 import { CURRENT_WEEK_NUMBER, getWeekMeta } from './utils/weekUtils';
@@ -68,7 +79,9 @@ import {
   sortEmployeesByFirstName, 
   deduplicateEmployees, 
   deduplicateEmployeesWithRemap,
-  mergeAndDeduplicateTeam, 
+  enrichExistingEmployeesFromDefaults,
+  filterOutDeletedEmployees,
+  normalizeEmployeeName,
   remapShiftsEmployeeIds, 
   remapAvailabilitiesEmployeeIds 
 } from './utils/employeeSortUtils';
@@ -109,21 +122,24 @@ const SHARED_APP_URL = typeof window !== 'undefined'
   : 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app';
 
 export default function App() {
-  // Load state from localStorage or fallback to defaults (with intelligent field merging and strict deduplication)
+  // Load state from localStorage or fallback to defaults (never resurrect deleted staff)
   const [employees, setEmployees] = useState<Employee[]>(() => {
+    const tombstones = getDeletedEmployeeTombstones();
     const saved = localStorage.getItem('cafe_employees');
     if (saved) {
       try {
         const parsed: Employee[] = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const { cleanEmployees } = mergeAndDeduplicateTeam(INITIAL_EMPLOYEES, parsed);
-          return sortEmployeesByFirstName(cleanEmployees);
+          const withoutDeleted = filterOutDeletedEmployees(parsed, tombstones.ids, tombstones.names);
+          const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
+          return sortEmployeesByFirstName(deduplicateEmployees(enriched));
         }
       } catch (e) {
         // ignore
       }
     }
-    return sortEmployeesByFirstName(INITIAL_EMPLOYEES);
+    const initialFiltered = filterOutDeletedEmployees(INITIAL_EMPLOYEES, tombstones.ids, tombstones.names);
+    return sortEmployeesByFirstName(deduplicateEmployees(initialFiltered));
   });
 
   const [shifts, setShifts] = useState<Shift[]>(() => {
@@ -197,13 +213,49 @@ export default function App() {
     return INITIAL_AVAILABILITIES;
   });
 
+  const [workedHours, setWorkedHours] = useState<WorkedHoursEntry[]>(() => {
+    const saved = localStorage.getItem('cafe_worked_hours');
+    if (saved) {
+      try {
+        const parsed: WorkedHoursEntry[] = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) {
+        // ignore
+      }
+    }
+    return [];
+  });
+
+  const [managerWorkLogs, setManagerWorkLogs] = useState<ManagerWorkLogEntry[]>(() => {
+    const saved = localStorage.getItem('cafe_manager_work_logs');
+    if (saved) {
+      try {
+        const parsed: ManagerWorkLogEntry[] = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // ignore
+      }
+    }
+    return [];
+  });
+  const [isManagerTimerPaused, setIsManagerTimerPaused] = useState<boolean>(false);
+  const [isManagerActivelyTracking, setIsManagerActivelyTracking] = useState<boolean>(false);
+  const [externalManagerNav, setExternalManagerNav] = useState<{
+    tab: 'uren_analyse';
+    urenView: 'app_tijd';
+    nonce: number;
+  } | null>(null);
+  const lastManagerInteractionRef = React.useRef<number>(Date.now());
+  const sessionStartedGapRef = React.useRef<boolean>(true);
+  const latestManagerLogsRef = React.useRef<ManagerWorkLogEntry[]>(managerWorkLogs);
+  latestManagerLogsRef.current = managerWorkLogs;
+
   // Current main tab active: 'beheerder' (Manager) or 'personeel' (Staff) - defaults to 'personeel'
   const [activeTab, setActiveTab] = useState<'beheerder' | 'personeel'>('personeel');
   const [showLogsPanel, setShowLogsPanel] = useState(false);
 
   // Custom confirmation modals states
   const [employeeToDelete, setEmployeeToDelete] = useState<Employee | null>(null);
-  const [showDemoResetConfirm, setShowDemoResetConfirm] = useState<boolean>(false);
 
   // Beheerder login states (mits login)
   const [managerLoggedIn, setManagerLoggedIn] = useState<boolean>(() => {
@@ -289,6 +341,62 @@ export default function App() {
   // Cloud Archive Full Restore States
   const [isRestoringArchive, setIsRestoringArchive] = useState<boolean>(false);
   const [restoreNoticeMessage, setRestoreNoticeMessage] = useState<string | null>(null);
+
+  // Database Connection Test States
+  const [dbTestResult, setDbTestResult] = useState<{
+    status: 'idle' | 'testing' | 'success' | 'error';
+    message: string;
+    details?: string;
+  }>({ status: 'idle', message: '' });
+
+  const handleTestDatabaseConnection = async () => {
+    const configInfo = getActiveFirebaseConfigInfo();
+    setDbTestResult({
+      status: 'testing',
+      message: `Verbinding testen met Firebase-project "${configInfo.projectId}"...`
+    });
+    const startedAt = Date.now();
+    try {
+      const fetchedEmployees = await fetchEmployeesFromCloud();
+      const elapsedMs = Date.now() - startedAt;
+      const fetchError = getLastEmployeesFetchError();
+
+      if (fetchError) {
+        setDbTestResult({
+          status: 'error',
+          message: `Verbinding met Firebase mislukt (${elapsedMs} ms): ${fetchError}`,
+          details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
+        });
+        addLog('Database Test Mislukt', `Fout bij testen van Firestore (${configInfo.projectId}): ${fetchError}`);
+        return;
+      }
+
+      if (Array.isArray(fetchedEmployees) && fetchedEmployees.length > 0) {
+        setDbTestResult({
+          status: 'success',
+          message: `Firebase-verbinding actief! ${fetchedEmployees.length} personeelsleden succesvol opgehaald uit de database (${elapsedMs} ms).`,
+          details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
+        });
+        addLog('Database Connectie Getest', `Succesvol verbonden met ${configInfo.projectId} (${fetchedEmployees.length} medewerkers gelezen in ${elapsedMs} ms)`);
+      } else {
+        setDbTestResult({
+          status: 'success',
+          message: `Firebase-verbinding geslaagd (${elapsedMs} ms), maar er staan nog geen personeelsleden in deze database. Gebruik "Cloud Live → Synchroniseren naar Cloud" om de huidige gegevens op te slaan.`,
+          details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
+        });
+        addLog('Database Connectie Getest', `Succesvol verbonden met ${configInfo.projectId} (database is nog leeg, ${elapsedMs} ms)`);
+      }
+    } catch (err: any) {
+      const elapsedMs = Date.now() - startedAt;
+      const errMsg = err?.message || String(err);
+      setDbTestResult({
+        status: 'error',
+        message: `Fout bij verbinden met Firebase (${elapsedMs} ms): ${errMsg}`,
+        details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
+      });
+      addLog('Database Test Mislukt', `Onverwachte fout bij testen van Firestore (${configInfo.projectId}): ${errMsg}`);
+    }
+  };
 
   const handleRestoreFullCloudArchive = async () => {
     setIsRestoringArchive(true);
@@ -467,6 +575,124 @@ export default function App() {
     localStorage.setItem('cafe_availabilities', JSON.stringify(availabilities));
   }, [availabilities]);
 
+  useEffect(() => {
+    localStorage.setItem('cafe_worked_hours', JSON.stringify(workedHours));
+  }, [workedHours]);
+
+  useEffect(() => {
+    localStorage.setItem('cafe_manager_work_logs', JSON.stringify(managerWorkLogs));
+  }, [managerWorkLogs]);
+
+  // Active manager work-time tracking while manager is logged in & actively working in Beheerder tab
+  useEffect(() => {
+    if (activeTab !== 'beheerder' || !managerLoggedIn || isManagerTimerPaused) {
+      setIsManagerActivelyTracking(false);
+      return;
+    }
+
+    lastManagerInteractionRef.current = Date.now();
+    sessionStartedGapRef.current = true;
+
+    const markInteraction = () => {
+      const now = Date.now();
+      if (now - lastManagerInteractionRef.current > 5 * 60 * 1000) {
+        sessionStartedGapRef.current = true;
+      }
+      lastManagerInteractionRef.current = now;
+    };
+
+    window.addEventListener('pointerdown', markInteraction, { passive: true });
+    window.addEventListener('keydown', markInteraction, { passive: true });
+    window.addEventListener('touchstart', markInteraction, { passive: true });
+    window.addEventListener('scroll', markInteraction, { passive: true });
+
+    let activeTicks = 0;
+
+    const flushManagerTimeToCloud = () => {
+      const currentList = latestManagerLogsRef.current;
+      const todayKey = getLocalDateStr();
+      const todayRecord = currentList.find(l => l.date === todayKey);
+      if (todayRecord) {
+        saveManagerWorkLogToCloud(todayRecord);
+        saveAllManagerWorkLogsToCloud(currentList);
+      }
+    };
+
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        setIsManagerActivelyTracking(false);
+        flushManagerTimeToCloud();
+      } else {
+        markInteraction();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', flushManagerTimeToCloud);
+
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      const isVisible = document.visibilityState === 'visible';
+      const isRecentInteraction = now - lastManagerInteractionRef.current < 5 * 60 * 1000;
+
+      if (!isVisible || !isRecentInteraction) {
+        setIsManagerActivelyTracking(false);
+        return;
+      }
+
+      setIsManagerActivelyTracking(true);
+      const dateStr = getLocalDateStr(new Date(now));
+      const weekNumber = getISOWeekFromDate(dateStr);
+      const isNewSession = sessionStartedGapRef.current;
+      sessionStartedGapRef.current = false;
+
+      setManagerWorkLogs(prev => {
+        const idx = prev.findIndex(item => item.date === dateStr);
+        if (idx >= 0) {
+          const existing = prev[idx];
+          const updated: ManagerWorkLogEntry = {
+            ...existing,
+            totalSeconds: (existing.totalSeconds || 0) + 1,
+            sessionsCount: (existing.sessionsCount || 1) + (isNewSession ? 1 : 0),
+            lastActiveAt: now,
+            updatedAt: now
+          };
+          const next = [...prev];
+          next[idx] = updated;
+          return next;
+        }
+        const created: ManagerWorkLogEntry = {
+          id: `mwl_${dateStr}`,
+          date: dateStr,
+          weekNumber,
+          managerName: 'Hans Stevens',
+          totalSeconds: 1,
+          sessionsCount: 1,
+          firstActiveAt: now,
+          lastActiveAt: now,
+          updatedAt: now
+        };
+        return [created, ...prev];
+      });
+
+      activeTicks += 1;
+      if (activeTicks % 60 === 0) {
+        flushManagerTimeToCloud();
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('pointerdown', markInteraction);
+      window.removeEventListener('keydown', markInteraction);
+      window.removeEventListener('touchstart', markInteraction);
+      window.removeEventListener('scroll', markInteraction);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', flushManagerTimeToCloud);
+      flushManagerTimeToCloud();
+    };
+  }, [activeTab, managerLoggedIn, isManagerTimerPaused]);
+
   // Two-way Google Cloud Firestore Persistence & Real-time Live Listeners
   useEffect(() => {
     let isMounted = true;
@@ -480,14 +706,18 @@ export default function App() {
           availsRes,
           cloudNotices,
           cloudSwaps,
-          cloudLogs
+          cloudLogs,
+          workedHoursRes,
+          managerWorkLogsRes
         ] = await Promise.all([
           fetchEmployeesFromCloudWithStatus(),
           fetchShiftsFromCloudWithStatus(),
           fetchAllAvailabilitiesFromCloudWithStatus(),
           fetchNoticesFromCloud(),
           fetchSwapRequestsFromCloud(),
-          fetchLogsFromCloud()
+          fetchLogsFromCloud(),
+          fetchAllWorkedHoursFromCloudWithStatus(),
+          fetchAllManagerWorkLogsFromCloudWithStatus()
         ]);
 
         if (!isMounted) return;
@@ -501,10 +731,18 @@ export default function App() {
         let currentShifts = cloudShifts || shifts;
         let currentAvails = cloudAvailabilities || availabilities;
 
-        if (cloudEmployees && cloudEmployees.length > 1) {
-          const { cleanEmployees, idRemap } = mergeAndDeduplicateTeam(INITIAL_EMPLOYEES, cloudEmployees);
+        const tombstones = mergeDeletedEmployeeTombstones(employeesRes.deletedIds, employeesRes.deletedNames);
+
+        if (employeesRes.initialized || (cloudEmployees && cloudEmployees.length > 0)) {
+          const rawCloud = cloudEmployees || [];
+          const withoutDeleted = filterOutDeletedEmployees(rawCloud, tombstones.ids, tombstones.names);
+          const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
+          const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(enriched);
           const sorted = sortEmployeesByFirstName(cleanEmployees);
-          const needsTeamCloudUpdate = idRemap.size > 0 || sorted.length !== cloudEmployees.length;
+          const needsTeamCloudUpdate =
+            idRemap.size > 0 ||
+            withoutDeleted.length !== rawCloud.length ||
+            sorted.length !== rawCloud.length;
 
           if (idRemap.size > 0) {
             console.log(`[Firestore Boot] Succesvol ${idRemap.size} dubbele personeelsrecords opgeschoond en samengevoegd.`);
@@ -520,14 +758,11 @@ export default function App() {
 
           setEmployees(sorted);
           localStorage.setItem('cafe_employees', JSON.stringify(sorted));
-          // Only write back to Firestore if merge/dedup actually modified the team list
+          // Only write back to Firestore if dedup or deleted-tombstone cleanup modified the cloud list
           if (needsTeamCloudUpdate) {
-            saveEmployeesToCloud(sorted);
+            saveEmployeesToCloud(sorted, tombstones);
           }
           hasDataInCloud = true;
-        } else if (employeesRes.ok && employees.length <= 1 && INITIAL_EMPLOYEES.length > 1) {
-          const restoredTeam = sortEmployeesByFirstName(deduplicateEmployees(INITIAL_EMPLOYEES));
-          setEmployees(restoredTeam);
         }
 
         if (currentShifts && currentShifts.length > 0) {
@@ -551,17 +786,39 @@ export default function App() {
         if (cloudLogs && cloudLogs.length > 0) {
           setLogs(cloudLogs);
         }
+        if (workedHoursRes?.data && Array.isArray(workedHoursRes.data)) {
+          setWorkedHours(workedHoursRes.data);
+          if (workedHoursRes.data.length > 0) hasDataInCloud = true;
+        }
+        if (managerWorkLogsRes?.data && Array.isArray(managerWorkLogsRes.data)) {
+          setManagerWorkLogs(prev => {
+            const byDate = new Map<string, ManagerWorkLogEntry>();
+            managerWorkLogsRes.data!.forEach(item => byDate.set(item.date, item));
+            prev.forEach(localItem => {
+              const cloudItem = byDate.get(localItem.date);
+              if (!cloudItem || localItem.totalSeconds > cloudItem.totalSeconds) {
+                byDate.set(localItem.date, localItem);
+              }
+            });
+            return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
+          });
+          if (managerWorkLogsRes.data.length > 0) hasDataInCloud = true;
+        }
 
-        // Only seed initial/local state if reads succeeded and Cloud Firestore is genuinely empty
-        if (!hasDataInCloud && employeesRes.ok && shiftsRes.ok && availsRes.ok) {
+        // Only seed initial/local state if reads succeeded and Cloud Firestore is genuinely empty (never initialized yet)
+        if (!hasDataInCloud && !employeesRes.initialized && employeesRes.ok && shiftsRes.ok && availsRes.ok) {
           console.log('[Firestore] Seeding initial data to Cloud...');
-          const seedEmployees = employees.length > 1
+          const seedEmployees = employees.length > 0
             ? employees
-            : sortEmployeesByFirstName(deduplicateEmployees(INITIAL_EMPLOYEES));
+            : sortEmployeesByFirstName(
+                deduplicateEmployees(
+                  filterOutDeletedEmployees(INITIAL_EMPLOYEES, tombstones.ids, tombstones.names)
+                )
+              );
           const seedShifts = currentShifts && currentShifts.length > 0 ? currentShifts : INITIAL_SHIFTS;
           const seedAvails = currentAvails && currentAvails.length > 0 ? currentAvails : INITIAL_AVAILABILITIES;
           await Promise.all([
-            saveEmployeesToCloud(seedEmployees),
+            saveEmployeesToCloud(seedEmployees, tombstones),
             saveShiftsToCloud(seedShifts),
             saveAllAvailabilitiesToCloud(seedAvails),
             saveNoticesToCloud(notices),
@@ -589,8 +846,11 @@ export default function App() {
     });
 
     const unsubEmployees = subscribeToCloudEmployees((updatedEmployees) => {
-      if (isMounted && updatedEmployees && updatedEmployees.length > 1) {
-        setEmployees(sortEmployeesByFirstName(deduplicateEmployees(updatedEmployees)));
+      if (isMounted && Array.isArray(updatedEmployees) && updatedEmployees.length > 0) {
+        const tombstones = getDeletedEmployeeTombstones();
+        const withoutDeleted = filterOutDeletedEmployees(updatedEmployees, tombstones.ids, tombstones.names);
+        const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
+        setEmployees(sortEmployeesByFirstName(deduplicateEmployees(enriched)));
         setLastCloudSyncTime(formatDutchDateTime());
       }
     });
@@ -614,6 +874,29 @@ export default function App() {
       }
     });
 
+    const unsubWorkedHours = subscribeToCloudWorkedHours((updatedWorkedHours) => {
+      if (isMounted && Array.isArray(updatedWorkedHours)) {
+        setWorkedHours(updatedWorkedHours);
+        setLastCloudSyncTime(formatDutchDateTime());
+      }
+    });
+
+    const unsubManagerWorkLogs = subscribeToManagerWorkLogs((updatedManagerLogs) => {
+      if (isMounted && Array.isArray(updatedManagerLogs)) {
+        setManagerWorkLogs(prev => {
+          const merged = new Map<string, ManagerWorkLogEntry>();
+          updatedManagerLogs.forEach(item => merged.set(item.date, item));
+          prev.forEach(localItem => {
+            const cloudItem = merged.get(localItem.date);
+            if (cloudItem && localItem.totalSeconds > cloudItem.totalSeconds && localItem.updatedAt >= (cloudItem.updatedAt || 0)) {
+              merged.set(localItem.date, localItem);
+            }
+          });
+          return Array.from(merged.values()).sort((a, b) => b.date.localeCompare(a.date));
+        });
+      }
+    });
+
     return () => {
       isMounted = false;
       unsubShifts();
@@ -621,6 +904,8 @@ export default function App() {
       unsubAvailabilities();
       unsubNotices();
       unsubSwaps();
+      unsubWorkedHours();
+      unsubManagerWorkLogs();
     };
   }, []);
 
@@ -634,7 +919,9 @@ export default function App() {
         saveAllAvailabilitiesToCloud(availabilities),
         saveNoticesToCloud(notices),
         saveSwapRequestsToCloud(swapRequests),
-        saveLogsToCloud(logs)
+        saveLogsToCloud(logs),
+        saveAllWorkedHoursToCloud(workedHours),
+        saveAllManagerWorkLogsToCloud(managerWorkLogs)
       ]);
       const now = formatDutchDateTime();
       setLastCloudSyncTime(now);
@@ -903,9 +1190,11 @@ export default function App() {
       ...empData,
       id
     };
+    const updatedTombstones = removeDeletedEmployeeTombstones([{ id, name: empData.name }]);
     const nextEmployees = sortEmployeesByFirstName(deduplicateEmployees([...employees, newEmp]));
     setEmployees(nextEmployees);
-    saveEmployeesToCloud(nextEmployees);
+    localStorage.setItem('cafe_employees', JSON.stringify(nextEmployees));
+    saveEmployeesToCloud(nextEmployees, updatedTombstones);
     addLog('Medewerker Geregistreerd', `${empData.name} toegevoegd aan de database`);
     return newEmp;
   };
@@ -920,6 +1209,7 @@ export default function App() {
 
   // Action: Delete Employee
   const handleDeleteEmployee = (id: string) => {
+    if (id === 'emp1') return;
     const target = employees.find(e => e.id === id);
     if (target) {
       setEmployeeToDelete(target);
@@ -927,23 +1217,60 @@ export default function App() {
   };
 
   const confirmDeleteEmployee = (id: string) => {
+    if (id === 'emp1') {
+      setEmployeeToDelete(null);
+      return;
+    }
     const target = employees.find(e => e.id === id);
-    if (!target) return;
-    const nextEmployees = employees.filter(e => e.id !== id);
+    if (!target) {
+      setEmployeeToDelete(null);
+      return;
+    }
+
+    const normTargetName = normalizeEmployeeName(target.name);
+    const matchingIds = new Set(
+      employees
+        .filter(e => e.id === id || (normTargetName && normalizeEmployeeName(e.name) === normTargetName))
+        .map(e => e.id)
+    );
+    matchingIds.add(id);
+
+    const updatedTombstones = addDeletedEmployeeTombstones(
+      Array.from(matchingIds).map(mid => ({ id: mid, name: target.name }))
+    );
+
+    const nextEmployees = employees.filter(e => !matchingIds.has(e.id));
     setEmployees(nextEmployees);
-    saveEmployeesToCloud(nextEmployees);
-    
-    // Safely delete associated shifts
-    const nextShifts = shifts.filter(s => s.employeeId !== id);
+    localStorage.setItem('cafe_employees', JSON.stringify(nextEmployees));
+    saveEmployeesToCloud(nextEmployees, updatedTombstones);
+
+    // Delete associated shifts
+    const nextShifts = shifts.filter(s => !matchingIds.has(s.employeeId));
     setShifts(nextShifts);
     saveShiftsToCloud(nextShifts);
 
     // Clear associated swap requests
-    const nextSwaps = swapRequests.filter(r => r.requesterId !== id && r.targetEmployeeId !== id);
+    const nextSwaps = swapRequests.filter(
+      r => !matchingIds.has(r.requesterId) && !matchingIds.has(r.targetEmployeeId || '')
+    );
     setSwapRequests(nextSwaps);
     saveSwapRequestsToCloud(nextSwaps);
 
-    addLog('Medewerker Verwijderd', `${target.name} is verwijderd uit het systeem`);
+    // Clear associated availabilities in state & Firestore
+    const deletedAvails = availabilities.filter(a => matchingIds.has(a.employeeId));
+    const nextAvails = availabilities.filter(a => !matchingIds.has(a.employeeId));
+    setAvailabilities(nextAvails);
+    saveAllAvailabilitiesToCloud(nextAvails);
+
+    matchingIds.forEach(mid => {
+      deleteEmployeeFromCloudStorage(
+        mid,
+        target.name,
+        deletedAvails.filter(a => a.employeeId === mid)
+      );
+    });
+
+    addLog('Medewerker Definitief Verwijderd', `${target.name} is permanent verwijderd uit het systeem en de cloud`);
     setEmployeeToDelete(null);
   };
 
@@ -951,10 +1278,22 @@ export default function App() {
   const handleBulkSyncEmployees = (newEmployeeList: Employee[], removedIds: string[]) => {
     // Hans Stevens (emp1) must never be accidentally removed
     const safeRemovedIds = removedIds.filter(id => id !== 'emp1');
+    const removedEntries = safeRemovedIds.map(rid => ({
+      id: rid,
+      name: employees.find(e => e.id === rid)?.name
+    }));
+    if (removedEntries.length > 0) {
+      addDeletedEmployeeTombstones(removedEntries);
+    }
+    const updatedTombstones = removeDeletedEmployeeTombstones(
+      newEmployeeList.map(e => ({ id: e.id, name: e.name }))
+    );
+
     const safeList = deduplicateEmployees(newEmployeeList);
     const sortedList = sortEmployeesByFirstName(safeList);
     setEmployees(sortedList);
-    saveEmployeesToCloud(sortedList);
+    localStorage.setItem('cafe_employees', JSON.stringify(sortedList));
+    saveEmployeesToCloud(sortedList, updatedTombstones);
 
     if (safeRemovedIds.length > 0) {
       const nextShifts = shifts.filter(s => !safeRemovedIds.includes(s.employeeId));
@@ -964,10 +1303,24 @@ export default function App() {
       const nextSwaps = swapRequests.filter(r => !safeRemovedIds.includes(r.requesterId) && !safeRemovedIds.includes(r.targetEmployeeId || ''));
       setSwapRequests(nextSwaps);
       saveSwapRequestsToCloud(nextSwaps);
+
+      const deletedAvails = availabilities.filter(a => safeRemovedIds.includes(a.employeeId));
+      const nextAvails = availabilities.filter(a => !safeRemovedIds.includes(a.employeeId));
+      setAvailabilities(nextAvails);
+      saveAllAvailabilitiesToCloud(nextAvails);
+
+      safeRemovedIds.forEach(rid => {
+        const name = employees.find(e => e.id === rid)?.name;
+        deleteEmployeeFromCloudStorage(
+          rid,
+          name,
+          deletedAvails.filter(a => a.employeeId === rid)
+        );
+      });
     }
     addLog(
       'Personeel Gesynchroniseerd (Excel/CSV)',
-      `Personeelsbestand bijgewerkt: ${safeList.length} medewerkers in totaal (${safeRemovedIds.length} verwijderd)`
+      `Personeelsbestand bijgewerkt: ${safeList.length} medewerkers in totaal (${safeRemovedIds.length} definitief verwijderd)`
     );
   };
 
@@ -1281,6 +1634,85 @@ export default function App() {
           console.warn('Cloud backup excel availability error:', err);
         });
       }
+    });
+  };
+
+  // Action: Save or update actual worked hours entry (staff or manager)
+  const handleSaveWorkedHours = (entry: WorkedHoursEntry) => {
+    const emp = employees.find(e => e.id === entry.employeeId);
+    const enrichedEntry: WorkedHoursEntry = {
+      ...entry,
+      employeeName: entry.employeeName || emp?.name || 'Onbekend',
+      updatedAt: Date.now(),
+      formattedDate: formatDutchDateTime(Date.now())
+    };
+
+    setWorkedHours(prev => {
+      const idx = prev.findIndex(
+        item =>
+          item.id === enrichedEntry.id ||
+          (item.employeeId === enrichedEntry.employeeId &&
+            item.weekNumber === enrichedEntry.weekNumber &&
+            item.day === enrichedEntry.day)
+      );
+      const nextList = idx > -1
+        ? prev.map((item, i) => (i === idx ? enrichedEntry : item))
+        : [...prev, enrichedEntry];
+
+      saveAllWorkedHoursToCloud(nextList);
+      saveWorkedHoursEntryToCloud(enrichedEntry);
+      return nextList;
+    });
+
+    addLog(
+      'Effectief Gewerkte Uren Opgegeven',
+      `${enrichedEntry.employeeName} registreerde ${enrichedEntry.hours}u voor ${DAYS_OF_WEEK[enrichedEntry.day]} (Week ${enrichedEntry.weekNumber})`
+    );
+  };
+
+  // Action: Delete actual worked hours entry (resets day back to scheduled fallback)
+  const handleDeleteWorkedHours = (entryId: string) => {
+    const existing = workedHours.find(item => item.id === entryId);
+    setWorkedHours(prev => {
+      const nextList = prev.filter(item => item.id !== entryId);
+      saveAllWorkedHoursToCloud(nextList);
+      deleteWorkedHoursEntryFromCloud(entryId);
+      return nextList;
+    });
+    if (existing) {
+      addLog(
+        'Gewerkte Uren Verwijderd',
+        `Opgave van ${existing.employeeName || 'medewerker'} voor ${DAYS_OF_WEEK[existing.day]} (Week ${existing.weekNumber}) teruggezet naar planning`
+      );
+    }
+  };
+
+  // Action: Save / update manager app work log entry
+  const handleSaveManagerWorkLog = (entry: ManagerWorkLogEntry) => {
+    const normalized: ManagerWorkLogEntry = {
+      ...entry,
+      updatedAt: Date.now(),
+      formattedDate: formatDutchDateTime()
+    };
+    setManagerWorkLogs(prev => {
+      const idx = prev.findIndex(item => item.id === normalized.id || item.date === normalized.date);
+      const next = idx >= 0
+        ? prev.map((item, i) => (i === idx ? normalized : item))
+        : [normalized, ...prev];
+      const sorted = next.sort((a, b) => b.date.localeCompare(a.date));
+      saveAllManagerWorkLogsToCloud(sorted);
+      saveManagerWorkLogToCloud(normalized);
+      return sorted;
+    });
+  };
+
+  // Action: Delete manager app work log entry
+  const handleDeleteManagerWorkLog = (logId: string) => {
+    setManagerWorkLogs(prev => {
+      const next = prev.filter(item => item.id !== logId);
+      saveAllManagerWorkLogsToCloud(next);
+      deleteManagerWorkLogFromCloud(logId);
+      return next;
     });
   };
 
@@ -1603,145 +2035,89 @@ export default function App() {
     }
   };
 
-  const confirmResetDemoData = () => {
-    const defaultEmps = sortEmployeesByFirstName(INITIAL_EMPLOYEES);
-    setEmployees(defaultEmps);
-    setShifts(INITIAL_SHIFTS);
-    setNotices(INITIAL_NOTICES);
-    setSwapRequests(INITIAL_SWAP_REQUESTS);
-    setLogs(INITIAL_LOGS);
-    setAvailabilities(INITIAL_AVAILABILITIES);
-
-    saveEmployeesToCloud(defaultEmps);
-    saveShiftsToCloud(INITIAL_SHIFTS);
-    saveNoticesToCloud(INITIAL_NOTICES);
-    saveSwapRequestsToCloud(INITIAL_SWAP_REQUESTS);
-    saveLogsToCloud(INITIAL_LOGS);
-    saveAllAvailabilitiesToCloud(INITIAL_AVAILABILITIES);
-
-    addLog('Herstel Demo-data', 'Alle roosters en instellingen teruggezet naar fabriekswaarden');
-    setShowDemoResetConfirm(false);
-  };
-
-  // Helper: Reset demo values
-  const handleResetDemoData = () => {
-    setShowDemoResetConfirm(true);
-  };
-
   return (
     <div className="min-h-screen bg-orange-50 text-slate-800 flex flex-col antialiased font-sans">
       
-      {/* Dynamic Header with cozy cafe vibe - Vibrant Palette Theme */}
-      <header className="bg-white border-b-4 border-orange-200 shrink-0 shadow-sm">
-        <div className="max-w-7xl mx-auto px-8 py-5 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="shrink-0 bg-white p-1.5 rounded-2xl border-2 border-orange-200 shadow-sm flex items-center justify-center">
-              <InDeMolenLogo className="w-28 h-14" />
+      {/* Dynamic Header with cozy cafe vibe - Smartphone & Desktop optimized */}
+      <header className="bg-white border-b-2 border-orange-200 shrink-0 shadow-xs">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 py-2.5 sm:py-3.5 flex flex-col md:flex-row items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between w-full md:w-auto gap-2">
+            <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+              <div className="shrink-0 bg-white p-1 rounded-2xl border border-orange-200 shadow-2xs flex items-center justify-center">
+                <InDeMolenLogo className="w-16 h-9 sm:w-24 sm:h-12" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-2xl font-black text-slate-800 uppercase tracking-tight leading-none mb-0.5 truncate">In De Molen</h1>
+                <p className="text-orange-600 font-bold text-[10px] sm:text-xs tracking-wide uppercase truncate">Personeelsplanning</p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-2xl font-black text-slate-800 uppercase tracking-tight leading-none mb-1">In De Molen</h1>
-              <p className="text-orange-600 font-bold text-xs tracking-wide uppercase">Eet-staminée Personeelsplanning</p>
+
+            {/* Compact PWA button directly on right side of brand row on mobile */}
+            <div className="md:hidden shrink-0">
+              <PWAInstallButton variant="header" sharedUrl={SHARED_APP_URL} />
             </div>
           </div>
 
-          <div className="flex items-center flex-wrap gap-3">
-            
-            {/* View Switching tabs - styled with Vibrant orange palette */}
-            <div className="bg-slate-100 p-1 rounded-2xl border border-slate-200 flex">
-              <button
-                onClick={() => setActiveTab('beheerder')}
-                id="btn-beheer-tab"
-                className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center space-x-1 ${
-                  activeTab === 'beheerder' 
-                    ? 'bg-orange-500 text-white shadow-md shadow-orange-100' 
-                    : 'text-slate-600 hover:text-slate-850 hover:bg-orange-50/50'
-                }`}
-              >
-                <span>Beheerder</span>
-                <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono ${activeTab === 'beheerder' ? 'bg-orange-600 text-orange-100' : 'bg-slate-200 text-slate-500'}`}>Boss</span>
-              </button>
+          <div className="flex items-center justify-between sm:justify-center w-full md:w-auto gap-2">
+            {/* View Switching tabs */}
+            <div className="bg-slate-100 p-1 rounded-2xl border border-slate-200 flex flex-1 md:flex-initial">
               <button
                 onClick={() => setActiveTab('personeel')}
                 id="btn-personeel-tab"
-                className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center space-x-1 ${
+                className={`flex-1 md:flex-initial px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
                   activeTab === 'personeel' 
-                    ? 'bg-orange-500 text-white shadow-md shadow-orange-100' 
-                    : 'text-slate-600 hover:text-slate-850 hover:bg-orange-50/50'
+                    ? 'bg-orange-500 text-white shadow-sm' 
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-orange-50/50'
                 }`}
               >
-                <span>Personeel Portal</span>
-                <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono ${activeTab === 'personeel' ? 'bg-orange-600 text-orange-100' : 'bg-slate-200 text-slate-500'}`}>Staff</span>
+                Personeel
+              </button>
+              <button
+                onClick={() => setActiveTab('beheerder')}
+                id="btn-beheer-tab"
+                className={`flex-1 md:flex-initial px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
+                  activeTab === 'beheerder' 
+                    ? 'bg-orange-500 text-white shadow-sm' 
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-orange-50/50'
+                }`}
+              >
+                Beheerder
               </button>
             </div>
 
-            {/* Share with Team Button */}
-            <button
-              onClick={() => setShowShareModal(true)}
-              id="btn-header-share-team"
-              className="px-3.5 py-2 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center space-x-1.5 shadow-md shadow-orange-500/20 cursor-pointer"
-              title="Deel de personeelsplanning via WhatsApp of directe URL met het team"
-            >
-              <Share2 size={15} />
-              <span>Delen met Team 📲</span>
-            </button>
+            {/* PWA Smartphone Install Button (Desktop / Tablet) */}
+            <div className="hidden md:block">
+              <PWAInstallButton variant="header" sharedUrl={SHARED_APP_URL} />
+            </div>
 
-            {/* PWA Smartphone Install Button */}
-            <PWAInstallButton variant="header" sharedUrl={SHARED_APP_URL} />
+            {/* Manager-only quick actions in global header */}
+            {managerLoggedIn && activeTab === 'beheerder' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => setShowShareModal(true)}
+                  id="btn-header-share-team"
+                  className="px-3 sm:px-3.5 py-2 min-h-[40px] sm:min-h-0 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer"
+                  title="Deel de personeelsplanning met het team"
+                >
+                  <Share2 size={14} />
+                  <span className="hidden sm:inline">Delen</span>
+                </button>
 
-            {/* Cloud Real-time Status Badge */}
-            <button
-              type="button"
-              onClick={() => setShowShareModal(true)}
-              className={`px-3 py-1.5 border rounded-xl text-[11px] font-black uppercase transition flex items-center space-x-1.5 cursor-pointer ${
-                writeQuotaExceeded
-                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
-                  : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800'
-              }`}
-              title={
-                writeQuotaExceeded
-                  ? 'Dagelijkse Firestore schrijflimiet bereikt — wijzigingen worden lokaal opgeslagen'
-                  : 'Google Cloud Firestore Real-time verbinding actief • Klik voor details en directe link'
-              }
-            >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${writeQuotaExceeded ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
-              <span className="hidden sm:inline">{writeQuotaExceeded ? 'Lokaal (Quota)' : 'Cloud Live'}</span>
-              <Cloud size={13} className={writeQuotaExceeded ? 'text-amber-700' : 'text-emerald-700'} />
-            </button>
-
-            {/* Cloud Archive Restore Button */}
-            <button
-              type="button"
-              onClick={handleRestoreFullCloudArchive}
-              disabled={isRestoringArchive}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase transition-all shadow-sm active:scale-95 flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
-              title="Herstel alle 46 personeelsleden en alle ingezonden beschikbaarheden rechtstreeks uit de Google Cloud backup"
-            >
-              <RotateCcw size={13} className={isRestoringArchive ? 'animate-spin' : ''} />
-              <span className="hidden sm:inline">{isRestoringArchive ? 'Herstellen...' : 'Archief Herstellen 🔄'}</span>
-            </button>
-
-            <button
-              onClick={() => setShowLogsPanel(!showLogsPanel)}
-              className="p-2.5 bg-white hover:bg-orange-50 border border-orange-200 rounded-xl text-slate-600 hover:text-orange-600 transition relative shadow-sm"
-              title="Activiteiten Log"
-            >
-              <History size={16} />
-              <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-orange-500 rounded-full border border-white" />
-            </button>
-
-            <button
-              onClick={handleResetDemoData}
-              className="p-2.5 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-250 rounded-xl text-slate-400 hover:text-rose-600 transition shadow-sm"
-              title="Herstel Demo Gegevens"
-            >
-              <RotateCcw size={16} />
-            </button>
+                <button
+                  onClick={() => setShowLogsPanel(!showLogsPanel)}
+                  className="p-2 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center bg-white hover:bg-orange-50 border border-orange-200 rounded-xl text-slate-600 hover:text-orange-600 transition shadow-2xs cursor-pointer"
+                  title="Activiteiten Logboek"
+                >
+                  <History size={16} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Workspace Grid */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-6 font-sans">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 md:pb-8 font-sans">
         
         {/* Restore Notification Toast / Banner */}
         {restoreNoticeMessage && (
@@ -1891,27 +2267,97 @@ export default function App() {
             </div>
           ) : (
             <div className="bg-transparent border-0 rounded-none shadow-none space-y-6">
-              <div className="bg-orange-100 border-2 border-orange-200 text-orange-950 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4 font-sans">
-                <span className="text-xs font-bold uppercase tracking-tight">🔑 Je bent momenteel ingelogd als <strong className="text-orange-600">{employees.find(e => e.role === 'beheerder')?.name || 'Hans Stevens'} (Beheerder)</strong>. Je hebt volledige bewerk-rechten.</span>
-                <div className="flex gap-2">
-                  <button 
-                    onClick={() => {
-                      setManagerLoggedIn(false);
-                      localStorage.removeItem('manager_logged_in');
-                    }}
-                    className="px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-md transition shrink-0 cursor-pointer"
-                  >
-                    Uitloggen
-                  </button>
-                  <button 
-                    onClick={() => {
-                      setActiveTab('personeel');
-                    }}
-                    className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-md transition shrink-0"
-                  >
-                    Wissel naar personeel-view
-                  </button>
+              <div className="bg-orange-100 border-2 border-orange-200 text-orange-950 rounded-2xl p-3 sm:p-4 flex flex-col gap-2.5 font-sans">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-xs font-bold tracking-tight">
+                      🔑 Ingelogd als <strong className="text-orange-700">{employees.find(e => e.role === 'beheerder')?.name || 'Hans Stevens'}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setExternalManagerNav({ tab: 'uren_analyse', urenView: 'app_tijd', nonce: Date.now() })}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white hover:bg-orange-50 border border-orange-300 text-[11px] font-black text-orange-900 shadow-2xs transition cursor-pointer whitespace-nowrap"
+                      title="Bekijk en beheer je actieve app-tijd als beheerder"
+                    >
+                      <Clock size={12} className="text-orange-600 shrink-0" />
+                      <span className="tabular-nums">
+                        App-tijd vandaag:{' '}
+                        {formatDurationCompact(
+                          managerWorkLogs.find(l => l.date === getLocalDateStr())?.totalSeconds || 0
+                        )}
+                      </span>
+                      <span className={`text-[9px] uppercase px-1.5 py-0.5 rounded-md ${
+                        isManagerTimerPaused
+                          ? 'bg-slate-200 text-slate-700'
+                          : isManagerActivelyTracking
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {isManagerTimerPaused ? 'Pauze' : isManagerActivelyTracking ? 'Actief' : 'Stand-by'}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      id="btn-test-db-connection"
+                      onClick={handleTestDatabaseConnection}
+                      disabled={dbTestResult.status === 'testing'}
+                      className="flex-1 sm:flex-none px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-sm transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Database size={14} className={dbTestResult.status === 'testing' ? 'animate-pulse' : ''} />
+                      <span className="hidden sm:inline">{dbTestResult.status === 'testing' ? 'Verbinding testen...' : 'Test Database Connectie'}</span>
+                      <span className="sm:hidden">{dbTestResult.status === 'testing' ? 'Testen...' : 'DB Test'}</span>
+                    </button>
+                    <button 
+                      onClick={() => {
+                        setManagerLoggedIn(false);
+                        localStorage.removeItem('manager_logged_in');
+                      }}
+                      className="px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 bg-slate-700 hover:bg-slate-800 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-sm transition shrink-0 cursor-pointer whitespace-nowrap"
+                    >
+                      Uitloggen
+                    </button>
+                  </div>
                 </div>
+
+                {dbTestResult.status !== 'idle' && (
+                  <div
+                    className={`rounded-xl p-3 border-2 flex items-start justify-between gap-3 text-xs ${
+                      dbTestResult.status === 'success'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                        : dbTestResult.status === 'error'
+                        ? 'bg-rose-50 border-rose-300 text-rose-950'
+                        : 'bg-white border-orange-200 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {dbTestResult.status === 'success' ? (
+                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                      ) : dbTestResult.status === 'error' ? (
+                        <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <Database size={16} className="text-orange-600 shrink-0 mt-0.5 animate-pulse" />
+                      )}
+                      <div className="space-y-0.5">
+                        <p className="font-bold leading-snug">{dbTestResult.message}</p>
+                        {dbTestResult.details && (
+                          <p className="text-[11px] font-mono opacity-80">{dbTestResult.details}</p>
+                        )}
+                      </div>
+                    </div>
+                    {dbTestResult.status !== 'testing' && (
+                      <button
+                        type="button"
+                        onClick={() => setDbTestResult({ status: 'idle', message: '' })}
+                        className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+                        aria-label="Sluit melding"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <ManagerDashboard
@@ -1954,21 +2400,30 @@ export default function App() {
                 onAcknowledgeShift={handleAcknowledgeShift}
                 onBulkAcknowledgeWeek={handleBulkAcknowledgeWeek}
                 onRestoreFullCloudArchive={handleRestoreFullCloudArchive}
+                workedHours={workedHours}
+                onSaveWorkedHours={handleSaveWorkedHours}
+                onDeleteWorkedHours={handleDeleteWorkedHours}
+                managerWorkLogs={managerWorkLogs}
+                isManagerTimerPaused={isManagerTimerPaused}
+                isManagerActivelyTracking={isManagerActivelyTracking}
+                onToggleManagerTimerPause={() => setIsManagerTimerPaused(prev => !prev)}
+                onSaveManagerWorkLog={handleSaveManagerWorkLog}
+                onDeleteManagerWorkLog={handleDeleteManagerWorkLog}
+                externalNavigate={externalManagerNav}
               />
             </div>
           )
         ) : (
           <div className="bg-transparent border-0 rounded-none shadow-none space-y-6">
-            <div className="bg-orange-100 border-2 border-orange-200 text-orange-950 rounded-2xl p-4 text-xs font-bold uppercase tracking-tight">
-              🧑‍🍳 Dit is het <span className="text-orange-600">Medewerkersportaal (Personeelsview)</span>. Medewerkers kunnen hier uren inzien, roosters bevestigen, en open diensten ruilen.
-            </div>
-
             <StaffPortal
               employees={employees}
               shifts={shifts}
               notices={notices}
               swapRequests={swapRequests}
               availabilities={availabilities}
+              workedHours={workedHours}
+              onSaveWorkedHours={handleSaveWorkedHours}
+              onDeleteWorkedHours={handleDeleteWorkedHours}
               appSettings={appSettings}
               onAcknowledgeShift={handleAcknowledgeShift}
               onAddSwapRequest={handleAddSwapRequest}
@@ -1989,21 +2444,16 @@ export default function App() {
 
       </main>
 
-      {/* Vibrant Palette Footer */}
-      <footer className="bg-slate-800 text-white px-8 py-4 flex flex-col md:flex-row justify-between items-center gap-4 border-t-4 border-slate-900 shrink-0 mt-12 w-full">
-        <div className="flex items-center gap-2">
-          <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></div>
-          <span className="text-xs font-black uppercase tracking-widest text-slate-400">Systeem Status: Live</span>
-        </div>
-        <div className="text-[11px] font-black text-slate-400 tracking-tight uppercase">
-          Planning & Communicatie Hub • INGELOGD ALS: <span className="text-orange-400">{activeTab === 'beheerder' ? 'MANAGER' : 'MEDEWERKER'}</span> • UPDATE: LIVE
-        </div>
+      {/* Clean Footer */}
+      <footer className="bg-slate-800 text-slate-300 px-4 sm:px-8 py-4 pb-24 md:pb-4 flex flex-col sm:flex-row justify-between items-center gap-2 border-t-4 border-slate-900 shrink-0 mt-12 w-full text-xs">
+        <span className="font-bold text-slate-200">Eet-staminée In De Molen • Bierbeek</span>
+        <span className="text-slate-400 font-medium">Personeelsplanning &amp; Teamportaal</span>
       </footer>
 
       {/* Custom Confirmation Modals for Sandboxed iFrame compatibility */}
       {employeeToDelete && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border-2 border-rose-100 relative overflow-hidden animate-[fadeIn_0.2s_ease-out]">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border-2 border-rose-100 relative overflow-hidden animate-[fadeIn_0.2s_ease-out]">
             <div className="absolute right-0 bottom-0 opacity-5 translate-y-1/4 translate-x-1/4 shrink-0 text-rose-500 pointer-events-none">
               <AlertTriangle size={200} />
             </div>
@@ -2013,66 +2463,27 @@ export default function App() {
                 <AlertTriangle size={20} className="stroke-[2.5]" />
               </div>
               <div>
-                <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">Gevaarzone</span>
+                <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">Definitief Verwijderen</span>
                 <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Verwijder Medewerker</h3>
               </div>
             </div>
 
             <p className="text-xs text-slate-650 leading-relaxed font-semibold mb-6">
-              Weet je zeker dat je medewerker <strong className="text-slate-800 font-extrabold">"{employeeToDelete.name}"</strong> wilt verwijderen? Dit wist permanent hun medewerkersprofiel, al hun geplande shifts en eventuele openstaande ruilverzoeken.
+              Weet je zeker dat je medewerker <strong className="text-slate-800 font-extrabold">&quot;{employeeToDelete.name}&quot;</strong> definitief wilt verwijderen? Dit wist permanent het profiel in de cloud op alle toestellen, inclusief geplande shifts, beschikbaarheden en ruilverzoeken.
             </p>
 
-            <div className="flex space-x-3">
+            <div className="flex space-x-3 pb-safe">
               <button
                 onClick={() => setEmployeeToDelete(null)}
-                className="flex-1 py-3 border-2 border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-black uppercase tracking-tight rounded-xl transition cursor-pointer"
+                className="flex-1 min-h-[44px] py-3 border-2 border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-black uppercase tracking-tight rounded-xl transition cursor-pointer"
               >
                 Annuleren
               </button>
               <button
                 onClick={() => confirmDeleteEmployee(employeeToDelete.id)}
-                className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg shadow-rose-100 transition cursor-pointer text-center"
+                className="flex-1 min-h-[44px] py-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg shadow-rose-100 transition cursor-pointer text-center"
               >
-                Verwijderen
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showDemoResetConfirm && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border-2 border-orange-100 relative overflow-hidden animate-[fadeIn_0.2s_ease-out]">
-            <div className="absolute right-0 bottom-0 opacity-5 translate-y-1/4 translate-x-1/4 shrink-0 text-orange-500 pointer-events-none">
-              <RotateCcw size={200} />
-            </div>
-
-            <div className="flex items-center space-x-3 text-orange-600 mb-4">
-              <div className="w-10 h-10 bg-orange-50 border border-orange-200 rounded-2xl flex items-center justify-center text-orange-600 shrink-0">
-                <RotateCcw size={20} className="stroke-[2.5]" />
-              </div>
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-wider text-orange-500">Fabrieksinstellingen</span>
-                <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Demo Herstellen</h3>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-650 leading-relaxed font-semibold mb-6">
-              Wil je alle ingevoerde wijzigingen herstellen naar het standaard demo-rooster van <strong className="text-orange-700">In De Molen</strong>? Alle handmatig toegevoegde shifts, logs en medewerkers worden hiermee overschreven.
-            </p>
-
-            <div className="flex space-x-3">
-              <button
-                onClick={() => setShowDemoResetConfirm(false)}
-                className="flex-1 py-3 border-2 border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-black uppercase tracking-tight rounded-xl transition cursor-pointer"
-              >
-                Annuleren
-              </button>
-              <button
-                onClick={confirmResetDemoData}
-                className="flex-1 py-3 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg shadow-orange-100 transition cursor-pointer text-center"
-              >
-                Herstellen
+                Definitief Verwijderen
               </button>
             </div>
           </div>

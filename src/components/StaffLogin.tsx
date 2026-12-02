@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Lock, Eye, EyeOff, Check, ShieldCheck, UserCheck, KeyRound, AlertCircle, Delete, ArrowRight, UserPlus, Plus } from 'lucide-react';
+import { Lock, Eye, EyeOff, KeyRound, AlertCircle, Delete, ArrowRight, Plus } from 'lucide-react';
 import { Employee } from '../types';
 import InDeMolenLogo from './InDeMolenLogo';
 import { sortEmployeesByFirstName, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { safeStorage } from '../utils/safeStorage';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface StaffLoginProps {
   employees: Employee[];
@@ -122,31 +121,11 @@ export default function StaffLogin({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
-          
-          {/* Security Assurance Badge */}
-          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-start space-x-2.5 text-xs text-emerald-900">
-            <ShieldCheck size={18} className="text-emerald-600 shrink-0 mt-0.5" />
-            <div className="font-semibold leading-snug">
-              <span className="font-black text-emerald-800">Persoonlijk afgeschermd: </span>
-              Je vult alleen je eigen beschikbaarheid in. Beschikbaarheden van collega's zijn vergrendeld.
-            </div>
-          </div>
 
           {/* 1. Select Staff Member */}
           <div className="space-y-1.5">
-            <label htmlFor="staff-select-employee" className="text-xs font-black text-slate-700 uppercase tracking-tight flex items-center justify-between">
-              <span>1. Kies wie je bent:</span>
-              {onRegisterNewEmployee && (
-                <button
-                  id="staff-quick-add-link"
-                  type="button"
-                  onClick={onRegisterNewEmployee}
-                  className="text-[11px] font-black text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer hover:underline"
-                >
-                  <UserPlus size={12} className="stroke-[2.5]" />
-                  <span>+ Nieuw? Voeg jezelf toe</span>
-                </button>
-              )}
+            <label htmlFor="staff-select-employee" className="text-xs font-black text-slate-700 uppercase tracking-tight block">
+              1. Kies wie je bent:
             </label>
             
             <div className="relative">
@@ -154,10 +133,6 @@ export default function StaffLogin({
                 id="staff-select-employee"
                 value={selectedEmployeeId}
                 onChange={(e) => {
-                  if (e.target.value === '__add_new__') {
-                    if (onRegisterNewEmployee) onRegisterNewEmployee();
-                    return;
-                  }
                   setSelectedEmployeeId(e.target.value);
                   setPin('');
                   setErrorMsg(null);
@@ -169,11 +144,6 @@ export default function StaffLogin({
                     {emp.name} ({emp.department === 'keuken' ? 'Keuken' : 'Zaal'} • {emp.statuut})
                   </option>
                 ))}
-                {onRegisterNewEmployee && (
-                  <option value="__add_new__">
-                    ➕ [Nieuwe medewerker toevoegen...]
-                  </option>
-                )}
               </select>
               <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 font-bold text-xs">
                 ▼
@@ -337,52 +307,26 @@ export default function StaffLogin({
 
           {/* 3. New Staff Member Callout Banner */}
           {onRegisterNewEmployee && (
-            <div className="bg-gradient-to-br from-amber-50 to-orange-50/90 border-2 border-dashed border-orange-300/80 rounded-2xl p-4 text-center space-y-2.5">
-              <div className="flex items-center justify-center gap-1.5 text-orange-950 font-black text-xs uppercase tracking-tight">
-                <UserPlus size={16} className="text-orange-600 stroke-[2.5]" />
-                <span>Nieuwe Medewerker?</span>
-              </div>
-              <p className="text-[11px] text-slate-650 font-medium leading-relaxed">
-                Sta je nog niet in de personeelslijst? Voeg jezelf eenvoudig toe met al je gegevens en kies direct jouw persoonlijke pincode!
+            <div className="pt-2 border-t border-slate-100 text-center space-y-2">
+              <p className="text-[11px] text-slate-500 font-medium">
+                Staat je naam er nog niet tussen?
               </p>
               <button
                 id="staff-register-self-btn"
                 type="button"
                 onClick={onRegisterNewEmployee}
-                className="w-full py-2.5 bg-orange-600 hover:bg-orange-700 active:scale-[0.98] text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-xs transition duration-150 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 font-black text-xs uppercase tracking-wider rounded-xl transition duration-150 flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Plus size={15} className="stroke-[3]" />
-                <span>Zelf Toevoegen Als Nieuwe Medewerker →</span>
+                <Plus size={14} className="stroke-[3]" />
+                <span>Nieuwe medewerker toevoegen</span>
               </button>
             </div>
           )}
 
           {/* First Login & Helper Hint */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-[11px] text-slate-700 font-medium leading-relaxed">
-            <p className="font-bold text-slate-800 flex items-center gap-1 mb-0.5">
-              <span>💡 Hulp bij inloggen:</span>
-            </p>
-            <p>
-              Standaard pincode is <span className="font-black bg-orange-100 px-1.5 py-0.5 rounded text-orange-950">1234</span>. Na het inloggen kan je jouw code altijd aanpassen onder <strong>"Mijn Gegevens"</strong>.
-            </p>
-          </div>
-
-          {/* Smartphone App Install Hint */}
-          <PWAInstallButton variant="banner" />
-
-          {/* Switch to Manager login if needed */}
-          {onSwitchToManager && (
-            <div className="text-center pt-2 border-t border-slate-100">
-              <button
-                id="staff-switch-to-manager-btn"
-                type="button"
-                onClick={onSwitchToManager}
-                className="text-xs font-bold text-slate-500 hover:text-orange-600 transition cursor-pointer"
-              >
-                Ben je beheerder? Schakel over naar het Beheerpaneel →
-              </button>
-            </div>
-          )}
+          <p className="text-[11px] text-slate-500 text-center font-medium">
+            Standaard pincode is <strong className="text-slate-700">1234</strong>. Aanpassen kan na het inloggen.
+          </p>
 
         </form>
 

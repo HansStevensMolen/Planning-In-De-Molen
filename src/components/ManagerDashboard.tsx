@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Calendar as CalendarIcon, 
   UserPlus, 
@@ -58,7 +58,8 @@ import {
   RefreshCw,
   BookmarkCheck,
   BookOpen,
-  TrendingUp
+  TrendingUp,
+  MoreHorizontal
 } from 'lucide-react';
 import { getContinuityInfo, getDayContinuityCandidates, getAllWeekContinuityMatches, ContinuityMatch } from '../utils/continuityUtils';
 import { 
@@ -67,7 +68,7 @@ import {
   createGroupAvailabilityReminderNotice,
   generateAvailabilityReminderWhatsAppUrl
 } from '../utils/availabilityReminderUtils';
-import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, WeekMeta, AppSettings } from '../types';
+import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry } from '../types';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
 import BackupManagerModal from './BackupManagerModal';
@@ -81,6 +82,8 @@ import AvailabilityGanttTimeline from './AvailabilityGanttTimeline';
 import ScheduleTemplateModal from './ScheduleTemplateModal';
 import StaffHandbookModal from './StaffHandbookModal';
 import StaffWorkedHoursPast4WeeksChart from './StaffWorkedHoursPast4WeeksChart';
+import ManagerDailyWorkedHoursOverview from './ManagerDailyWorkedHoursOverview';
+import ManagerAppTimeTracker, { formatDurationCompact, getLocalDateStr } from './ManagerAppTimeTracker';
 import { findAvailableUnscheduledStaffForShift } from '../utils/freedShiftNotificationUtils';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import { EmployeeAvatarModal } from './EmployeeAvatarModal';
@@ -102,6 +105,7 @@ import {
   getEffectiveEmployeeAvailability, 
   isRecurringApplicableToWeek, 
   DAYS_FULL_NL,
+  DAYS_SHORT_NL,
   SPECIAL_DAYS_WEEK_NUMBER,
   SPECIAL_DAYS_LIST,
   isSpecialDaysWeek
@@ -179,6 +183,16 @@ interface ManagerDashboardProps {
   onAcknowledgeShift?: (shiftId: string, confirmed?: boolean, by?: string) => void;
   onBulkAcknowledgeWeek?: (weekNumber: number, confirmed?: boolean) => void;
   onRestoreFullCloudArchive?: () => Promise<void> | void;
+  workedHours?: WorkedHoursEntry[];
+  onSaveWorkedHours?: (entry: WorkedHoursEntry) => void;
+  onDeleteWorkedHours?: (entryId: string) => void;
+  managerWorkLogs?: ManagerWorkLogEntry[];
+  isManagerTimerPaused?: boolean;
+  isManagerActivelyTracking?: boolean;
+  onToggleManagerTimerPause?: () => void;
+  onSaveManagerWorkLog?: (entry: ManagerWorkLogEntry) => void;
+  onDeleteManagerWorkLog?: (logId: string) => void;
+  externalNavigate?: { tab: 'uren_analyse'; urenView: 'app_tijd'; nonce: number } | null;
 }
 
 const DAYS_OF_WEEK = [
@@ -236,7 +250,17 @@ export default function ManagerDashboard({
   onUpdateAppSettings,
   onAcknowledgeShift,
   onBulkAcknowledgeWeek,
-  onRestoreFullCloudArchive
+  onRestoreFullCloudArchive,
+  workedHours = [],
+  onSaveWorkedHours,
+  onDeleteWorkedHours,
+  managerWorkLogs = [],
+  isManagerTimerPaused = false,
+  isManagerActivelyTracking = false,
+  onToggleManagerTimerPause,
+  onSaveManagerWorkLog,
+  onDeleteManagerWorkLog,
+  externalNavigate
 }: ManagerDashboardProps) {
   // Notices deletion & comments state for managers
   const [noticeToDeleteId, setNoticeToDeleteId] = useState<string | null>(null);
@@ -244,6 +268,21 @@ export default function ManagerDashboard({
 
   // Tabs within manager dashboard: Zaal (IDM zaal), Keuken (IDM keuken), Beschikbaarheden (alleen beheerder!), etc.
   const [activeSubTab, setActiveSubTab] = useState<'zaal' | 'keuken' | 'beschikbaarheid' | 'notificaties' | 'verzoeken' | 'berichten' | 'team' | 'tijdlijn' | 'uren_analyse'>('zaal');
+  const [urenSubView, setUrenSubView] = useState<'dagoverzicht' | 'vier_weken' | 'app_tijd'>('dagoverzicht');
+
+  // Mobile smartphone states (day-by-day cards + bottom More sheet)
+  const [mobilePlanningDayIdx, setMobilePlanningDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
+  const [mobileAvailDayIdx, setMobileAvailDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
+  const [mobilePlanningMode, setMobilePlanningMode] = useState<'cards' | 'table'>('cards');
+  const [mobileAvailMode, setMobileAvailMode] = useState<'cards' | 'table'>('cards');
+  const [showMobileMoreSheet, setShowMobileMoreSheet] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (externalNavigate) {
+      setActiveSubTab(externalNavigate.tab);
+      setUrenSubView(externalNavigate.urenView);
+    }
+  }, [externalNavigate]);
 
   // Availability overview state for managers
   const [selectedManagerWeek, setSelectedManagerWeek] = useState<number>(NEXT_WEEK_NUMBER);
@@ -1292,126 +1331,116 @@ export default function ManagerDashboard({
   return (
     <div className="space-y-5 font-sans">
       
-      {/* 🌟 VEREENVOUDIGDE & OVERZICHTELIJKE HEADER */}
+      {/* VEREENVOUDIGDE HEADER */}
       <header className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Beheerdersdashboard
-            </h1>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-200">
-              In De Molen
-            </span>
-          </div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+            Beheerdersdashboard
+          </h1>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Eenvoudig weekbeheer & planning • <strong className="text-slate-800 font-bold">Week {selectedManagerWeek}</strong> ({getWeekMeta(selectedManagerWeek).dateRange})
+            Week <strong className="text-slate-800 font-bold">{selectedManagerWeek}</strong> ({getWeekMeta(selectedManagerWeek).dateRange})
           </p>
         </div>
 
-        {/* Primaire actieknoppen in 1 strakke groep */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* 1. Nieuwe Dienst Aanmaken */}
+        {/* Primaire actieknoppen in 1 strakke groep (mobiel ruim klikbaar) */}
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 sm:flex-wrap w-full md:w-auto">
           <button
             type="button"
             onClick={handleOpenCreateShiftQuickAction}
-            className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[42px] sm:min-h-0 px-3 sm:px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Nieuwe dienst aanmaken in de planning"
           >
-            <Plus size={16} className="stroke-[3]" />
+            <Plus size={15} />
             <span>Nieuwe Dienst</span>
           </button>
 
-          {/* 1a. Voorlopige Planning Preview (Concept bekijken vóór publicatie) */}
           <button
             type="button"
             onClick={() => setShowPreliminaryPreviewModal(true)}
-            className="px-3.5 py-2.5 bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-            title={`Bekijk hoe de voorlopige planning van Week ${selectedManagerWeek} (inclusief concept-diensten) eruitziet vóórdat deze gepubliceerd wordt`}
+            className="min-h-[42px] sm:min-h-0 px-3 sm:px-3.5 py-2 bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title={`Voorlopige planning van Week ${selectedManagerWeek} bekijken`}
           >
-            <Eye size={15} />
-            <span>Voorlopige Planning</span>
+            <Eye size={14} />
+            <span className="truncate">Voorlopige</span>
             {loggedDraftShiftsCount > 0 && (
-              <span className="bg-amber-300 text-amber-950 text-[10px] px-1.5 py-0.2 rounded-full font-black ml-0.5">
+              <span className="bg-amber-300 text-amber-950 text-[10px] px-1.5 rounded-full font-black">
                 {loggedDraftShiftsCount}
               </span>
             )}
           </button>
 
-          {/* 1b. Print Planning (Geoptimaliseerde Print-Versie) */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowSchedulePrintModal(true);
-            }}
-            className="px-3.5 py-2.5 bg-orange-700 hover:bg-orange-800 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-            title={`Print Planning: Geoptimaliseerde print-versie van het huidige weekrooster (Week ${selectedManagerWeek})`}
-          >
-            <Printer size={15} />
-            <span>Print Planning</span>
-          </button>
-
-          {/* 2. Download PDF (Originele Layout) */}
           <button
             type="button"
             onClick={() => {
               downloadInDeMolenPdf(selectedManagerWeek, employees, activeWeekShifts);
-              setPdfDownloadToast(`Officiële weekplanning PDF (Week ${selectedManagerWeek}, alle 7 dagen) is gedownload in de originele In De Molen layout!`);
+              setPdfDownloadToast(`Weekplanning PDF (Week ${selectedManagerWeek}) gedownload.`);
               setTimeout(() => setPdfDownloadToast(null), 6000);
             }}
-            className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
-            title={`Download direct de officiële planning van Week ${selectedManagerWeek} als PDF`}
+            className="min-h-[42px] sm:min-h-0 px-3 sm:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title={`Download planning van Week ${selectedManagerWeek} als PDF`}
           >
-            <Download size={15} />
-            <span>Download PDF</span>
+            <Download size={14} />
+            <span>PDF</span>
           </button>
 
-          {/* 3. Verstuur Week (Notificaties & WhatsApp) */}
           <button
             type="button"
             onClick={() => {
               setSendTargetWeek(selectedManagerWeek);
               setShowSendWeekScheduleModal(true);
             }}
-            className="px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[42px] sm:min-h-0 px-3 sm:px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Verstuur het weekrooster naar het personeel"
           >
             <Send size={14} />
             <span>Verstuur Week</span>
           </button>
 
-          {/* 4. Meer Acties Dropdown Menu */}
-          <div className="relative">
+          {/* Meer Acties Dropdown Menu */}
+          <div className="relative col-span-2 sm:col-span-1">
             <button
               type="button"
               onClick={() => setShowMoreActionsMenu(prev => !prev)}
-              className="px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs uppercase tracking-tight rounded-xl border border-slate-300 transition active:scale-95 flex items-center gap-1 cursor-pointer"
-              title="Meer beheerfuncties en acties"
+              className="w-full sm:w-auto min-h-[42px] sm:min-h-0 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 transition active:scale-95 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+              title="Overige beheeracties"
             >
-              <span>Acties</span>
+              <span>Meer Acties</span>
               <ChevronDown size={14} className={`transition-transform duration-200 ${showMoreActionsMenu ? 'rotate-180' : ''}`} />
             </button>
 
             {showMoreActionsMenu && (
               <div 
-                className="absolute right-0 top-full mt-2 w-64 bg-white rounded-2xl shadow-xl border border-slate-200 p-1.5 z-50 animate-in fade-in slide-in-from-top-2 text-xs"
+                className="absolute right-0 top-full mt-2 w-60 bg-white rounded-2xl shadow-xl border border-slate-200 p-1.5 z-50 animate-in fade-in slide-in-from-top-2 text-xs"
                 onClick={() => setShowMoreActionsMenu(false)}
               >
-                <button
-                  type="button"
-                  onClick={() => setShowPreliminaryPreviewModal(true)}
-                  className="w-full text-left px-3 py-2 rounded-xl text-purple-700 hover:bg-purple-50 flex items-center gap-2 font-bold cursor-pointer"
-                >
-                  <Eye size={15} className="text-purple-600" />
-                  <span>Voorlopige Planning Bekijken</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => setShowSchedulePrintModal(true)}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Printer size={15} className="text-slate-500" />
-                  <span>Print- / Weergavevenster</span>
+                  <span>Print Planning</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTemplateModal(true)}
+                  className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
+                >
+                  <BookmarkCheck size={15} className="text-amber-600" />
+                  <span>Rooster Sjablonen</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHandbookInitialSection('all');
+                    setShowHandbookModal(true);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
+                >
+                  <BookOpen size={15} className="text-blue-600" />
+                  <span>Praktische Richtlijnen</span>
                 </button>
 
                 <button
@@ -1444,7 +1473,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <BellRing size={15} className="text-amber-500" />
-                  <span>Shift-Herinneringen Sturen</span>
+                  <span>Shift-Herinneringen</span>
                 </button>
 
                 <button
@@ -1453,7 +1482,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <FileText size={15} className="text-blue-500" />
-                  <span>Mededeling op Prikbord</span>
+                  <span>Mededeling Plaatsen</span>
                 </button>
 
                 <button
@@ -1474,15 +1503,6 @@ export default function ManagerDashboard({
                   <span>Notificatiehub (1-op-1)</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveSubTab('beschikbaarheid')}
-                  className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
-                >
-                  <BarChart3 size={15} className="text-purple-500" />
-                  <span>Beschikbaarheden Grafiek</span>
-                </button>
-
                 <div className="border-t border-slate-100 my-1"></div>
 
                 <button
@@ -1491,7 +1511,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Database size={15} className="text-slate-500" />
-                  <span>Cloud Backups & Archief</span>
+                  <span>Cloud Backups</span>
                 </button>
               </div>
             )}
@@ -1558,7 +1578,7 @@ export default function ManagerDashboard({
           <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center relative shrink-0">
             <ArrowLeftRight size={18} />
             {loggedPendingSwapsCount > 0 && (
-              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-rose-500 text-[9px] text-white font-black rounded-full flex items-center justify-center animate-pulse">
+              <span className="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-[9px] text-white font-black rounded-full flex items-center justify-center">
                 {loggedPendingSwapsCount}
               </span>
             )}
@@ -1626,550 +1646,140 @@ export default function ManagerDashboard({
         </div>
       )}
 
-      {/* ⚡ QUICK ACTIONS (SNELLE ACTIES) SECTIE */}
-      <section aria-label="Quick Actions" className="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-3 font-sans">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs shrink-0">
-              <Zap size={16} className="fill-current" />
-            </div>
-            <div>
-              <h2 className="text-xs font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
-                <span>Quick Actions</span>
-                <span className="text-[10px] text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                  Snelle Taken
-                </span>
-              </h2>
-              <p className="text-[11px] text-slate-500 font-medium">
-                Voer veelvoorkomende beheerstaken direct met één klik uit.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
-            <span className="inline-flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-xl text-[11px] font-black text-slate-700 uppercase">
-              <CalendarIcon size={12} className="text-orange-600" />
-              <span>Geselecteerd: Week {selectedManagerWeek}</span>
-            </span>
-          </div>
-        </div>
-
-        {/* Action Buttons Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-10 gap-2.5">
-          {/* 1. Publiceer alle diensten */}
-          <button
-            type="button"
-            onClick={() => {
-              const currentDrafts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'draft');
-              const totalDrafts = shifts.filter(s => s.status === 'draft');
-              if (currentDrafts.length > 0) {
-                onPublishAllDrafts(selectedManagerWeek);
-                setSixWeeksSuccessMsg(`✅ Alle ${currentDrafts.length} concept-diensten van Week ${selectedManagerWeek} zijn nu officieel gepubliceerd en direct zichtbaar voor het personeel!`);
-              } else if (totalDrafts.length > 0) {
-                onPublishAllDrafts();
-                setSixWeeksSuccessMsg(`✅ Alle ${totalDrafts.length} concept-diensten over alle weken zijn succesvol gepubliceerd!`);
-              } else {
-                setSixWeeksSuccessMsg(`🟢 Alle diensten voor Week ${selectedManagerWeek} zijn reeds gepubliceerd en actief.`);
-              }
-              setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
-            }}
-            className="group p-3 bg-gradient-to-br from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-emerald-400/30"
-            title="Publiceer alle openstaande diensten zodat ze direct zichtbaar zijn voor het personeel"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <CheckCheck size={17} className="stroke-[2.5]" />
-              </div>
-              <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
-                loggedDraftShiftsCount > 0 
-                  ? 'bg-amber-300 text-amber-950 animate-pulse' 
-                  : 'bg-white/25 text-white'
-              }`}>
-                {loggedDraftShiftsCount > 0 ? `${loggedDraftShiftsCount} concept` : 'Live 🟢'}
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Publiceer alle diensten
-              </div>
-              <div className="text-[10.5px] text-emerald-100 font-medium leading-tight mt-0.5">
-                Week {selectedManagerWeek} activeren
-              </div>
-            </div>
-          </button>
-
-          {/* 2. Voorlopige Planning Bekijken */}
-          <button
-            type="button"
-            onClick={() => setShowPreliminaryPreviewModal(true)}
-            className="group p-3 bg-gradient-to-br from-purple-600 to-indigo-700 hover:from-purple-700 hover:to-indigo-800 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-purple-400/30"
-            title="Bekijk hoe de voorlopige planning (inclusief concept-diensten en personeelsportaal-weergave) eruitziet vóórdat deze gepubliceerd wordt"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <Eye size={17} className="stroke-[2.5]" />
-              </div>
-              <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
-                loggedDraftShiftsCount > 0 
-                  ? 'bg-amber-300 text-amber-950 font-black' 
-                  : 'bg-white/25 text-white'
-              }`}>
-                {loggedDraftShiftsCount > 0 ? `${loggedDraftShiftsCount} concept` : 'Voorbeeld'}
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Voorlopige Planning
-              </div>
-              <div className="text-[10.5px] text-purple-200 font-medium leading-tight mt-0.5">
-                Concept bekijken vóór publicatie
-              </div>
-            </div>
-          </button>
-
-          {/* 3. Tijdlijn & Gantt Grafiek (Bezetting per Uur) */}
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('tijdlijn')}
-            className="group p-3 bg-gradient-to-br from-indigo-600 to-purple-800 hover:from-indigo-700 hover:to-purple-900 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-indigo-400/30"
-            title="Bekijk het wekelijkse rooster in een tijdlijn-grafiek (Gantt-stijl) met Recharts bezetting per uur"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <BarChart3 size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Gantt
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Tijdlijn & Uren
-              </div>
-              <div className="text-[10.5px] text-indigo-100 font-medium leading-tight mt-0.5">
-                Gantt & bezetting per uur
-              </div>
-            </div>
-          </button>
-
-          {/* 4. Archief aanmaken */}
-          <button
-            type="button"
-            onClick={() => setShowBackupModal(true)}
-            className="group p-3 bg-gradient-to-br from-indigo-500 to-blue-600 hover:from-indigo-600 hover:to-blue-700 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-indigo-400/30"
-            title="Maak direct een back-up snapshot of bekijk het cloud archief"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <Archive size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Cloud
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Archief aanmaken
-              </div>
-              <div className="text-[10.5px] text-indigo-100 font-medium leading-tight mt-0.5">
-                Back-up snapshot opslaan
-              </div>
-            </div>
-          </button>
-
-          {/* 3. Nieuwe mededeling */}
-          <button
-            type="button"
-            onClick={() => setShowQuickNoticeModal(true)}
-            className="group p-3 bg-gradient-to-br from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-amber-400/30"
-            title="Plaats direct een nieuwe mededeling of update op het prikbord"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <Megaphone size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Prikbord
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Nieuwe mededeling
-              </div>
-              <div className="text-[10.5px] text-amber-100 font-medium leading-tight mt-0.5">
-                Bericht naar personeel
-              </div>
-            </div>
-          </button>
-
-          {/* 4. Print Planning */}
-          <button
-            type="button"
-            onClick={() => setShowSchedulePrintModal(true)}
-            className="group p-3 bg-slate-800 hover:bg-slate-900 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-slate-700"
-            title="Open de geoptimaliseerde print-versie en PDF export"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center text-white">
-                <Printer size={17} />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/20 text-slate-200">
-                A4 PDF
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Print Planning
-              </div>
-              <div className="text-[10.5px] text-slate-300 font-medium leading-tight mt-0.5">
-                Prikbord & dagrooster
-              </div>
-            </div>
-          </button>
-
-          {/* 5. Verstuur Week */}
-          <button
-            type="button"
-            onClick={() => {
-              setSendTargetWeek(selectedManagerWeek);
-              setShowSendWeekScheduleModal(true);
-            }}
-            className="group p-3 bg-gradient-to-br from-blue-600 to-cyan-600 hover:from-blue-700 hover:to-cyan-700 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-blue-400/30"
-            title="Verstuur weekrooster notificatie of deel via WhatsApp"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <Send size={16} />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                WhatsApp
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Verstuur Week
-              </div>
-              <div className="text-[10.5px] text-blue-100 font-medium leading-tight mt-0.5">
-                Notificaties & delen
-              </div>
-            </div>
-          </button>
-
-          {/* 6. Nieuw Teamlid */}
-          <button
-            type="button"
-            onClick={() => {
-              setNewEmp({
-                name: '',
-                department: 'zaal',
-                statuut: 'Student',
-                experience: 'Beginner',
-                role: 'medewerker',
-                email: '',
-                phone: '',
-                facebookUrl: '',
-                birthDate: '',
-                pin: '1234'
-              });
-              setShowEmployeeModal(true);
-            }}
-            className="group p-3 bg-white hover:bg-orange-50/50 active:scale-98 text-slate-800 rounded-2xl shadow-2xs hover:shadow-sm transition text-left flex flex-col justify-between cursor-pointer border border-slate-200 hover:border-orange-300"
-            title="Voeg snel een nieuw personeelslid toe aan het team"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
-                <UserPlus size={17} />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                Team
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform text-slate-900">
-                Nieuw Teamlid
-              </div>
-              <div className="text-[10.5px] text-slate-500 font-medium leading-tight mt-0.5">
-                Personeel toevoegen
-              </div>
-            </div>
-          </button>
-
-          {/* 9. Rooster Sjablonen & Presets */}
-          <button
-            type="button"
-            onClick={() => setShowTemplateModal(true)}
-            className="group p-3 bg-gradient-to-br from-amber-600 via-orange-600 to-rose-600 hover:from-amber-700 hover:to-rose-700 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-amber-400/40"
-            title="Sla veelvoorkomende roosterschema's (bijv. 'Volle bezetting zaterdag') op als preset of laad kant-en-klare sjablonen in"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <BookmarkCheck size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Presets
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Rooster Sjablonen
-              </div>
-              <div className="text-[10.5px] text-amber-100 font-medium leading-tight mt-0.5">
-                Volle bezetting zaterdag & presets
-              </div>
-            </div>
-          </button>
-
-          {/* 10. Praktische Richtlijnen & Handboek */}
-          <button
-            type="button"
-            onClick={() => {
-              setHandbookInitialSection('all');
-              setShowHandbookModal(true);
-            }}
-            className="group p-3 bg-gradient-to-br from-cyan-600 to-blue-700 hover:from-cyan-700 hover:to-blue-800 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-cyan-400/30"
-            title="Raadpleeg het personeelshandboek, huisregels, toogafspraken en sluitingschecklist"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <BookOpen size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white flex items-center gap-1">
-                <span>Handboek &amp; AI ✨</span>
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform flex items-center gap-1">
-                <span>Praktische Richtlijnen</span>
-              </div>
-              <div className="text-[10.5px] text-cyan-100 font-medium leading-tight mt-0.5">
-                AI-zoekfunctie &amp; sluitingslijst
-              </div>
-            </div>
-          </button>
-
-          {/* 11. Gewerkte Uren Analyse (Recharts Grafiek) */}
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('uren_analyse')}
-            className="group p-3 bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-700 hover:from-emerald-700 hover:to-cyan-800 active:scale-98 text-white rounded-2xl shadow-sm hover:shadow-md transition text-left flex flex-col justify-between cursor-pointer border border-emerald-400/30"
-            title="Bekijk de Recharts interactieve grafiek van alle gewerkte uren per medewerker over de afgelopen 4 weken"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white">
-                <TrendingUp size={17} className="stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/25 text-white">
-                Grafiek
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-black uppercase tracking-tight leading-tight group-hover:translate-x-0.5 transition-transform">
-                Gewerkte Uren (4w)
-              </div>
-              <div className="text-[10.5px] text-emerald-100 font-medium leading-tight mt-0.5">
-                Recharts analyse per persoon
-              </div>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      {/* 📢 PUBLICATIESTATUS & COMMUNICATIEBALK VOOR DE GESELECTEERDE WEEK */}
+      {/* PUBLICATIESTATUS VOOR DE GESELECTEERDE WEEK */}
       {totalShiftsCount > 0 && (
         loggedDraftShiftsCount > 0 || publishedShiftsCount === 0 ? (
-          <div className="bg-gradient-to-r from-amber-50 to-orange-50 rounded-2xl border-2 border-amber-300 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-xs">
+          <div className="bg-amber-50 rounded-2xl border border-amber-300 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-start sm:items-center space-x-3 text-amber-950">
-              <div className="w-9 h-9 rounded-xl bg-amber-200/80 text-amber-900 flex items-center justify-center shrink-0 shadow-2xs">
-                <CircleAlert size={20} className="text-amber-700 animate-pulse" />
+              <div className="w-9 h-9 rounded-xl bg-amber-200 text-amber-900 flex items-center justify-center shrink-0">
+                <CircleAlert size={19} className="text-amber-700" />
               </div>
               <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-black uppercase tracking-tight text-amber-950 text-xs">
-                    🔒 Planning Week {selectedManagerWeek} staat in CONCEPT ({loggedDraftShiftsCount} van {totalShiftsCount} diensten)
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-200 text-amber-950 border border-amber-300">
-                    Onzichtbaar voor personeel
-                  </span>
-                </div>
-                <p className="text-amber-850 text-[11px] font-medium mt-0.5 leading-relaxed">
-                  Medewerkers kunnen dit rooster nog niet inzien in het personeelsportaal. Klik op <strong>"Planning Publiceren"</strong> om het definitieve rooster vrij te geven en medewerkers direct te notificeren.
+                <span className="font-black text-amber-950 text-xs block">
+                  Planning Week {selectedManagerWeek} staat in concept ({loggedDraftShiftsCount} van {totalShiftsCount} diensten)
+                </span>
+                <p className="text-amber-800 text-[11px] font-medium mt-0.5">
+                  Personeel ziet dit rooster pas na publicatie.
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end flex-wrap">
-              <button 
-                type="button"
-                onClick={() => setShowPreliminaryPreviewModal(true)}
-                className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-                title="Bekijk hoe de voorlopige planning (inclusief alle concept-diensten) eruitziet voor personeel vóórdat je deze publiceert"
-              >
-                <Eye size={16} />
-                <span>Voorlopige Planning Bekijken</span>
-              </button>
-              {loggedDraftShiftsCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleClearWeekRoster('drafts_only')}
-                  className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-                  title={`Verwijder alle ${loggedDraftShiftsCount} ontwerp/concept-shiften van Week ${selectedManagerWeek}`}
-                >
-                  <Trash2 size={15} className="text-rose-600" />
-                  <span>Wis Ontwerp ({loggedDraftShiftsCount})</span>
-                </button>
-              )}
-              <button 
-                type="button"
-                onClick={() => {
-                  onPublishAllDrafts(selectedManagerWeek);
-                  setSixWeeksSuccessMsg(`✅ Planning Week ${selectedManagerWeek} is definitief gepubliceerd! Alle medewerkers hebben een notificatie ontvangen.`);
-                  setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
-                }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition active:scale-95 cursor-pointer flex items-center gap-2"
-                title="Maak planning zichtbaar voor medewerkers en stuur een notificatie"
-              >
-                <CheckCheck size={16} />
-                <span>Planning Publiceren & Notificeren</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSendTargetWeek(selectedManagerWeek);
-                  setShowSendWeekScheduleModal(true);
-                }}
-                className="px-3 py-2 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs uppercase tracking-tight rounded-xl transition cursor-pointer"
-                title="Deel via WhatsApp of e-mail"
-              >
-                WhatsApp 📤
-              </button>
-            </div>
+            <button 
+              type="button"
+              onClick={() => {
+                onPublishAllDrafts(selectedManagerWeek);
+                setSixWeeksSuccessMsg(`Planning Week ${selectedManagerWeek} is gepubliceerd.`);
+                setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
+              }}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Maak planning zichtbaar voor medewerkers"
+            >
+              <CheckCheck size={15} />
+              <span>Publiceer Week {selectedManagerWeek}</span>
+            </button>
           </div>
         ) : (
-          <div className="bg-gradient-to-r from-emerald-50 to-teal-50 rounded-2xl border-2 border-emerald-300 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-xs">
+          <div className="bg-emerald-50 rounded-2xl border border-emerald-300 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-start sm:items-center space-x-3 text-emerald-950">
-              <div className="w-9 h-9 rounded-xl bg-emerald-200/80 text-emerald-900 flex items-center justify-center shrink-0 shadow-2xs">
-                <CheckCheck size={20} className="text-emerald-700" />
+              <div className="w-9 h-9 rounded-xl bg-emerald-200 text-emerald-900 flex items-center justify-center shrink-0">
+                <CheckCheck size={19} className="text-emerald-700" />
               </div>
               <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-black uppercase tracking-tight text-emerald-950 text-xs">
-                    🟢 Planning Week {selectedManagerWeek} is GEPUBLICEERD ({publishedShiftsCount} diensten live)
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-200 text-emerald-950 border border-emerald-300">
-                    Zichtbaar voor personeel
-                  </span>
-                </div>
-                <p className="text-emerald-850 text-[11px] font-medium mt-0.5 leading-relaxed">
-                  Dit weekrooster staat live in het personeelsportaal. {confirmedShiftsCount} van de {publishedShiftsCount} diensten ({confirmationRate}%) zijn al bevestigd door medewerkers.
+                <span className="font-black text-emerald-950 text-xs block">
+                  Planning Week {selectedManagerWeek} is gepubliceerd ({publishedShiftsCount} diensten)
+                </span>
+                <p className="text-emerald-800 text-[11px] font-medium mt-0.5">
+                  {confirmedShiftsCount} van {publishedShiftsCount} diensten ({confirmationRate}%) bevestigd door personeel.
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
-              <button
-                type="button"
-                onClick={() => setShowUnpublishWeekConfirmModal(true)}
-                className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-xs uppercase tracking-tight rounded-xl transition cursor-pointer"
-                title="Zet dit weekrooster terug op concept (onzichtbaar voor medewerkers)"
-              >
-                🔒 Verberg (Zet op Concept)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSendTargetWeek(selectedManagerWeek);
-                  setShowSendWeekScheduleModal(true);
-                }}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-                title="Stuur nogmaals een melding of deel via WhatsApp"
-              >
-                <span>Herinneren / WhatsApp 📤</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowUnpublishWeekConfirmModal(true)}
+              className="px-3.5 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-xs rounded-xl transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Zet dit weekrooster terug op concept"
+            >
+              Terug naar Concept
+            </button>
           </div>
         )
       )}
 
-      {/* 🧭 STRAKKE HOOFDNAVIGATIE TABS */}
-      <nav aria-label="Dashboard Navigatie" className="bg-slate-100 p-1 rounded-2xl flex flex-wrap gap-1 shadow-2xs">
+      {/* HOOFDNAVIGATIE TABS (Desktop / Tablet md+) */}
+      <nav aria-label="Dashboard Navigatie" className="hidden md:flex bg-slate-100 p-1 rounded-2xl flex-wrap gap-1 shadow-2xs">
         <button
           onClick={() => setActiveSubTab('zaal')}
-          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'zaal' || activeSubTab === 'keuken' 
-              ? 'bg-white text-orange-950 shadow-xs' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <CalendarIcon size={15} className={activeSubTab === 'zaal' || activeSubTab === 'keuken' ? 'text-orange-600' : 'text-slate-400'} />
-          <span>Weekplanning</span>
+          <CalendarIcon size={15} />
+          <span>Planning</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveSubTab('tijdlijn')}
-          className={`flex-1 min-w-[130px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'tijdlijn' 
-              ? 'bg-white text-orange-950 shadow-xs ring-1 ring-orange-500/20' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <BarChart3 size={15} className={activeSubTab === 'tijdlijn' ? 'text-indigo-600' : 'text-slate-400'} />
-          <span>Tijdlijn & Bezetting</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-200">
-            Gantt
-          </span>
+          <BarChart3 size={15} />
+          <span>Tijdlijn</span>
         </button>
 
         <button
           onClick={() => setActiveSubTab('beschikbaarheid')}
-          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[125px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'beschikbaarheid' 
-              ? 'bg-white text-orange-950 shadow-xs' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Sparkles size={15} className={activeSubTab === 'beschikbaarheid' ? 'text-amber-500' : 'text-slate-400'} />
-          <span>Beschikbaarheden</span>
+          <Sparkles size={15} />
+          <span>Beschikbaarheid</span>
         </button>
 
         <button
           onClick={() => setActiveSubTab('team')}
-          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'team' 
-              ? 'bg-white text-orange-950 shadow-xs' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Users size={15} className={activeSubTab === 'team' ? 'text-indigo-600' : 'text-slate-400'} />
-          <span>Personeel ({employees.length})</span>
+          <Users size={15} />
+          <span>Team ({employees.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveSubTab('uren_analyse')}
-          className={`flex-1 min-w-[135px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[90px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'uren_analyse' 
-              ? 'bg-white text-orange-950 shadow-xs ring-1 ring-orange-500/20' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <TrendingUp size={15} className={activeSubTab === 'uren_analyse' ? 'text-orange-600' : 'text-slate-400'} />
-          <span>Uren (4 Weken)</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black uppercase tracking-wider bg-orange-100 text-orange-950 border border-orange-200">
-            Grafiek
-          </span>
+          <TrendingUp size={15} />
+          <span>Uren</span>
         </button>
 
         <button
           onClick={() => setActiveSubTab('verzoeken')}
-          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer relative ${
+          className={`flex-1 min-w-[95px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'verzoeken' 
-              ? 'bg-white text-orange-950 shadow-xs' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <ArrowLeftRight size={15} className={activeSubTab === 'verzoeken' ? 'text-orange-600' : 'text-slate-400'} />
-          <span>Ruilverzoeken</span>
+          <ArrowLeftRight size={15} />
+          <span>Ruilen</span>
           {loggedPendingSwapsCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-500 text-white">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white">
               {loggedPendingSwapsCount}
             </span>
           )}
@@ -2177,16 +1787,16 @@ export default function ManagerDashboard({
 
         <button
           onClick={() => setActiveSubTab('berichten')}
-          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition cursor-pointer ${
+          className={`flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
             activeSubTab === 'berichten' 
-              ? 'bg-white text-orange-950 shadow-xs' 
+              ? 'bg-white text-orange-700 shadow-xs' 
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Megaphone size={15} className={activeSubTab === 'berichten' ? 'text-orange-600' : 'text-slate-400'} />
-          <span>Meldingsbord</span>
+          <Megaphone size={15} />
+          <span>Berichten</span>
           {notices.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-slate-200 text-slate-700">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700">
               {notices.length}
             </span>
           )}
@@ -2375,8 +1985,6 @@ export default function ManagerDashboard({
                       {activeWeeks.map((w) => {
                         const isSelected = selectedManagerWeek === w.weekNumber;
                         const wShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber);
-                        const wDrafts = wShifts.filter(s => s.status === 'draft').length;
-
                         const isSpecial = w.weekNumber === SPECIAL_DAYS_WEEK_NUMBER;
 
                         return (
@@ -2387,46 +1995,18 @@ export default function ManagerDashboard({
                               setSelectedManagerWeek(w.weekNumber);
                               setAutoPlanWeek(w.weekNumber);
                             }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-150 flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                               isSelected
-                                ? isSpecial 
-                                  ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md scale-[1.02] ring-2 ring-amber-300'
-                                  : 'bg-orange-500 text-white shadow-xs scale-[1.02]'
-                                : isSpecial
-                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300'
-                                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                                ? 'bg-orange-500 text-white shadow-xs'
+                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
                             }`}
                           >
-                            {isSpecial ? (
-                              <>
-                                <Sparkles size={11} className={isSelected ? 'text-amber-200' : 'text-amber-600'} />
-                                <span>Speciale dagen</span>
-                              </>
-                            ) : (
-                              <span>W{w.weekNumber}</span>
-                            )}
-                            {w.isUpcoming && !isSpecial && (
-                              <span className={`text-[8px] px-1 py-0.2 rounded-full font-black ${
-                                isSelected ? 'bg-white text-orange-600' : 'bg-orange-100 text-orange-800'
-                              }`}>
-                                Volgend
-                              </span>
-                            )}
-                            {isSpecial && (
-                              <span className={`text-[8px] px-1.5 py-0.2 rounded-full font-black ${
-                                isSelected ? 'bg-white text-orange-700' : 'bg-amber-200 text-amber-900'
-                              }`}>
-                                Feestdagen
-                              </span>
-                            )}
-                            <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-md ${
+                            <span>{isSpecial ? 'Speciale dagen' : `W${w.weekNumber}`}</span>
+                            <span className={`text-[10px] font-bold px-1.5 rounded-md ${
                               isSelected ? 'bg-orange-600 text-white' : 'bg-slate-200/80 text-slate-600'
                             }`}>
                               {wShifts.length}
                             </span>
-                            {wDrafts > 0 && (
-                              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title={`${wDrafts} ontwerpen`} />
-                            )}
                           </button>
                         );
                       })}
@@ -2435,10 +2015,10 @@ export default function ManagerDashboard({
                       <button
                         type="button"
                         onClick={handleAddNewWeek}
-                        className="px-2.5 py-1.5 rounded-xl text-xs font-black uppercase bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1 transition cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                         title="Voeg de volgende week toe aan de planning"
                       >
-                        <Plus size={13} className="stroke-[3]" />
+                        <Plus size={13} />
                         <span>Week</span>
                       </button>
 
@@ -2448,7 +2028,7 @@ export default function ManagerDashboard({
                           <button
                             type="button"
                             onClick={() => setShowArchiveMenu(prev => !prev)}
-                            className="px-2.5 py-1.5 rounded-xl text-xs font-black uppercase bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 flex items-center gap-1 transition cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                           >
                             <Archive size={13} className="text-slate-500" />
                             <span>Archief ({archivedWeeks.length})</span>
@@ -2457,7 +2037,7 @@ export default function ManagerDashboard({
                           {showArchiveMenu && (
                             <div className="absolute left-0 top-full mt-1.5 w-60 bg-white rounded-2xl shadow-xl border border-slate-200 p-1.5 z-50 animate-in fade-in slide-in-from-top-2">
                               <div className="text-[10px] font-black uppercase text-slate-400 px-2 py-1 tracking-wider border-b border-slate-100">
-                                📦 Gearchiveerde Weken
+                                Gearchiveerde Weken
                               </div>
                               <div className="max-h-48 overflow-y-auto py-1 space-y-1">
                                 {archivedWeeks.map((aw) => {
@@ -2497,7 +2077,7 @@ export default function ManagerDashboard({
                         <button
                           type="button"
                           onClick={() => handleToggleWeekLock(selectedManagerWeek)}
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-black uppercase border transition cursor-pointer flex items-center gap-1.5 active:scale-95 ml-1 ${
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 active:scale-95 ml-1 whitespace-nowrap ${
                             isWeekAvailabilityLocked(selectedManagerWeek, CURRENT_WEEK_NUMBER, appSettings)
                               ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300'
                               : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
@@ -2524,125 +2104,62 @@ export default function ManagerDashboard({
                     </div>
                   </div>
 
-                  {/* Right: Quick Status Chips & Actions */}
+                  {/* Right: Compact counts & essential week actions */}
                   <div className="flex flex-wrap items-center gap-2">
-                    {/* Status chips */}
-                    <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-xl text-xs font-bold text-slate-600">
+                    <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-xl text-xs font-semibold text-slate-600 whitespace-nowrap">
                       <span>{currentWeekShifts.length} shiften</span>
                       <span className="text-slate-300">•</span>
-                      <span className="text-emerald-700 font-black">{publishedCount} pub</span>
+                      <span className="text-emerald-700 font-bold">{publishedCount} pub</span>
                       {draftCount > 0 && (
                         <>
                           <span className="text-slate-300">•</span>
-                          <span className="text-amber-700 font-black">{draftCount} concept</span>
+                          <span className="text-amber-700 font-bold">{draftCount} concept</span>
                         </>
                       )}
                       {openCount > 0 && (
                         <>
                           <span className="text-slate-300">•</span>
-                          <span className="text-amber-900 font-black">{openCount} open</span>
+                          <span className="text-amber-900 font-bold">{openCount} open</span>
                         </>
                       )}
                     </div>
 
-                    {/* Quick Publish Drafts Button if drafts exist */}
-                    {draftCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onPublishAllDrafts(selectedManagerWeek)}
-                        className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase rounded-xl flex items-center gap-1 transition shadow-2xs active:scale-95 cursor-pointer"
-                        title="Publiceer alle concept-diensten in Week "
-                      >
-                        <CheckCheck size={14} />
-                        <span>Publiceer ({draftCount})</span>
-                      </button>
-                    )}
-
-                    {/* Bulk Acknowledge Shifts if unconfirmed exist */}
-                    {unconfirmedCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onBulkAcknowledgeWeek) {
-                            onBulkAcknowledgeWeek(selectedManagerWeek, true);
-                          } else if (onBatchUpdateShifts) {
-                            const updated = shifts.map(s => {
-                              if ((s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'published') {
-                                return { ...s, acknowledged: true, acknowledgedBy: 'Hans Stevens (Beheerder)', acknowledgedAt: Date.now() };
-                              }
-                              return s;
-                            });
-                            onBatchUpdateShifts(updated, `Alle shiften van Week ${selectedManagerWeek} bevestigd door beheerder`);
-                          }
-                          setSixWeeksSuccessMsg(`✅ Alle ${unconfirmedCount} openstaande shiften van Week ${selectedManagerWeek} bevestigd!`);
-                          setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
-                        }}
-                        className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-black uppercase rounded-xl flex items-center gap-1 transition cursor-pointer"
-                        title="Bevestig alle shiften in deze week"
-                      >
-                        <Check size={13} className="text-emerald-600 stroke-[3]" />
-                        <span>Bevestig ({unconfirmedCount})</span>
-                      </button>
-                    )}
-
-                    {/* Auto-Planner & 6-Weken Horizon Collapsible Button */}
                     <button
                       type="button"
                       onClick={() => setShowAutoPlanPanel(prev => !prev)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer border ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border whitespace-nowrap ${
                         showAutoPlanPanel
                           ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
                           : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
                       }`}
-                      title="Open of sluit het geavanceerde 6-weken horizon en auto-planner paneel"
+                      title="Open of sluit het 6-weken horizon en auto-planner paneel"
                     >
                       <Sparkles size={14} className={showAutoPlanPanel ? 'text-white' : 'text-amber-600'} />
-                      <span>Auto-Plan & 6 Weken</span>
+                      <span>Auto-Plan</span>
                       <ChevronDown size={13} className={`transition-transform duration-200 ${showAutoPlanPanel ? 'rotate-180' : ''}`} />
-                    </button>
-
-                    {/* Secondary actions: Sjablonen, Richtlijnen, Copy & Clear */}
-                    <button
-                      type="button"
-                      onClick={() => setShowTemplateModal(true)}
-                      className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl transition cursor-pointer text-xs font-black uppercase flex items-center gap-1.5 shadow-2xs"
-                      title="Sjablonen & Presets beheren en inladen (bijv. Volle bezetting zaterdag)"
-                    >
-                      <BookmarkCheck size={13} className="text-amber-700 stroke-[2.5]" />
-                      <span>Sjablonen</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHandbookInitialSection('all');
-                        setShowHandbookModal(true);
-                      }}
-                      className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl transition cursor-pointer text-xs font-black uppercase flex items-center gap-1.5 shadow-2xs"
-                      title="Praktische Richtlijnen, Werkafspraken en Sluitingsprocedure raadplegen"
-                    >
-                      <BookOpen size={13} className="text-blue-600 stroke-[2.5]" />
-                      <span>Richtlijnen</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={handleCopyPreviousWeekRoster}
-                      className="p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl transition cursor-pointer text-xs font-bold"
+                      className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl transition cursor-pointer text-xs font-bold flex items-center gap-1 whitespace-nowrap"
                       title={`Kopieer diensten van Week ${selectedManagerWeek - 1} naar Week ${selectedManagerWeek}`}
                     >
-                      <RotateCcw size={14} />
+                      <RotateCcw size={13} />
+                      <span>Kopieer vorige week</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleClearWeekRoster(loggedDraftShiftsCount > 0 ? 'drafts_only' : 'all')}
-                      className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 rounded-xl transition cursor-pointer text-xs font-black uppercase flex items-center gap-1.5 shadow-2xs"
-                      title={loggedDraftShiftsCount > 0 ? `Wis alle ${loggedDraftShiftsCount} ontwerp/concept-shiften in Week ${selectedManagerWeek}` : `Wis alle diensten in Week ${selectedManagerWeek}`}
-                    >
-                      <Trash2 size={13} className="text-rose-600" />
-                      <span>{loggedDraftShiftsCount > 0 ? `Wis Ontwerp (${loggedDraftShiftsCount})` : 'Wis Week'}</span>
-                    </button>
+                    {activeWeekShifts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearWeekRoster(loggedDraftShiftsCount > 0 ? 'drafts_only' : 'all')}
+                        className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 rounded-xl transition cursor-pointer text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                        title={loggedDraftShiftsCount > 0 ? `Wis alle ${loggedDraftShiftsCount} ontwerp-diensten in Week ${selectedManagerWeek}` : `Wis alle diensten in Week ${selectedManagerWeek}`}
+                      >
+                        <Trash2 size={13} className="text-rose-600" />
+                        <span>{loggedDraftShiftsCount > 0 ? `Wis Ontwerp (${loggedDraftShiftsCount})` : 'Wis Week'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -2920,7 +2437,7 @@ export default function ManagerDashboard({
                       <button
                         type="button"
                         onClick={() => setShowComplianceDetails(prev => !prev)}
-                        className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer"
+                        className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                         title="Klik om aandachtspunten te bekijken"
                       >
                         <AlertTriangle size={13} className="text-amber-600" />
@@ -2931,77 +2448,12 @@ export default function ManagerDashboard({
                     <button
                       type="button"
                       onClick={() => setShowPlanningScheduledDrawer(prev => !prev)}
-                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                       title="Bekijk lijst ingepland vs niet ingepland"
                     >
                       <Users size={13} className="text-slate-500" />
                       <span>{showPlanningScheduledDrawer ? 'Verberg' : 'Lijst'} ({scheduledStaff.length}/{teamStaff.length})</span>
                     </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveSubTab('tijdlijn')}
-                      className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                      title="Toon de planning als tijdlijn-grafiek (Gantt-stijl) met Recharts bezetting per uur"
-                    >
-                      <BarChart3 size={13} className="text-indigo-600" />
-                      <span>Tijdlijn (Gantt)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPreliminaryPreviewModal(true)}
-                      className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                      title={`Bekijk hoe de voorlopige planning van Week ${selectedManagerWeek} (inclusief concept-diensten) eruitziet vóórdat deze gepubliceerd wordt`}
-                    >
-                      <Eye size={13} className="text-purple-600" />
-                      <span>Voorlopige Planning</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowTemplateModal(true)}
-                      className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                      title="Rooster Sjablonen & Presets openen (bijv. Volle bezetting zaterdag)"
-                    >
-                      <BookmarkCheck size={13} className="text-amber-700 stroke-[2.5]" />
-                      <span>Sjablonen</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHandbookInitialSection('all');
-                        setShowHandbookModal(true);
-                      }}
-                      className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                      title="Praktische Richtlijnen & Sluitingsprocedure raadplegen"
-                    >
-                      <BookOpen size={13} className="text-blue-600 stroke-[2.5]" />
-                      <span>Richtlijnen</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowSchedulePrintModal(true)}
-                      className="px-2.5 py-1 bg-white hover:bg-orange-50 text-slate-800 hover:text-orange-700 border border-slate-300 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                      title={`Geoptimaliseerde printversie genereren voor Week ${selectedManagerWeek}`}
-                    >
-                      <Printer size={13} className="text-orange-600" />
-                      <span>Print Planning</span>
-                    </button>
-
-                    {activeWeekShifts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleClearWeekRoster(loggedDraftShiftsCount > 0 ? 'drafts_only' : 'all')}
-                        className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-800 border border-rose-200 rounded-xl text-xs font-black uppercase flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                        title={loggedDraftShiftsCount > 0 ? `Wis alle ${loggedDraftShiftsCount} ontwerp/concept-diensten van Week ${selectedManagerWeek}` : `Wis alle diensten van Week ${selectedManagerWeek}`}
-                      >
-                        <Trash2 size={13} className="text-rose-600" />
-                        <span>{loggedDraftShiftsCount > 0 ? `Wis Ontwerp (${loggedDraftShiftsCount})` : 'Wis Planning'}</span>
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -3303,8 +2755,339 @@ export default function ManagerDashboard({
             );
           })()}
 
+          {/* 📱 SMARTPHONE DAG-PER-DAG PLANNING KAARTEN (< md) */}
+          <div className="md:hidden space-y-3">
+            <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-orange-100 shadow-2xs">
+              <div className="text-xs font-black text-slate-800">
+                {DAYS_OF_WEEK[mobilePlanningDayIdx]} • {getDayDateInfo(selectedManagerWeek, mobilePlanningDayIdx).shortDate}
+              </div>
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setMobilePlanningMode('cards')}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    mobilePlanningMode === 'cards' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Dagkaarten
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobilePlanningMode('table')}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    mobilePlanningMode === 'table' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Tabel
+                </button>
+              </div>
+            </div>
+
+            {mobilePlanningMode === 'cards' && (() => {
+              const dayIdx = mobilePlanningDayIdx;
+              const dayInfo = getDayDateInfo(selectedManagerWeek, dayIdx);
+              const dayScheduledShifts = shifts
+                .filter(s =>
+                  (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
+                  s.day === dayIdx &&
+                  !s.isOpenShift &&
+                  s.employeeId !== 'open_shift'
+                )
+                .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+              const dayOpenShifts = shifts.filter(s =>
+                (s.isOpenShift || s.employeeId === 'open_shift') &&
+                s.day === dayIdx &&
+                (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
+              );
+              const scheduledIdsOnDay = new Set(dayScheduledShifts.map(s => s.employeeId));
+              const unscheduledAvailableOnDay = deptEmployees.filter(emp => !scheduledIdsOnDay.has(emp.id));
+
+              return (
+                <div className="space-y-3">
+                  {/* 7-day selector strip */}
+                  <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border border-orange-200 shadow-xs">
+                    {DAYS_SHORT_NL.map((dShort, idx) => {
+                      const count = shifts.filter(
+                        s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.day === idx
+                      ).length;
+                      const isSel = mobilePlanningDayIdx === idx;
+                      return (
+                        <button
+                          key={dShort}
+                          type="button"
+                          onClick={() => setMobilePlanningDayIdx(idx)}
+                          className={`py-2 px-1 rounded-xl flex flex-col items-center justify-center min-h-[52px] transition cursor-pointer ${
+                            isSel ? 'bg-orange-500 text-white shadow-xs' : 'text-slate-700 hover:bg-orange-50'
+                          }`}
+                        >
+                          <span className="text-[10px] font-black uppercase leading-none">{dShort}</span>
+                          <span className={`text-[9px] font-bold mt-0.5 ${isSel ? 'text-orange-100' : 'text-slate-400'}`}>
+                            {getDayDateInfo(selectedManagerWeek, idx).shortDate.split(' ')[0]}
+                          </span>
+                          <span className={`text-[9px] font-black mt-0.5 px-1.5 rounded-full tabular-nums ${
+                            isSel ? 'bg-white/25 text-white' : count > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-400'
+                          }`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick action header for selected day */}
+                  <div className="flex items-center justify-between gap-2 bg-orange-50/90 border border-orange-200 rounded-2xl px-3.5 py-2.5">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">
+                        {DAYS_OF_WEEK[dayIdx]} {dayInfo.shortDate}
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-600">
+                        {dayScheduledShifts.length} ingepland • {dayOpenShifts.length} open
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftValidationError(null);
+                        setSelectedShift({
+                          isNew: true,
+                          weekNumber: selectedManagerWeek,
+                          day: dayIdx,
+                          department: 'zaal',
+                          employeeId: deptEmployees[0]?.id || '',
+                          startTime: dayIdx === 6 ? '11:00' : '17:00',
+                          endTime: 'Sluit',
+                          status: 'published',
+                          acknowledged: false
+                        });
+                        setShowShiftModal(true);
+                      }}
+                      className="min-h-[40px] px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs rounded-xl shadow-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus size={14} />
+                      <span>Shift Toevoegen</span>
+                    </button>
+                  </div>
+
+                  {/* Open shifts on this day */}
+                  {dayOpenShifts.length > 0 && (
+                    <div className="space-y-2">
+                      {dayOpenShifts.map(sh => (
+                        <div
+                          key={`mob_open_${sh.id}`}
+                          onClick={() => handleOpenEditShift(sh)}
+                          className="p-3.5 rounded-2xl border-2 border-amber-400 bg-amber-50 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-black uppercase bg-amber-500 text-white px-2 py-0.5 rounded-md">
+                              Open Dienst
+                            </span>
+                            <div className="text-sm font-black text-amber-950 mt-1 tabular-nums">
+                              {sh.startTime} - {sh.endTime}
+                            </div>
+                          </div>
+                          <span className="text-xs font-bold text-amber-800">Bewerk →</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Scheduled shifts cards */}
+                  <div className="space-y-2.5">
+                    {dayScheduledShifts.length === 0 ? (
+                      <div className="bg-white rounded-2xl border-2 border-dashed border-orange-200 p-5 text-center text-xs text-slate-500">
+                        Nog geen medewerkers ingepland op {DAYS_OF_WEEK[dayIdx]}. Kies hieronder iemand om direct in te plannen.
+                      </div>
+                    ) : (
+                      dayScheduledShifts.map(sh => {
+                        const emp = employees.find(e => e.id === sh.employeeId);
+                        if (!emp) return null;
+                        const isDraft = sh.status === 'draft';
+                        return (
+                          <div
+                            key={`mob_sh_${sh.id}`}
+                            className={`p-3.5 rounded-2xl border-2 space-y-2.5 shadow-2xs ${
+                              isDraft
+                                ? 'bg-rose-50/70 border-rose-300 border-dashed'
+                                : sh.acknowledged
+                                ? 'bg-white border-emerald-300'
+                                : 'bg-white border-amber-300'
+                            }`}
+                          >
+                            <div
+                              onClick={() => handleOpenEditShift(sh)}
+                              className="flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className="w-9 h-9 rounded-full overflow-hidden flex items-center justify-center font-black text-xs text-white uppercase shrink-0"
+                                  style={{ backgroundColor: emp.color }}
+                                >
+                                  {emp.avatarUrl ? (
+                                    <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
+                                  ) : (
+                                    emp.name.split(' ').map(n => n[0]).join('')
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
+                                  <div className="text-xs font-bold text-slate-600 tabular-nums">
+                                    {sh.startTime} - {sh.endTime} • {sh.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <span
+                                className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 ${
+                                  isDraft
+                                    ? 'bg-slate-200 text-slate-700'
+                                    : sh.acknowledged
+                                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                                    : 'bg-amber-100 text-amber-900 border border-amber-300'
+                                }`}
+                              >
+                                {isDraft ? 'Ontwerp' : sh.acknowledged ? '✓ Bevestigd' : 'Wacht'}
+                              </span>
+                            </div>
+
+                            {sh.notes && (
+                              <p className="text-[11px] italic text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-xl">
+                                "{sh.notes}"
+                              </p>
+                            )}
+
+                            {/* Visible touch action buttons */}
+                            <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditShift(sh)}
+                                className="flex-1 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Edit size={13} />
+                                <span>Bewerk</span>
+                              </button>
+
+                              {!isDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newAck = !sh.acknowledged;
+                                    if (onAcknowledgeShift) {
+                                      onAcknowledgeShift(sh.id, newAck, 'Hans Stevens (Beheerder)');
+                                    } else {
+                                      onUpdateShift({
+                                        ...sh,
+                                        acknowledged: newAck,
+                                        acknowledgedBy: newAck ? 'Hans Stevens (Beheerder)' : undefined,
+                                        acknowledgedAt: newAck ? Date.now() : undefined
+                                      });
+                                    }
+                                  }}
+                                  className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                                    sh.acknowledged
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                      : 'bg-emerald-600 text-white'
+                                  }`}
+                                >
+                                  {sh.acknowledged ? 'Gezien ✓' : 'Bevestig'}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleSendSingleShiftReminder(sh)}
+                                className="min-w-[40px] min-h-[40px] rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center cursor-pointer"
+                                title="Stuur shift-herinnering"
+                              >
+                                <Bell size={14} />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteShift(sh.id);
+                                  setSixWeeksSuccessMsg(`Dienst verwijderd voor ${emp.name}`);
+                                  setTimeout(() => setSixWeeksSuccessMsg(null), 3000);
+                                }}
+                                className="min-w-[40px] min-h-[40px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center cursor-pointer"
+                                title="Wis dienst"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Available / Unscheduled Staff on this day */}
+                  <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
+                    <div className="text-xs font-black uppercase text-slate-700">
+                      Nog in te plannen op {DAYS_OF_WEEK[dayIdx]} ({unscheduledAvailableOnDay.length})
+                    </div>
+                    <div className="space-y-2">
+                      {unscheduledAvailableOnDay.map(emp => {
+                        const effAvail = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
+                        const dayAvail = effAvail.availability?.days.find(d => d.day === dayIdx);
+                        const isAvail = dayAvail?.status === 'available' || dayAvail?.status === 'preferred';
+                        const isPref = dayAvail?.status === 'preferred';
+                        const isUnavail = dayAvail?.status === 'unavailable';
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
+
+                        return (
+                          <div
+                            key={`mob_unsched_${emp.id}`}
+                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                              isPref
+                                ? 'bg-amber-50/70 border-amber-200'
+                                : isAvail
+                                ? 'bg-emerald-50/60 border-emerald-200'
+                                : isUnavail
+                                ? 'bg-slate-50 border-slate-200 opacity-70'
+                                : 'bg-white border-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-black text-slate-900 truncate">
+                                {emp.name}{' '}
+                                <span className="font-semibold text-slate-500">({empWeekHours}u/w)</span>
+                              </div>
+                              <div className="text-[11px] font-bold">
+                                {isPref ? (
+                                  <span className="text-amber-800">
+                                    ⭐ Voorkeur ({dayAvail?.startTime || 'Open'} - {dayAvail?.endTime || 'Sluit'})
+                                  </span>
+                                ) : isAvail ? (
+                                  <span className="text-emerald-700">
+                                    ✓ Beschikbaar ({dayAvail?.startTime || 'Open'} - {dayAvail?.endTime || 'Sluit'})
+                                  </span>
+                                ) : isUnavail ? (
+                                  <span className="text-rose-700">✕ Niet beschikbaar</span>
+                                ) : (
+                                  <span className="text-slate-400">Geen opgave</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAddShift(emp.id, dayIdx)}
+                              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase shrink-0 cursor-pointer"
+                            >
+                              + Plan in
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
           {/* Grid view - Vibrant Palette Style with Sticky Column (Names) and Sticky Row (Days) */}
-          <div className="bg-white rounded-3xl shadow-md border-2 border-orange-100 overflow-hidden flex flex-col">
+          <div className={`${mobilePlanningMode === 'table' ? 'flex' : 'hidden md:flex'} bg-white rounded-3xl shadow-md border-2 border-orange-100 overflow-hidden flex-col`}>
             <div className="overflow-auto max-h-[75vh] relative">
               <table className="min-w-full table-fixed border-separate border-spacing-0">
                 <thead className="sticky top-0 z-20 bg-orange-50 shadow-xs">
@@ -3685,7 +3468,7 @@ export default function ManagerDashboard({
                                           className={`p-0.5 rounded transition cursor-pointer ${
                                             sh.lastReminderSentAt
                                               ? 'text-amber-800 bg-amber-100 hover:bg-amber-200 ring-1 ring-amber-300'
-                                              : 'opacity-0 group-hover/shift:opacity-100 hover:bg-amber-100 text-amber-700'
+                                              : 'opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 hover:bg-amber-100 text-amber-700'
                                           }`}
                                           title={sh.lastReminderSentAt 
                                             ? `Herinnering verstuurd om ${new Date(sh.lastReminderSentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Klik om opnieuw te sturen.` 
@@ -3704,7 +3487,7 @@ export default function ManagerDashboard({
                                             setSixWeeksSuccessMsg(`📢 Dienst op ${DAYS_OF_WEEK[sh.day]} opengesteld voor intekening op het Ruilbord!`);
                                             setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
                                           }}
-                                          className="opacity-0 group-hover/shift:opacity-100 p-0.5 hover:bg-amber-200 text-amber-800 rounded transition cursor-pointer"
+                                          className="opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 p-0.5 hover:bg-amber-200 text-amber-800 rounded transition cursor-pointer"
                                           title="Stel deze dienst direct open voor intekening op het Ruilbord"
                                         >
                                           <Megaphone size={11} className="stroke-[2.5]" />
@@ -3718,7 +3501,7 @@ export default function ManagerDashboard({
                                           setSixWeeksSuccessMsg(`Dienst verwijderd voor ${emp.name}`);
                                           setTimeout(() => setSixWeeksSuccessMsg(null), 3000);
                                         }}
-                                        className="opacity-0 group-hover/shift:opacity-100 p-0.5 hover:bg-rose-200 text-rose-700 rounded transition cursor-pointer"
+                                        className="opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 p-0.5 hover:bg-rose-200 text-rose-700 rounded transition cursor-pointer"
                                         title="Dienst direct wissen"
                                       >
                                         <Trash2 size={11} />
@@ -4019,37 +3802,6 @@ export default function ManagerDashboard({
               <span>Vaste kracht onder norm (&lt;42u contract)</span>
             </span>
           </div>
-
-          {/* Quick link banner naar 4-Weken Recharts Grafiek */}
-          <div className="mt-4 bg-gradient-to-r from-orange-50 via-amber-50 to-emerald-50 p-3.5 sm:p-4 rounded-2xl border-2 border-orange-200/90 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-orange-500 to-amber-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-orange-500/20">
-                <TrendingUp size={18} className="stroke-[2.5]" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-tight">
-                    Gewerkte Uren per Medewerker (Afgelopen 4 Weken)
-                  </h4>
-                  <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-orange-100 text-orange-950 border border-orange-200">
-                    Recharts
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                  Vergelijk urenverdeling, gemiddelden per week, normen en Zaal vs Keuken in een interactieve staafgrafiek.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('uren_analyse')}
-              className="px-4 py-2 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer shrink-0"
-            >
-              <span>Bekijk 4-Weken Grafiek 📊</span>
-              <ChevronRight size={14} />
-            </button>
-          </div>
         </div>
         );
       })()}
@@ -4221,86 +3973,43 @@ export default function ManagerDashboard({
           <div className="space-y-6 font-sans text-left">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
               <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-xl font-black text-slate-800 tracking-tight uppercase">Personeels-Beschikbaarheden Overzicht 📅</h2>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
-                    🔒 Alleen Zichtbaar voor Beheerder
-                  </span>
-                </div>
+                <h2 className="text-xl font-black text-slate-800 tracking-tight">Beschikbaarheden</h2>
                 <p className="text-xs text-slate-500">
-                  Volg live welke personeelsleden hun beschikbaarheden wel of niet hebben doorgegeven via het online formulier. Personeel heeft geen toegang tot dit blad.
+                  Bekijk welke medewerkers hun beschikbaarheden hebben doorgegeven.
                 </p>
               </div>
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveSubTab('tijdlijn');
-                    setGanttViewMode('beschikbaarheid');
-                  }}
-                  className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-xs font-black uppercase rounded-xl flex items-center space-x-2 shadow-md transition-transform active:scale-95 cursor-pointer border border-amber-400"
-                  title="Open de interactieve tijdlijn-grafiek (Gantt-stijl) met alle ingevoerde beschikbaarheden en plan direct shiften in"
-                >
-                  <Sparkles size={15} className="fill-white" />
-                  <span>Tijdlijn & Inplannen (Gantt) ⚡</span>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => handleOpenEnterAvailabilityModal()}
-                  className="px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-black uppercase rounded-xl flex items-center space-x-2 shadow-md transition-transform active:scale-95 cursor-pointer border border-orange-400"
-                  title="Geef namens een personeelslid beschikbaarheden in (voor een specifieke week of als vaste wekelijkse herhaling)"
+                  className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Geef namens een medewerker beschikbaarheden in"
                 >
-                  <PenLine size={15} />
-                  <span>➕ Beschikbaarheid Ingeven</span>
+                  <PenLine size={14} />
+                  <span>Beschikbaarheid Ingeven</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowAvailabilityChart(prev => !prev)}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-tight flex items-center space-x-2 transition cursor-pointer border shadow-sm active:scale-95 ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border whitespace-nowrap ${
                     showAvailabilityChart
-                      ? 'bg-orange-500 text-white border-orange-600 shadow-md shadow-orange-200'
+                      ? 'bg-orange-500 text-white border-orange-600'
                       : 'bg-white text-slate-700 hover:bg-slate-50 border-slate-300'
                   }`}
-                  title="Toon of verberg de visuele Recharts grafiek van de weekbeschikbaarheid"
                 >
-                  <BarChart3 size={15} />
-                  <span>{showAvailabilityChart ? 'Grafiek Verbergen' : 'Visuele Grafiek Tonen 📊'}</span>
+                  <BarChart3 size={14} />
+                  <span>{showAvailabilityChart ? 'Grafiek Verbergen' : 'Grafiek Tonen'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowExcelAvailabilityModal(true)}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase rounded-xl flex items-center space-x-2 shadow-md transition-transform active:scale-95 cursor-pointer border border-emerald-500"
-                  title="Excel bestand uploaden of sjabloon downloaden voor bulk beschikbaarheden"
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Excel uploaden of sjabloon downloaden"
                 >
-                  <FileSpreadsheet size={15} className="text-emerald-200" />
-                  <span>📊 Excel Uploaden / Downloaden</span>
+                  <FileSpreadsheet size={14} />
+                  <span>Excel Upload / Download</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowBackupModal(true)}
-                  className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase rounded-xl flex items-center space-x-2 shadow-md transition-transform active:scale-95 cursor-pointer border border-slate-700"
-                  title="Bekijk de cloud backup van alle ingezonden formulieren"
-                >
-                  <Database size={15} className="text-orange-400" />
-                  <span>💾 Cloud Backups & Archief</span>
-                </button>
-                {onRestoreFullCloudArchive && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onRestoreFullCloudArchive();
-                      setSixWeeksSuccessMsg('✅ Alle 46 medewerkers en beschikbaarheden zijn gesynchroniseerd uit de cloud backups!');
-                      setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
-                    }}
-                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black uppercase rounded-xl flex items-center space-x-2 shadow-md transition-transform active:scale-95 cursor-pointer border border-blue-500"
-                    title="Herstel alle 46 personeelsleden en alle beschikbaarheden uit het cloud archief"
-                  >
-                    <RotateCcw size={15} />
-                    <span>Archief Herstellen 🔄</span>
-                  </button>
-                )}
               </div>
             </div>
 
@@ -4370,28 +4079,6 @@ export default function ManagerDashboard({
                   </button>
                 </div>
               </div>
-            </div>
-
-            {/* Cloud Backup Status Banner */}
-            <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-              <div className="flex items-center gap-3">
-                <span className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                <div>
-                  <p className="text-xs font-black text-emerald-950 uppercase tracking-tight">
-                    Cloud Backup Actief & Beveiligd
-                  </p>
-                  <p className="text-xs text-emerald-800 font-medium">
-                    Elke ingediende beschikbaarheid van het personeel wordt automatisch en onuitwisbaar gearchiveerd in Google Cloud Firestore.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowBackupModal(true)}
-                className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
-              >
-                Inzien in Archief →
-              </button>
             </div>
 
             {/* Dedicated Week-per-Week Availability Lock Control Card */}
@@ -4964,8 +4651,214 @@ export default function ManagerDashboard({
               </div>
             </div>
 
+            {/* 📱 SMARTPHONE DAG-PER-DAG BESCHIKBAARHEDEN (< md) */}
+            <div className="md:hidden space-y-3">
+              <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-orange-100 shadow-2xs">
+                <span className="text-xs font-black text-slate-800">
+                  {DAYS_OF_WEEK[mobileAvailDayIdx]} • {getDayDateInfo(selectedManagerWeek, mobileAvailDayIdx).shortDate}
+                </span>
+                <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setMobileAvailMode('cards')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      mobileAvailMode === 'cards' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Dagkaarten
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileAvailMode('table')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      mobileAvailMode === 'table' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Tabel
+                  </button>
+                </div>
+              </div>
+
+              {mobileAvailMode === 'cards' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border border-orange-200 shadow-xs">
+                    {DAYS_SHORT_NL.map((dShort, idx) => {
+                      const availCount = filteredEmployees.filter(emp => {
+                        const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
+                        const dAv = eff.availability?.days.find(d => d.day === idx);
+                        return dAv?.status === 'available' || dAv?.status === 'preferred';
+                      }).length;
+                      const isSel = mobileAvailDayIdx === idx;
+                      return (
+                        <button
+                          key={dShort}
+                          type="button"
+                          onClick={() => setMobileAvailDayIdx(idx)}
+                          className={`py-2 px-1 rounded-xl flex flex-col items-center justify-center min-h-[52px] transition cursor-pointer ${
+                            isSel ? 'bg-orange-500 text-white shadow-xs' : 'text-slate-700 hover:bg-orange-50'
+                          }`}
+                        >
+                          <span className="text-[10px] font-black uppercase leading-none">{dShort}</span>
+                          <span className={`text-[9px] font-black mt-1 px-1.5 rounded-full tabular-nums ${
+                            isSel ? 'bg-white/25 text-white' : availCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-400'
+                          }`}>
+                            {availCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {filteredEmployees.map(emp => {
+                      const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
+                      const dAvail = eff.availability?.days.find(d => d.day === mobileAvailDayIdx);
+                      const dayShifts = shifts.filter(
+                        s => s.employeeId === emp.id && s.day === mobileAvailDayIdx && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
+                      );
+                      const isPref = dAvail?.status === 'preferred';
+                      const isAvail = dAvail?.status === 'available';
+                      const isUnavail = dAvail?.status === 'unavailable';
+
+                      return (
+                        <div
+                          key={`mob_avail_${emp.id}`}
+                          className={`p-3.5 rounded-2xl border-2 space-y-2.5 bg-white ${
+                            dayShifts.length > 0
+                              ? 'border-emerald-400'
+                              : isPref
+                              ? 'border-amber-300'
+                              : isAvail
+                              ? 'border-emerald-200'
+                              : isUnavail
+                              ? 'border-rose-200 opacity-80'
+                              : 'border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-9 h-9 rounded-full overflow-hidden flex items-center justify-center font-black text-xs text-white uppercase shrink-0"
+                                style={{ backgroundColor: emp.color }}
+                              >
+                                {emp.avatarUrl ? (
+                                  <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
+                                ) : (
+                                  emp.name.split(' ').map(n => n[0]).join('')
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
+                                <div className="text-[11px] font-bold text-orange-600 uppercase">
+                                  {emp.statuut} • {emp.experience}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              {isPref ? (
+                                <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 font-black text-[11px]">
+                                  ⭐ Voorkeur
+                                </span>
+                              ) : isAvail ? (
+                                <span className="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-950 font-black text-[11px]">
+                                  ✓ Beschikbaar
+                                </span>
+                              ) : isUnavail ? (
+                                <span className="px-2.5 py-1 rounded-xl bg-rose-100 text-rose-900 font-black text-[11px]">
+                                  ✕ Niet vrij
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-500 font-bold text-[11px]">
+                                  Geen opgave
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {dAvail && dAvail.status !== 'unavailable' && (
+                            <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                              <Clock size={12} className="text-orange-600" />
+                              <span>Tijd: {dAvail.startTime || 'Open'} – {dAvail.endTime || 'Sluit'}</span>
+                            </div>
+                          )}
+
+                          {dAvail?.notes && (
+                            <p className="text-[11px] italic text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-xl">
+                              "{dAvail.notes}"
+                            </p>
+                          )}
+
+                          {dayShifts.length > 0 && (
+                            <div className="space-y-1">
+                              {dayShifts.map(sh => (
+                                <button
+                                  key={sh.id}
+                                  type="button"
+                                  onClick={() => handleOpenEditShift(sh)}
+                                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs font-black flex items-center justify-between cursor-pointer"
+                                >
+                                  <span>Ingepland: {sh.startTime} - {sh.endTime}</span>
+                                  <span className="underline">Bewerk</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+                            {dayShifts.length === 0 && (isAvail || isPref) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedShift({
+                                    isNew: true,
+                                    employeeId: emp.id,
+                                    department: emp.department || 'zaal',
+                                    weekNumber: selectedManagerWeek,
+                                    day: mobileAvailDayIdx,
+                                    startTime: dAvail?.startTime || '17:00',
+                                    endTime: dAvail?.endTime || '01:00',
+                                    notes: dAvail?.notes || '',
+                                    status: 'published',
+                                    acknowledged: false
+                                  });
+                                  setShowShiftModal(true);
+                                }}
+                                className="flex-1 min-h-[42px] px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Plus size={14} />
+                                <span>Plan in</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEnterAvailabilityModal(emp, selectedManagerWeek)}
+                              className="flex-1 min-h-[42px] px-3 py-2 bg-orange-50 hover:bg-orange-100 text-orange-900 border border-orange-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <PenLine size={13} />
+                              <span>Aanpassen</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedAvailabilityDetail({ employee: emp, weekNumber: selectedManagerWeek })}
+                              className="min-h-[42px] min-w-[42px] px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center justify-center cursor-pointer"
+                              title="Bekijk hele week"
+                            >
+                              <Eye size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Matrix Table with Sticky Column (Names) and Sticky Row (Days) */}
-            <div className="bg-white rounded-3xl border-2 border-orange-100 shadow-sm overflow-hidden flex flex-col">
+            <div className={`${mobileAvailMode === 'table' ? 'flex' : 'hidden md:flex'} bg-white rounded-3xl border-2 border-orange-100 shadow-sm overflow-hidden flex-col`}>
               <div className="overflow-auto max-h-[72vh] relative">
                 <table className="min-w-full table-fixed border-separate border-spacing-0">
                   <thead className="sticky top-0 z-20 bg-slate-100 shadow-xs">
@@ -5883,43 +5776,19 @@ export default function ManagerDashboard({
         <div className="space-y-4 font-sans">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-xl font-black text-slate-800 uppercase tracking-tight">Team Overzicht & Rechten</h2>
-              <p className="text-xs text-orange-600 font-bold uppercase">Beheer je personeelsleden, contactgegevens, beheerdersrechten en statuten.</p>
+              <h2 className="text-xl font-black text-slate-800 tracking-tight">Team Overzicht</h2>
+              <p className="text-xs text-slate-500 font-medium">Beheer medewerkers, contactgegevens, rechten en pincodes.</p>
             </div>
             
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setNewEmp({
-                    name: '',
-                    department: 'zaal',
-                    statuut: 'Vast',
-                    experience: 'Verantwoordelijke',
-                    role: 'beheerder',
-                    email: '',
-                    phone: '',
-                    facebookUrl: '',
-                    birthDate: '',
-                    pin: '1234'
-                  });
-                  setShowEmployeeModal(true);
-                }}
-                className="px-4 py-2.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white text-xs font-black uppercase tracking-tight rounded-xl flex items-center space-x-2 shadow-lg shadow-amber-600/20 transition duration-150 active:scale-95 cursor-pointer"
-                title="Voeg direct een extra beheerder toe met toegang tot het dashboard"
-              >
-                <Crown size={16} className="text-amber-200 stroke-[2.5]" />
-                <span>+ Extra Beheerder Toevoegen</span>
-              </button>
-
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowExcelSyncModal(true)}
-                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-tight rounded-xl flex items-center space-x-2 shadow-md transition duration-150 active:scale-95 cursor-pointer"
-                title="Personeel importeren, updaten en exporteren via Excel (.xlsx / .csv)"
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+                title="Personeel importeren of exporteren via Excel"
               >
-                <FileSpreadsheet size={16} />
-                <span>Excel Beheer (.xlsx / .csv)</span>
+                <FileSpreadsheet size={15} />
+                <span>Excel Beheer</span>
               </button>
 
               <button
@@ -5939,10 +5808,10 @@ export default function ManagerDashboard({
                   });
                   setShowEmployeeModal(true);
                 }}
-                className="px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl flex items-center space-x-2 shadow-lg transition duration-150 active:scale-95 cursor-pointer"
+                className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
               >
-                <UserPlus size={16} className="stroke-[3]" />
-                <span>Nieuw Teamlid +</span>
+                <UserPlus size={15} />
+                <span>Nieuw Teamlid</span>
               </button>
             </div>
           </div>
@@ -6289,63 +6158,43 @@ export default function ManagerDashboard({
                                 </span>
                               ) : isStudent(emp) ? (
                                 <span 
-                                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-900 border border-amber-300 animate-pulse"
+                                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-900 border border-amber-300"
                                   title="Geboortedatum is verplicht voor studenten om wettelijke -18 regels te controleren"
                                 >
                                   ⚠️ Geboortedatum ontbreekt
                                 </span>
                               ) : null}
-                              {emp.role === 'beheerder' ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-900 border border-amber-300">
-                                  👑 Beheerder
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onUpdateEmployee({ ...emp, role: 'beheerder' });
-                                    setSixWeeksSuccessMsg(`👑 ${emp.name} is nu Beheerder en heeft toegang tot het Beheerdersdashboard!`);
-                                    setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-900 border border-slate-200 hover:border-amber-300 transition cursor-pointer"
-                                  title={`Geef ${emp.name} beheerdersrechten`}
-                                >
-                                  <Crown size={10} className="text-amber-500" />
-                                  <span>+ Maak Beheerder</span>
-                                </button>
-                              )}
                               {renderExperienceBadge(emp.experience)}
                               {(() => {
                                 const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
                                 const compliance = checkWeeklyHoursCompliance(emp, empHours);
                                 if (compliance.isOvertime) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-rose-100 text-rose-950 border border-rose-300 animate-pulse" title={`Week ${selectedManagerWeek}: ${empHours}u (>45u limiet om overwerk te voorkomen)`}>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-rose-100 text-rose-950 border border-rose-300" title={`Week ${selectedManagerWeek}: ${empHours}u (>45u limiet)`}>
                                       <AlertTriangle size={10} className="text-rose-600" />
-                                      <span>Wk {selectedManagerWeek}: {empHours}u (&gt;45u Overwerk!)</span>
+                                      <span>Wk {selectedManagerWeek}: {empHours}u (&gt;45u)</span>
                                     </span>
                                   );
                                 }
                                 if (compliance.isVastUnderhours) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-950 border border-amber-300" title={`Week ${selectedManagerWeek}: ${empHours}u / 42u (onder contractnorm)`}>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-950 border border-amber-300" title={`Week ${selectedManagerWeek}: ${empHours}u / 42u`}>
                                       <CircleAlert size={10} className="text-amber-700" />
-                                      <span>Wk {selectedManagerWeek}: {empHours}u (&lt;42u norm)</span>
+                                      <span>Wk {selectedManagerWeek}: {empHours}u (&lt;42u)</span>
                                     </span>
                                   );
                                 }
                                 if (compliance.isVastOptimal) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-emerald-50 text-emerald-900 border border-emerald-300" title={`Week ${selectedManagerWeek}: ${empHours}u (op contractnorm 42-45u)`}>
-                                      <span>✓ Wk {selectedManagerWeek}: {empHours}u (op norm)</span>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-emerald-50 text-emerald-900 border border-emerald-300">
+                                      <span>✓ Wk {selectedManagerWeek}: {empHours}u</span>
                                     </span>
                                   );
                                 }
                                 if (empHours > 0) {
                                   return (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-slate-50 text-slate-600 border border-slate-200">
-                                      <span>⏱️ Wk {selectedManagerWeek}: {empHours}u</span>
+                                      <span>Wk {selectedManagerWeek}: {empHours}u</span>
                                     </span>
                                   );
                                 }
@@ -6356,8 +6205,8 @@ export default function ManagerDashboard({
                                   ✓ Akkoord
                                 </span>
                               ) : hasUnconfirmedWeekly ? (
-                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-50 text-amber-800 border border-amber-200 animate-pulse">
-                                  ⌛ Te Bevestigen
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-50 text-amber-800 border border-amber-200">
+                                  Te Bevestigen
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-slate-50 text-slate-500 border border-slate-200">
@@ -6370,16 +6219,6 @@ export default function ManagerDashboard({
 
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className={`w-2.5 h-2.5 rounded-full border border-white ring-2 ${emp.active ? 'bg-emerald-500 ring-emerald-100' : 'bg-slate-300 ring-slate-100'}`} title={emp.active ? "Actief" : "Standby"} />
-                          
-                          {/* CAMERA PHOTO BUTTON */}
-                          <button
-                            type="button"
-                            onClick={() => setSelectedAvatarEmployee(emp)}
-                            className="p-1.5 text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl transition cursor-pointer"
-                            title="Profielfoto maken met camera of uploaden naar Firebase"
-                          >
-                            <Camera size={13} className="stroke-[2.5]" />
-                          </button>
 
                           {/* TOGGLE BEHEERDER BUTTON */}
                           <button
@@ -6392,32 +6231,32 @@ export default function ManagerDashboard({
                                 : `${emp.name} is nu ingesteld als gewone medewerker.`);
                               setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
                             }}
-                            className={`p-1.5 rounded-xl border transition cursor-pointer ${
+                            className={`p-2 sm:p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-xl border transition cursor-pointer ${
                               emp.role === 'beheerder'
                                 ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300'
                                 : 'bg-slate-50 hover:bg-amber-50 text-slate-400 hover:text-amber-800 border-slate-200'
                             }`}
                             title={emp.role === 'beheerder' ? "Beheerder (klik om te wijzigen naar medewerker)" : "Promoveer naar Beheerder (toegang tot dashboard)"}
                           >
-                            <ShieldCheck size={13} className="stroke-[2.5]" />
+                            <ShieldCheck size={14} className="stroke-[2.5]" />
                           </button>
 
                           {/* EDIT BUTTON */}
                           <button
                             onClick={() => handleStartEmployeeEdit(emp)}
-                            className="p-1.5 text-orange-600 hover:text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-100 rounded-xl transition cursor-pointer"
+                            className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center text-orange-600 hover:text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-100 rounded-xl transition cursor-pointer"
                             title="Medewerker bewerken (statuut, ervaring, etc.)"
                           >
-                            <Tag size={13} className="stroke-[2.5]" />
+                            <Tag size={14} className="stroke-[2.5]" />
                           </button>
 
                           {onDeleteEmployee && emp.id !== 'emp1' && (
                             <button
                               onClick={() => onDeleteEmployee(emp.id)}
-                              className="p-1.5 text-rose-650 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-100 hover:border-rose-200 rounded-xl transition cursor-pointer"
-                              title="Medewerker verwijderen"
+                              className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition cursor-pointer"
+                              title="Medewerker definitief verwijderen"
                             >
-                              <Trash2 size={13} className="stroke-[2.5]" />
+                              <Trash2 size={14} className="stroke-[2.5]" />
                             </button>
                           )}
                         </div>
@@ -6470,7 +6309,7 @@ export default function ManagerDashboard({
                             Geen shifts
                           </span>
                         ) : unconfirmedCount > 0 ? (
-                          <span className="px-2.5 py-1 text-[10px] rounded-full bg-rose-100 text-rose-800 font-black border border-rose-200 uppercase tracking-tight animate-pulse">
+                          <span className="px-2.5 py-1 text-[10px] rounded-full bg-rose-100 text-rose-800 font-black border border-rose-200 uppercase tracking-tight">
                             {unconfirmedCount} Onbevestigd
                           </span>
                         ) : (
@@ -6516,14 +6355,73 @@ export default function ManagerDashboard({
         </div>
       )}
 
-      {/* 5. UREN ANALYSE TAB (4 WEKEN RECHARTS GRAFIEK) */}
+      {/* 5. UREN ANALYSE TAB (DAGOVERZICHT EFFECTIEVE UREN + 4 WEKEN GRAFIEK + MIJN APP-TIJD) */}
       {activeSubTab === 'uren_analyse' && (
-        <div className="space-y-6 font-sans animate-in fade-in duration-200">
-          <StaffWorkedHoursPast4WeeksChart
-            employees={employees}
-            shifts={shifts}
-            defaultReferenceWeek={selectedManagerWeek}
-          />
+        <div className="space-y-4 font-sans animate-in fade-in duration-200">
+          <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-2xs overflow-x-auto no-scrollbar max-w-full">
+            <button
+              type="button"
+              onClick={() => setUrenSubView('dagoverzicht')}
+              className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer whitespace-nowrap shrink-0 ${
+                urenSubView === 'dagoverzicht'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Dagoverzicht per Dag
+            </button>
+            <button
+              type="button"
+              onClick={() => setUrenSubView('vier_weken')}
+              className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer whitespace-nowrap shrink-0 ${
+                urenSubView === 'vier_weken'
+                  ? 'bg-orange-500 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              4-Weken Overzicht
+            </button>
+            <button
+              type="button"
+              onClick={() => setUrenSubView('app_tijd')}
+              className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                urenSubView === 'app_tijd'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Clock size={13} />
+              <span>Mijn App-Tijd</span>
+            </button>
+          </div>
+
+          {urenSubView === 'dagoverzicht' ? (
+            <ManagerDailyWorkedHoursOverview
+              employees={employees}
+              shifts={shifts}
+              workedHours={workedHours}
+              initialWeekNumber={selectedManagerWeek}
+              onSaveWorkedHours={onSaveWorkedHours}
+              onDeleteWorkedHours={onDeleteWorkedHours}
+            />
+          ) : urenSubView === 'vier_weken' ? (
+            <StaffWorkedHoursPast4WeeksChart
+              employees={employees}
+              shifts={shifts}
+              workedHours={workedHours}
+              defaultReferenceWeek={selectedManagerWeek}
+            />
+          ) : (
+            <ManagerAppTimeTracker
+              logs={managerWorkLogs}
+              todayDateStr={getLocalDateStr()}
+              isTimerPaused={isManagerTimerPaused}
+              isActivelyTracking={isManagerActivelyTracking}
+              onTogglePause={() => onToggleManagerTimerPause && onToggleManagerTimerPause()}
+              onSaveLog={(entry) => onSaveManagerWorkLog && onSaveManagerWorkLog(entry)}
+              onDeleteLog={(logId) => onDeleteManagerWorkLog && onDeleteManagerWorkLog(logId)}
+            />
+          )}
         </div>
       )}
 
@@ -6559,8 +6457,8 @@ export default function ManagerDashboard({
         };
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-            <div className="bg-white w-full max-w-3xl rounded-3xl shadow-2xl border-2 border-orange-200 overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+            <div className="bg-white w-full sm:max-w-3xl rounded-t-3xl sm:rounded-3xl shadow-2xl border-2 border-orange-200 overflow-hidden flex flex-col max-h-[92dvh]">
               {/* Header */}
               <div className="px-6 py-4 bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 text-white flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -6939,8 +6837,8 @@ export default function ManagerDashboard({
         );
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
-            <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl border-2 border-orange-200 overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+            <div className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl shadow-2xl border-2 border-orange-200 overflow-hidden flex flex-col max-h-[92dvh]">
               {/* Header */}
               <div className="px-6 py-4 bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 text-white flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -7173,8 +7071,8 @@ export default function ManagerDashboard({
         })();
 
         return (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center z-50 p-0 sm:p-4">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full sm:max-w-md p-5 sm:p-6 shadow-xl space-y-4 max-h-[92dvh] overflow-y-auto">
               <div className="flex justify-between items-center">
                 <h3 className="text-base font-bold text-slate-800">
                   {selectedShift.isNew ? 'Nieuwe Dienst Toevoegen' : 'Dienst Bewerken'}
@@ -9173,6 +9071,223 @@ export default function ManagerDashboard({
         onClose={() => setShowHandbookModal(false)}
         initialSection={handbookInitialSection}
       />
+
+      {/* 📱 SMARTPHONE BOTTOM NAVIGATION BAR (md:hidden) */}
+      <nav
+        aria-label="Mobiele Beheerdersnavigatie"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 pt-1.5 pb-safe shadow-[0_-4px_20px_rgba(0,0,0,0.08)] grid grid-cols-5 gap-1"
+      >
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('zaal'); setShowMobileMoreSheet(false); }}
+          className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+            activeSubTab === 'zaal' || activeSubTab === 'keuken'
+              ? 'text-orange-600 bg-orange-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <CalendarIcon size={18} />
+          <span>Planning</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('beschikbaarheid'); setShowMobileMoreSheet(false); }}
+          className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+            activeSubTab === 'beschikbaarheid'
+              ? 'text-orange-600 bg-orange-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <Sparkles size={18} />
+          <span>Beschikb.</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('uren_analyse'); setShowMobileMoreSheet(false); }}
+          className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+            activeSubTab === 'uren_analyse'
+              ? 'text-orange-600 bg-orange-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <Clock size={18} />
+          <span>Uren</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('team'); setShowMobileMoreSheet(false); }}
+          className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+            activeSubTab === 'team'
+              ? 'text-orange-600 bg-orange-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <Users size={18} />
+          <span>Team</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowMobileMoreSheet(prev => !prev)}
+          className={`relative min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+            showMobileMoreSheet || ['verzoeken', 'berichten', 'tijdlijn'].includes(activeSubTab)
+              ? 'text-orange-600 bg-orange-50'
+              : 'text-slate-500'
+          }`}
+        >
+          <MoreHorizontal size={18} />
+          <span>Meer</span>
+          {loggedPendingSwapsCount > 0 && (
+            <span className="absolute top-1 right-2 px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-500 text-white">
+              {loggedPendingSwapsCount}
+            </span>
+          )}
+        </button>
+      </nav>
+
+      {/* 📱 SMARTPHONE SLIDE-UP "MEER" MENU */}
+      {showMobileMoreSheet && (
+        <div
+          onClick={() => setShowMobileMoreSheet(false)}
+          className="md:hidden fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-white rounded-t-3xl border-t-2 border-orange-200 p-4 pb-safe space-y-3 max-h-[82dvh] overflow-y-auto shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <span className="text-sm font-black uppercase text-slate-900">Beheerder Menu</span>
+              <button
+                type="button"
+                onClick={() => setShowMobileMoreSheet(false)}
+                className="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('verzoeken');
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-slate-50 text-left text-xs font-black text-slate-800 flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-2"><ArrowLeftRight size={15} className="text-orange-600" /> Ruilen</span>
+                {loggedPendingSwapsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">{loggedPendingSwapsCount}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('berichten');
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-slate-50 text-left text-xs font-black text-slate-800 flex items-center justify-between cursor-pointer"
+              >
+                <span className="flex items-center gap-2"><Megaphone size={15} className="text-orange-600" /> Berichten</span>
+                {notices.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px]">{notices.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('uren_analyse');
+                  setUrenSubView('app_tijd');
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-orange-200 bg-orange-50 text-left text-xs font-black text-orange-950 flex items-center justify-between col-span-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2"><Clock size={15} className="text-orange-600" /> Mijn App-Werktijd (Beheerder)</span>
+                <span className="tabular-nums text-[11px] bg-white px-2 py-0.5 rounded-lg border border-orange-200">
+                  {formatDurationCompact(managerWorkLogs.find(l => l.date === getLocalDateStr())?.totalSeconds || 0)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('tijdlijn');
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <BarChart3 size={15} className="text-indigo-600" />
+                <span>Tijdlijn</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowShiftReminderModal(true);
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <BellRing size={15} className="text-amber-500" />
+                <span>Herinneringen</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTemplateModal(true);
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <BookmarkCheck size={15} className="text-amber-600" />
+                <span>Sjablonen</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowQuickNoticeModal(true);
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <FileText size={15} className="text-blue-600" />
+                <span>Mededeling</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBackupModal(true);
+                  setShowMobileMoreSheet(false);
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <Database size={15} className="text-slate-600" />
+                <span>Cloud Backups</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileMoreSheet(false);
+                  if (onOpenShareModal) onOpenShareModal();
+                }}
+                className="min-h-[48px] p-3 rounded-2xl border border-slate-200 bg-white text-left text-xs font-bold text-slate-700 flex items-center gap-2 cursor-pointer"
+              >
+                <Share2 size={15} className="text-emerald-600" />
+                <span>Delen met Team</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

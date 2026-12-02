@@ -283,6 +283,68 @@ export function mergeAndDeduplicateTeam(
 }
 
 /**
+ * Verrijkt alleen medewerkers die reeds in `currentEmployees` aanwezig zijn met ontbrekende
+ * profielvelden uit `defaultEmployees`, zonder ooit eerder verwijderde medewerkers terug toe te voegen.
+ */
+export function enrichExistingEmployeesFromDefaults(
+  currentEmployees: Employee[],
+  defaultEmployees: Employee[]
+): Employee[] {
+  if (!Array.isArray(currentEmployees)) return [];
+  if (!Array.isArray(defaultEmployees) || defaultEmployees.length === 0) return currentEmployees;
+
+  const byId = new Map<string, Employee>();
+  const byName = new Map<string, Employee>();
+  for (const def of defaultEmployees) {
+    if (!def || !def.id) continue;
+    byId.set(def.id, def);
+    const norm = normalizeEmployeeName(def.name);
+    if (norm) byName.set(norm, def);
+  }
+
+  return currentEmployees.map(emp => {
+    const def = byId.get(emp.id) || (emp.name ? byName.get(normalizeEmployeeName(emp.name)) : undefined);
+    if (!def) return emp;
+
+    return {
+      ...emp,
+      phone: (emp.phone && String(emp.phone).trim()) ? emp.phone : (def.phone || ''),
+      email: (emp.email && String(emp.email).trim()) ? emp.email : (def.email || ''),
+      birthDate: (emp.birthDate && String(emp.birthDate).trim()) ? emp.birthDate : def.birthDate,
+      facebookUrl: (emp.facebookUrl && String(emp.facebookUrl).trim()) ? emp.facebookUrl : def.facebookUrl,
+      color: emp.color || def.color,
+      textBgColor: emp.textBgColor || def.textBgColor,
+      textColor: emp.textColor || def.textColor
+    };
+  });
+}
+
+/**
+ * Filtert permanent verwijderde medewerkers (op ID of genormaliseerde naam) uit een lijst.
+ * Hoofdbeheerder ('emp1') wordt nooit gefilterd.
+ */
+export function filterOutDeletedEmployees<T extends { id: string; name?: string }>(
+  employees: T[],
+  deletedIds: string[] = [],
+  deletedNames: string[] = []
+): T[] {
+  if (!Array.isArray(employees)) return [];
+  if (deletedIds.length === 0 && deletedNames.length === 0) return employees;
+
+  const idSet = new Set(deletedIds.filter(Boolean));
+  const nameSet = new Set(deletedNames.map(n => normalizeEmployeeName(n)).filter(Boolean));
+
+  return employees.filter(emp => {
+    if (!emp || !emp.id) return false;
+    if (emp.id === 'emp1') return true;
+    if (idSet.has(emp.id)) return false;
+    const norm = normalizeEmployeeName(emp.name);
+    if (norm && norm !== 'hans stevens' && nameSet.has(norm)) return false;
+    return true;
+  });
+}
+
+/**
  * Sorteert medewerkers alfabetisch op voornaam.
  * Bij gelijke voornaam wordt er gesorteerd op achternaam/volledige naam.
  */

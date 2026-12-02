@@ -34,7 +34,6 @@ import {
   ChevronUp,
   Copy,
   Lock,
-  Printer,
   AlarmClock,
   BellRing,
   LogOut,
@@ -45,19 +44,16 @@ import {
   Volume2,
   Bell,
   AlertOctagon,
-  ClipboardList
+  MoreHorizontal
 } from 'lucide-react';
-import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings } from '../types';
-import InDeMolenLogo from './InDeMolenLogo';
+import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings, WorkedHoursEntry } from '../types';
 import StaffProfileModal from './StaffProfileModal';
-import SchedulePrintModal from './SchedulePrintModal';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import StaffLogin from './StaffLogin';
 import StaffShiftAlarmModal from './StaffShiftAlarmModal';
 import OpenShiftPopUpModal from './OpenShiftPopUpModal';
 import StaffNotificationSettingsModal from './StaffNotificationSettingsModal';
 import StaffAvailabilityConfirmationModal from './StaffAvailabilityConfirmationModal';
-import { PWAInstallButton } from './PWAInstallButton';
 import { 
   isPushNotificationSupported, 
   getPushNotificationPermission, 
@@ -100,7 +96,8 @@ import {
   SPECIAL_DAYS_WEEK_NUMBER,
   SPECIAL_DAYS_LIST,
   isSpecialDaysWeek,
-  isRecurringApplicableToWeek
+  isRecurringApplicableToWeek,
+  DAYS_SHORT_NL
 } from '../utils/weekUtils';
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import StaffHoursTracker from './StaffHoursTracker';
@@ -135,6 +132,9 @@ interface StaffPortalProps {
   onMarkNoticeRead?: (noticeId: string, employeeId: string) => void;
   onDismissNotice?: (noticeId: string, employeeId: string) => void;
   onMarkAllNoticesRead?: (employeeId: string) => void;
+  workedHours?: WorkedHoursEntry[];
+  onSaveWorkedHours?: (entry: WorkedHoursEntry) => void;
+  onDeleteWorkedHours?: (entryId: string) => void;
 }
 
 const DAYS_OF_WEEK = [
@@ -288,7 +288,10 @@ export default function StaffPortal({
   appSettings,
   onMarkNoticeRead,
   onDismissNotice,
-  onMarkAllNoticesRead
+  onMarkAllNoticesRead,
+  workedHours = [],
+  onSaveWorkedHours,
+  onDeleteWorkedHours
 }: StaffPortalProps) {
   // Staff notice replies & self-assign confirmation state
   const [staffNoticeReplyText, setStaffNoticeReplyText] = useState<{ [noticeId: string]: string }>({});
@@ -418,7 +421,6 @@ export default function StaffPortal({
   // Profile modal state for self-service editing (naam, GSM, facebook)
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
   const [profileModalTarget, setProfileModalTarget] = useState<Employee | null>(null);
-  const [showSchedulePrintModal, setShowSchedulePrintModal] = useState<boolean>(false);
 
   const handleOpenEditMyProfile = () => {
     setProfileModalTarget(currentEmployee || null);
@@ -456,6 +458,9 @@ export default function StaffPortal({
   // Tabs within Staff Portal
   const [activeSubTab, setActiveSubTab] = useState<'rooster' | 'uren' | 'beschikbaarheid' | 'ruilen' | 'berichten' | 'collegas' | 'instellingen'>('rooster');
   const [showNotificationSettingsModal, setShowNotificationSettingsModal] = useState<boolean>(false);
+  const [showStaffMobileMoreSheet, setShowStaffMobileMoreSheet] = useState<boolean>(false);
+  const [mobileTeamRosterDayIdx, setMobileTeamRosterDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
+  const [mobileTeamRosterViewMode, setMobileTeamRosterViewMode] = useState<'day' | 'grid'>('day');
 
   // Roster week selection state
   const [selectedRosterWeek, setSelectedRosterWeek] = useState<number>(CURRENT_WEEK_NUMBER);
@@ -1237,21 +1242,7 @@ export default function StaffPortal({
   }
 
   return (
-    <div className="space-y-6 font-sans">
-      
-      {/* 1. Eenvoudige Header & Logo */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-xs flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="bg-white p-1 rounded-xl border border-orange-200 shadow-xs shrink-0 flex items-center justify-center">
-            <InDeMolenLogo className="w-20 h-10" />
-          </div>
-          <div>
-            <h1 className="text-base font-black text-slate-800 uppercase tracking-tight">Personeelsportaal</h1>
-            <p className="text-xs text-orange-600 font-bold">In De Molen • Eet-staminée Bierbeek</p>
-          </div>
-        </div>
-      </div>
-
+    <div className="space-y-5 font-sans">
       {/* Success Notification Alert */}
       {successMsg && (
         <div className="bg-emerald-100 text-emerald-950 font-bold rounded-2xl p-3.5 border border-emerald-300 flex items-center space-x-2.5 text-xs shadow-xs animate-in fade-in">
@@ -1260,12 +1251,12 @@ export default function StaffPortal({
         </div>
       )}
 
-      {/* 1 DUIDELIJKE RUBRIEK WAARIN PERSOONLIJKE GEGEVENS AANGEPAST KUNNEN WORDEN (GEEN DUBBELE NAAM OF FOTO) */}
-      <div className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-orange-100 shadow-sm space-y-4">
+      {/* Persoonlijke Profielkaart */}
+      <div className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-sm space-y-3">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div 
-              className="w-14 h-14 rounded-2xl overflow-hidden flex items-center justify-center font-black text-lg text-white shadow-md uppercase shrink-0 ring-4 ring-orange-100"
+              className="w-12 h-12 rounded-2xl overflow-hidden flex items-center justify-center font-black text-base text-white shadow-sm uppercase shrink-0 ring-2 ring-orange-100"
               style={{ backgroundColor: currentEmployee.color || '#ea580c' }}
             >
               {currentEmployee.avatarUrl ? (
@@ -1277,50 +1268,44 @@ export default function StaffPortal({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-black text-slate-900 tracking-tight">{currentEmployee.name}</h2>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  <ShieldCheck size={12} className="text-emerald-600" />
-                  <span>Persoonlijk Ingelogd</span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                  <ShieldCheck size={11} className="text-emerald-600" />
+                  <span>Ingelogd</span>
                 </span>
               </div>
-              <div className="text-xs text-slate-500 font-semibold flex items-center gap-2 mt-1 flex-wrap">
+              <div className="text-xs text-slate-500 font-semibold flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="px-2 py-0.5 rounded-lg bg-orange-50 text-orange-800 border border-orange-200">
                   {currentEmployee.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
                 </span>
                 <span>•</span>
                 <span className="text-slate-700 font-bold">{currentEmployee.statuut}</span>
-                <span>•</span>
-                <span className="flex items-center gap-1 text-slate-600 font-medium">
-                  <KeyRound size={12} className="text-orange-500" />
-                  <span>PIN: ••••</span>
-                </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto">
-            <PWAInstallButton variant="header" />
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
             <button
               type="button"
               onClick={handleOpenEditMyProfile}
-              className="flex-1 sm:flex-none px-4 py-2.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-2 transition active:scale-95 shadow-sm cursor-pointer whitespace-nowrap"
-              title="Geef zelf je naam, GSM, Facebookprofiel en persoonlijke pincode in"
+              className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer whitespace-nowrap"
+              title="Naam, GSM, Facebookprofiel en pincode aanpassen"
             >
-              <Edit3 size={14} className="stroke-[2.5]" />
-              <span>Persoonlijke gegevens &amp; PIN aanpassen</span>
+              <Edit3 size={14} />
+              <span>Gegevens &amp; PIN</span>
             </button>
             <button
               type="button"
               onClick={() => setShowNotificationSettingsModal(true)}
-              className="px-3.5 py-2.5 bg-white hover:bg-orange-50 text-orange-700 border-2 border-orange-200 hover:border-orange-400 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap shadow-2xs"
-              title="Beheer je notificatievoorkeuren voor WhatsApp, e-mail en smartphone alerts (Firestore)"
+              className="min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-white hover:bg-orange-50 text-orange-700 border border-orange-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              title="Notificatievoorkeuren beheren"
             >
-              <BellRing size={14} className="stroke-[2.5] text-orange-600" />
-              <span>Notificatievoorkeuren</span>
+              <BellRing size={14} className="text-orange-600" />
+              <span>Notificaties</span>
             </button>
             <button
               type="button"
               onClick={handleStaffLogout}
-              className="px-3.5 py-2.5 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              className="min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
               title="Log uit van dit apparaat"
             >
               <LogOut size={14} />
@@ -1329,80 +1314,51 @@ export default function StaffPortal({
           </div>
         </div>
 
-        {/* Compacte contactgegevens & profiel koppelingen */}
-        <div className="pt-3 border-t border-slate-150 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-black uppercase text-slate-600 tracking-wider">Contact &amp; Profiel:</span>
-            {currentEmployee.phone ? (
+        {(currentEmployee.phone || currentEmployee.facebookUrl) && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+            {currentEmployee.phone && (
               <a
                 href={`tel:${currentEmployee.phone.replace(/\s+/g, '')}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-50 hover:bg-orange-50 text-slate-800 hover:text-orange-900 border border-slate-200 hover:border-orange-200 font-bold transition shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-50 hover:bg-orange-50 text-slate-800 border border-slate-200 font-bold transition whitespace-nowrap"
                 title="Bellen"
               >
                 <Phone size={12} className="text-orange-500" />
                 <span>{currentEmployee.phone}</span>
               </a>
-            ) : (
-              <button
-                type="button"
-                onClick={handleOpenEditMyProfile}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs cursor-pointer shadow-2xs"
-              >
-                <Phone size={12} className="text-amber-600" />
-                <span>+ GSM toevoegen</span>
-              </button>
             )}
-
-            {currentEmployee.facebookUrl ? (
+            {currentEmployee.facebookUrl && (
               <a
                 href={currentEmployee.facebookUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-bold transition shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-bold transition whitespace-nowrap"
               >
                 <Facebook size={12} className="text-blue-600" />
-                <span>Facebook profiel</span>
+                <span>Facebook</span>
                 <ExternalLink size={10} className="text-blue-400" />
               </a>
-            ) : (
-              <button
-                type="button"
-                onClick={handleOpenEditMyProfile}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 font-bold text-xs cursor-pointer shadow-2xs"
-              >
-                <Facebook size={12} className="text-blue-500" />
-                <span>+ Facebook toevoegen</span>
-              </button>
             )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Push-Notificaties Inschakelen Prompt (indien nog niet geactiveerd) */}
       {isPushNotificationSupported() && pushStatus === 'default' && currentEmployee && (
-        <div className="bg-indigo-50 border-2 border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-indigo-950">
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-indigo-950">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
               <Bell size={16} />
             </div>
             <div>
-              <span className="font-black text-xs uppercase tracking-tight block text-indigo-950">
-                Automatische Push-Notificaties op je Smartphone / Browser
+              <span className="font-bold text-xs block text-indigo-950">
+                Meldingen voor komende diensten inschakelen
               </span>
-              <p className="text-[11px] text-indigo-800 font-medium">
-                Ontvang automatisch een melding op je scherm zodra je ingeplande dienst binnen 24 uur begint!
+              <p className="text-[11px] text-indigo-800">
+                Ontvang een melding zodra je dienst binnen 24 uur begint.
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowNotificationSettingsModal(true)}
-              className="px-3 py-2 bg-indigo-100 hover:bg-indigo-200 text-indigo-900 rounded-xl text-xs font-bold transition cursor-pointer"
-              title="Beheer al je notificatie- en berichtvoorkeuren"
-            >
-              Voorkeuren
-            </button>
+          <div className="flex items-center w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={async () => {
@@ -1410,11 +1366,11 @@ export default function StaffPortal({
                 setPushStatus(res);
                 if (res === 'granted') {
                   playAlertChime();
-                  setSuccessMsg('🔔 Push-notificaties succesvol geactiveerd! Je ontvangt meldingen voor diensten < 24u.');
+                  setSuccessMsg('🔔 Push-notificaties geactiveerd.');
                   setTimeout(() => setSuccessMsg(null), 5000);
                 }
               }}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5"
+              className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <BellRing size={13} />
               <span>Notificaties Inschakelen</span>
@@ -1572,127 +1528,82 @@ export default function StaffPortal({
         )}
       </div>
 
-      {/* 3. DE 4 KNOPPEN: PLANNING, BESCHIKBAARHEDEN, BERICHTEN EN RICHTLIJNEN */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Knop 1: Planning */}
+      {/* Eenvoudige, duidelijke navigatiebalk (Desktop/Tablet - op smartphone via vaste onderbalk) */}
+      <nav aria-label="Personeelsmenu" className="hidden md:flex bg-slate-100 p-1 rounded-2xl flex-wrap gap-1 shadow-2xs">
         <button
           type="button"
           id="staff-btn-planning"
-          onClick={() => {
-            setActiveSubTab('rooster');
-            setSuccessMsg(null);
-          }}
-          className={`p-4 rounded-3xl text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 border-2 shadow-xs group ${
-            activeSubTab === 'rooster'
-              ? 'bg-gradient-to-br from-orange-600 via-orange-500 to-amber-600 text-white border-orange-400 shadow-md ring-2 ring-orange-300'
-              : 'bg-white hover:bg-orange-50/70 text-slate-800 border-slate-200 hover:border-orange-300'
+          onClick={() => { setActiveSubTab('rooster'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'rooster' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <div className="flex items-center justify-between w-full">
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 ${
-              activeSubTab === 'rooster' ? 'bg-white/20 text-white' : 'bg-orange-100 text-orange-600'
-            }`}>
-              <CalendarIcon size={22} className="stroke-[2.5]" />
-            </div>
-            {activeSubTab === 'rooster' && (
-              <span className="text-[9px] font-black uppercase tracking-wider bg-white/25 px-2 py-0.5 rounded-full text-white">
-                Actief
-              </span>
-            )}
-          </div>
-          <div>
-            <h4 className="text-base font-black tracking-tight uppercase">
-              Planning
-            </h4>
-            <p className={`text-xs font-medium mt-0.5 line-clamp-1 ${
-              activeSubTab === 'rooster' ? 'text-white/90' : 'text-slate-500'
-            }`}>
-              Rooster bekijken
-            </p>
-          </div>
+          <CalendarIcon size={15} />
+          <span>Planning</span>
         </button>
 
-        {/* Knop 2: Beschikbaarheden */}
         <button
           type="button"
           id="staff-btn-beschikbaarheden"
-          onClick={() => {
-            setActiveSubTab('beschikbaarheid');
-            setSuccessMsg(null);
-          }}
-          className={`p-4 rounded-3xl text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 border-2 shadow-xs group ${
-            activeSubTab === 'beschikbaarheid'
-              ? 'bg-gradient-to-br from-amber-600 via-amber-500 to-orange-600 text-white border-amber-400 shadow-md ring-2 ring-amber-300'
-              : 'bg-white hover:bg-amber-50/70 text-slate-800 border-slate-200 hover:border-amber-300'
+          onClick={() => { setActiveSubTab('beschikbaarheid'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'beschikbaarheid' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <div className="flex items-center justify-between w-full">
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 ${
-              activeSubTab === 'beschikbaarheid' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-700'
-            }`}>
-              <Sparkles size={22} className="stroke-[2.5]" />
-            </div>
-            {activeSubTab === 'beschikbaarheid' && (
-              <span className="text-[9px] font-black uppercase tracking-wider bg-white/25 px-2 py-0.5 rounded-full text-white">
-                Actief
-              </span>
-            )}
-          </div>
-          <div>
-            <h4 className="text-base font-black tracking-tight uppercase">
-              Beschikbaarheden
-            </h4>
-            <p className={`text-xs font-medium mt-0.5 line-clamp-1 ${
-              activeSubTab === 'beschikbaarheid' ? 'text-white/90' : 'text-slate-500'
-            }`}>
-              Vrije dagen doorgeven
-            </p>
-          </div>
+          <Sparkles size={15} />
+          <span>Beschikbaarheid</span>
         </button>
 
-        {/* Knop 3: Berichten */}
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('ruilen'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[90px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'ruilen' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ArrowLeftRight size={15} />
+          <span>Ruilen</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('uren'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[85px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'uren' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Clock size={15} />
+          <span>Uren</span>
+        </button>
+
         <button
           type="button"
           id="staff-btn-berichten"
-          onClick={() => {
-            setActiveSubTab('berichten');
-            setSuccessMsg(null);
-          }}
-          className={`p-4 rounded-3xl text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 border-2 shadow-xs group ${
-            activeSubTab === 'berichten'
-              ? 'bg-gradient-to-br from-rose-600 via-orange-600 to-amber-600 text-white border-rose-400 shadow-md ring-2 ring-rose-300'
-              : 'bg-white hover:bg-rose-50/50 text-slate-800 border-slate-200 hover:border-rose-300'
+          onClick={() => { setActiveSubTab('berichten'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'berichten' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <div className="flex items-center justify-between w-full">
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 ${
-              activeSubTab === 'berichten' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-600'
-            }`}>
-              <Megaphone size={22} className="stroke-[2.5]" />
-            </div>
-            {unreadNoticesCount > 0 ? (
-              <span className="text-[10px] font-black bg-rose-500 text-white px-2 py-0.5 rounded-full animate-pulse shadow-xs">
-                {unreadNoticesCount} nieuw
-              </span>
-            ) : activeSubTab === 'berichten' ? (
-              <span className="text-[9px] font-black uppercase tracking-wider bg-white/25 px-2 py-0.5 rounded-full text-white">
-                Actief
-              </span>
-            ) : null}
-          </div>
-          <div>
-            <h4 className="text-base font-black tracking-tight uppercase">
-              Berichten
-            </h4>
-            <p className={`text-xs font-medium mt-0.5 line-clamp-1 ${
-              activeSubTab === 'berichten' ? 'text-white/90' : 'text-slate-500'
-            }`}>
-              Mededelingen &amp; updates
-            </p>
-          </div>
+          <Megaphone size={15} />
+          <span>Berichten</span>
+          {unreadNoticesCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white">
+              {unreadNoticesCount}
+            </span>
+          )}
         </button>
 
-        {/* Knop 4: Richtlijnen */}
+        <button
+          type="button"
+          onClick={() => { setActiveSubTab('collegas'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'collegas' ? 'bg-white text-orange-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Users size={15} />
+          <span>Collega&apos;s</span>
+        </button>
+
         <button
           type="button"
           id="staff-btn-richtlijnen"
@@ -1700,67 +1611,12 @@ export default function StaffPortal({
             setHandbookInitialSection('all');
             setShowHandbookModal(true);
           }}
-          className="p-4 rounded-3xl text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3 border-2 shadow-xs group bg-white hover:bg-amber-50/70 text-slate-800 border-slate-200 hover:border-amber-300"
+          className="flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-slate-600 hover:text-slate-900 hover:bg-white/70 whitespace-nowrap"
         >
-          <div className="flex items-center justify-between w-full">
-            <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-xs transition group-hover:scale-105 bg-amber-100 text-amber-700">
-              <BookOpen size={22} className="stroke-[2.5]" />
-            </div>
-            <span className="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-amber-100 to-orange-100 text-amber-950 border border-amber-300 px-2 py-0.5 rounded-md flex items-center gap-1 shadow-2xs">
-              <Sparkles size={11} className="text-amber-600" />
-              <span>AI Zoeken ✨</span>
-            </span>
-          </div>
-          <div>
-            <h4 className="text-base font-black tracking-tight uppercase flex items-center gap-1.5">
-              <span>Richtlijnen</span>
-              <span className="text-[10px] font-black px-1.5 py-0.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-md tracking-normal">AI</span>
-            </h4>
-            <p className="text-xs font-medium mt-0.5 text-slate-500 line-clamp-1">
-              Handboek &amp; AI-vraagbaak
-            </p>
-          </div>
+          <BookOpen size={15} />
+          <span>Richtlijnen</span>
         </button>
-      </div>
-
-      {/* 4. DROPDOWNMENU VOOR VOLLEDIGE NAVIGATIE */}
-      {/* (planning, beschikbaarheden, uren-tracker, ruilen, collega's en richtlijnen) */}
-      <div className="bg-white rounded-2xl p-3 sm:p-3.5 border border-slate-200 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
-            <span>📋 Navigatiemenu:</span>
-          </span>
-          <span className="text-[11px] text-slate-500 font-medium hidden md:inline">
-            (Kies direct een onderdeel uit het menu)
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <select
-            value={activeSubTab}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === 'richtlijnen') {
-                setHandbookInitialSection('all');
-                setShowHandbookModal(true);
-              } else {
-                setActiveSubTab(val as any);
-                setSuccessMsg(null);
-              }
-            }}
-            className="w-full sm:w-72 bg-slate-50 hover:bg-orange-50/50 border-2 border-slate-200 focus:border-orange-500 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 focus:outline-none cursor-pointer shadow-2xs"
-          >
-            <option value="rooster">📅 Planning</option>
-            <option value="beschikbaarheid">✨ Beschikbaarheden</option>
-            <option value="uren">⏱️ Uren-tracker</option>
-            <option value="ruilen">🔄 Ruilen</option>
-            <option value="berichten">📢 Berichten {unreadNoticesCount > 0 ? `(${unreadNoticesCount} nieuw)` : ''}</option>
-            <option value="collegas">👥 Collega's</option>
-            <option value="richtlijnen">✨ Praktische Richtlijnen &amp; AI-Zoeken</option>
-            <option value="instellingen">⚙️ Notificatie-instellingen (WhatsApp / E-mail)</option>
-          </select>
-        </div>
-      </div>
+      </nav>
 
       {/* SUBPAGE CONTENT */}
 
@@ -2160,26 +2016,20 @@ export default function StaffPortal({
                   );
                 })()}
 
-                {/* Kleur-indicatoren Legende voor het personeelsrooster */}
-                <div className="bg-white p-3 rounded-2xl border-2 border-slate-200 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-sm">🎨</span>
-                    <span className="text-xs font-black text-slate-800 uppercase tracking-tight">Kleur-indicatoren Rooster:</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-black uppercase">
-                    <span className="px-2.5 py-1 rounded-xl bg-emerald-100 text-emerald-950 border border-emerald-400 shadow-2xs flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block"></span>
-                      <span>Bevestigd (Groene achtergrond)</span>
-                    </span>
-                    <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 border border-amber-400 shadow-2xs flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span>
-                      <span>Niet bevestigd (Gele achtergrond)</span>
-                    </span>
-                    <span className="px-2.5 py-1 rounded-xl bg-rose-50 text-red-600 border border-rose-300 shadow-2xs flex items-center gap-1.5 font-bold">
-                      <span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block"></span>
-                      <span>Geannuleerd (Rode tekstkleur)</span>
-                    </span>
-                  </div>
+                {/* Compacte kleur-legende */}
+                <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 px-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
+                    <span>Bevestigd</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
+                    <span>Niet bevestigd</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-600"></span>
+                    <span>Geannuleerd</span>
+                  </span>
                 </div>
 
                 {personalShifts.map((sh) => {
@@ -2315,37 +2165,50 @@ export default function StaffPortal({
 
           {/* Right panel: Whole team roster view - Vibrant Palette Style */}
           <div className="lg:col-span-2 space-y-4">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 bg-orange-50/30 p-2.5 rounded-2xl border border-orange-100">
-              <div className="flex items-center gap-2">
-                <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
-                  📅 Algemene Planning
-                </h3>
-                <span className="text-[9px] text-orange-600 font-black bg-orange-100 border border-orange-200 px-2 py-0.5 rounded-md uppercase tracking-tight animate-pulse">Live</span>
-              </div>
+            <div className="flex flex-wrap justify-between items-center gap-2 bg-orange-50/40 p-2.5 rounded-2xl border border-orange-100">
+              <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
+                Algemene Planning
+              </h3>
 
-              {/* Print PDF & Download PDF buttons */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2">
+                {publishedTeamShifts.length > 0 && (
+                  <div className="md:hidden inline-flex items-center bg-white p-0.5 rounded-xl border border-orange-200">
+                    <button
+                      type="button"
+                      onClick={() => setMobileTeamRosterViewMode('day')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase transition cursor-pointer ${
+                        mobileTeamRosterViewMode === 'day'
+                          ? 'bg-orange-500 text-white shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Dagkaarten
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileTeamRosterViewMode('grid')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black uppercase transition cursor-pointer ${
+                        mobileTeamRosterViewMode === 'grid'
+                          ? 'bg-orange-500 text-white shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      7-Dagen
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     const weekShifts = shifts.filter(s => (s.weekNumber || 41) === selectedRosterWeek && s.status === 'published');
                     downloadInDeMolenPdf(selectedRosterWeek, employees, weekShifts);
                   }}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
-                  title="Download direct de officiële planning als PDF in de originele In De Molen layout"
+                  className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+                  title="Download het weekrooster als PDF"
                 >
                   <Download size={13} />
-                  <span>Download PDF 📥</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowSchedulePrintModal(true)}
-                  className="px-3 py-1.5 bg-white hover:bg-orange-50 text-slate-800 hover:text-orange-600 border border-orange-200 rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer"
-                  title="Print PDF van het weekrooster in een strak formaat voor in de keuken of kantine"
-                >
-                  <Printer size={13} className="text-orange-600" />
-                  <span>Print PDF 🖨️</span>
+                  <span>PDF</span>
                 </button>
               </div>
             </div>
@@ -2372,120 +2235,294 @@ export default function StaffPortal({
                 </div>
               </div>
             ) : (
-              <div className="bg-white rounded-3xl border-2 border-orange-100 p-4 shadow-sm overflow-x-auto">
-              <div className="grid grid-cols-7 gap-2 min-w-[700px]">
-                {DAYS_OF_WEEK.map((day, dayIdx) => {
-                  const dayDateInfo = getDayDateInfo(selectedRosterWeek, dayIdx);
+              <>
+                {/* SMARTPHONE DAGKAARTEN TEAMROOSTER (Zonder horizontaal scrollen) */}
+                {mobileTeamRosterViewMode === 'day' && (
+                  <div className="md:hidden space-y-3">
+                    {/* 7-Dagen Chips */}
+                    <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border-2 border-orange-100 shadow-2xs">
+                      {DAYS_OF_WEEK.map((_, idx) => {
+                        const dayDateInfo = getDayDateInfo(selectedRosterWeek, idx);
+                        const dayShiftsForChip = publishedTeamShifts.filter(s => s.day === idx);
+                        const selfWorks = dayShiftsForChip.some(s => s.employeeId === activeEmployeeId);
+                        const isSel = mobileTeamRosterDayIdx === idx;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setMobileTeamRosterDayIdx(idx)}
+                            className={`py-2 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+                              isSel
+                                ? 'bg-orange-500 text-white shadow-sm'
+                                : selfWorks
+                                ? 'bg-orange-50 text-orange-900 border border-orange-200'
+                                : 'bg-slate-50 text-slate-600'
+                            }`}
+                          >
+                            <span className="text-[10px] font-black uppercase leading-none">{DAYS_SHORT_NL[idx]}</span>
+                            <span className={`text-[9px] font-bold mt-1 leading-none ${isSel ? 'text-orange-100' : 'text-slate-400'}`}>
+                              {dayDateInfo.shortDate.split(' ')[0]}
+                            </span>
+                            <span className={`mt-1 text-[9px] font-black px-1.5 py-0.5 rounded-full leading-none ${
+                              isSel
+                                ? 'bg-white/25 text-white'
+                                : dayShiftsForChip.length > 0
+                                ? 'bg-slate-200 text-slate-800'
+                                : 'bg-transparent text-slate-300'
+                            }`}>
+                              {dayShiftsForChip.length}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                  // Chronologische volgorde van beginnen voor het personeel
-                  const dayShifts = publishedTeamShifts
-                    .filter(s => s.day === dayIdx)
-                    .sort((a, b) => {
-                      const diff = parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
-                      if (diff !== 0) return diff;
-                      return (a.startTime || '').localeCompare(b.startTime || '');
-                    });
-
-                  return (
-                    <div key={day} className="space-y-3">
-                      <div className="bg-orange-50/70 p-2 rounded-2xl text-center border-2 border-orange-200/80 shadow-2xs">
-                        <div className="text-[11px] font-black text-slate-700 uppercase tracking-wider">{day.slice(0, 3)}</div>
-                        <div className="text-xs font-black text-orange-950 bg-white border border-orange-200 rounded-lg py-0.5 px-1 mt-0.5 shadow-2xs">
-                          {dayDateInfo.shortDate}
+                    {/* Dagdetail kaart */}
+                    <div className="bg-white rounded-3xl border-2 border-orange-100 p-3.5 shadow-sm space-y-2.5">
+                      <div className="flex items-center justify-between pb-2 border-b border-orange-100">
+                        <div>
+                          <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                            {DAYS_OF_WEEK[mobileTeamRosterDayIdx]}
+                          </h4>
+                          <p className="text-[11px] font-bold text-slate-500">
+                            {getDayDateInfo(selectedRosterWeek, mobileTeamRosterDayIdx).fullDate}
+                          </p>
                         </div>
+                        <span className="px-2.5 py-1 rounded-xl bg-orange-50 border border-orange-200 text-[11px] font-black text-orange-800">
+                          {publishedTeamShifts.filter(s => s.day === mobileTeamRosterDayIdx).length} collega&apos;s
+                        </span>
                       </div>
 
-                      <div className="space-y-2 min-h-[300px]">
-                        {dayShifts.map((sh) => {
-                          const emp = employees.find(e => e.id === sh.employeeId);
-                          if (!emp) return null;
+                      {(() => {
+                        const mobileDayShifts = publishedTeamShifts
+                          .filter(s => s.day === mobileTeamRosterDayIdx)
+                          .sort((a, b) => {
+                            const diff = parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
+                            if (diff !== 0) return diff;
+                            return (a.startTime || '').localeCompare(b.startTime || '');
+                          });
 
-                          const isSelf = emp.id === activeEmployeeId;
-                          const alertDetails = getShift24HourDetails(sh, currentTime);
-                          const isUrgent = !!alertDetails?.isWithin24Hours;
-                          const isConfirmed = sh.acknowledged;
-                          const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
-
-                          // Kleur-indicatoren: 'bevestigd' -> groen, 'niet bevestigd' -> geel, 'geannuleerd' -> rode tekst
-                          let bgAndBorder = '';
-                          if (isCancelled) {
-                            bgAndBorder = 'bg-rose-50 border-2 border-rose-300 text-red-600';
-                          } else if (isConfirmed) {
-                            bgAndBorder = isSelf 
-                              ? 'bg-emerald-100 border-2 border-emerald-500 ring-2 ring-emerald-300 text-emerald-950 shadow-xs'
-                              : 'bg-emerald-100 border border-emerald-400 text-emerald-950 shadow-2xs';
-                          } else {
-                            bgAndBorder = isSelf
-                              ? 'bg-amber-100 border-2 border-amber-500 ring-2 ring-amber-300 text-amber-950 shadow-xs'
-                              : 'bg-amber-100 border border-amber-400 text-amber-950 shadow-2xs';
-                          }
-
+                        if (mobileDayShifts.length === 0) {
                           return (
-                            <div
-                              key={sh.id}
-                              className={`p-2.5 rounded-2xl border text-left flex flex-col justify-between transition-all ${bgAndBorder}`}
-                            >
-                              <div>
-                                <div className="flex items-center space-x-1.5 mb-1.5">
-                                  <div 
-                                    className="w-5 h-5 rounded-full overflow-hidden flex items-center justify-center text-[8px] font-black text-white shrink-0 uppercase ring-1 ring-orange-100"
-                                    style={{ backgroundColor: emp.color }}
-                                  >
-                                    {emp.avatarUrl ? (
-                                      <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
-                                    ) : (
-                                      emp.name.split(' ').map(n => n[0]).join('')
-                                    )}
-                                  </div>
-                                  <span className={`text-[10px] font-extrabold truncate ${isCancelled ? 'text-red-600 line-through font-bold' : 'text-slate-900'}`} title={emp.name}>
-                                    {emp.name.split(' ')[0]} {isSelf && '(jij)'}
-                                  </span>
-                                </div>
-                                <span className={`text-[9.5px] font-black block tracking-tight ${isCancelled ? 'text-red-600 line-through font-bold' : isConfirmed ? 'text-emerald-950' : 'text-amber-950'}`}>
-                                  {sh.startTime} - {sh.endTime}
-                                </span>
-                                {isCancelled ? (
-                                  <span className="inline-block mt-1 px-1.5 py-0.2 bg-red-600 text-white rounded text-[7.5px] font-black uppercase">
-                                    Geannuleerd
-                                  </span>
-                                ) : isUrgent ? (
-                                  <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 bg-red-600 text-white rounded text-[8px] font-black uppercase tracking-tight w-fit animate-pulse shadow-xs">
-                                    <AlarmClock size={8} className="stroke-[3]" />
-                                    <span>{alertDetails?.isOngoing ? 'Nu bezig' : '<24u'}</span>
-                                  </span>
-                                ) : null}
-                              </div>
-
-                              <div className="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between">
-                                <span className="text-[8px] px-1.5 py-0.5 bg-white/70 text-slate-800 font-black uppercase rounded shadow-2xs">
-                                  {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
-                                </span>
-                                {isConfirmed ? (
-                                  <span className="text-[8px] font-black text-emerald-800 inline-flex items-center gap-0.5" title="Gezien & Bevestigd">
-                                    <CheckCheck size={11} className="text-emerald-700 stroke-[3.5]" />
-                                    <span>Gezien</span>
-                                  </span>
-                                ) : !isCancelled ? (
-                                  <span className="text-[7.5px] font-black text-amber-800 bg-amber-200/80 px-1 py-0.2 rounded" title="Nog niet bevestigd">
-                                    Wacht
-                                  </span>
-                                ) : null}
-                              </div>
+                            <div className="py-8 text-center text-xs text-slate-400 font-semibold">
+                              Geen diensten ingepland op {DAYS_OF_WEEK[mobileTeamRosterDayIdx].toLowerCase()}.
                             </div>
                           );
-                        })}
+                        }
 
-                        {dayShifts.length === 0 && (
-                          <div className="text-[10px] text-slate-350 italic text-center py-12 font-semibold">
-                            Geen diensten
+                        return (
+                          <div className="space-y-2">
+                            {mobileDayShifts.map(sh => {
+                              const emp = employees.find(e => e.id === sh.employeeId);
+                              if (!emp) return null;
+                              const isSelf = emp.id === activeEmployeeId;
+                              const alertDetails = getShift24HourDetails(sh, currentTime);
+                              const isUrgent = !!alertDetails?.isWithin24Hours;
+                              const isConfirmed = sh.acknowledged;
+                              const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
+
+                              let cardStyle = 'bg-amber-50/70 border-amber-300 text-amber-950';
+                              if (isCancelled) {
+                                cardStyle = 'bg-rose-50 border-rose-300 text-red-700';
+                              } else if (isConfirmed) {
+                                cardStyle = isSelf
+                                  ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-200 text-emerald-950'
+                                  : 'bg-emerald-50/70 border-emerald-300 text-emerald-950';
+                              } else if (isSelf) {
+                                cardStyle = 'bg-amber-100/80 border-amber-500 ring-2 ring-amber-200 text-amber-950';
+                              }
+
+                              return (
+                                <div
+                                  key={sh.id}
+                                  className={`p-3 rounded-2xl border-2 flex items-center justify-between gap-3 ${cardStyle}`}
+                                >
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div
+                                      className="w-9 h-9 rounded-full overflow-hidden flex items-center justify-center text-xs font-black text-white shrink-0 uppercase ring-2 ring-white shadow-xs"
+                                      style={{ backgroundColor: emp.color }}
+                                    >
+                                      {emp.avatarUrl ? (
+                                        <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
+                                      ) : (
+                                        emp.name.split(' ').map(n => n[0]).join('')
+                                      )}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className={`text-sm font-black truncate ${isCancelled ? 'line-through text-red-600' : 'text-slate-900'}`}>
+                                          {emp.name.split(' ')[0]} {isSelf && '(jij)'}
+                                        </span>
+                                        <span className="text-[10px] px-1.5 py-0.5 bg-white/80 text-slate-700 font-black uppercase rounded">
+                                          {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                        </span>
+                                      </div>
+                                      <div className={`text-xs font-black mt-0.5 ${isCancelled ? 'line-through text-red-600' : 'text-slate-700'}`}>
+                                        {sh.startTime} - {sh.endTime}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-col items-end gap-1 shrink-0">
+                                    {isCancelled ? (
+                                      <span className="px-2 py-0.5 bg-red-600 text-white rounded-lg text-[10px] font-black uppercase">
+                                        Geannuleerd
+                                      </span>
+                                    ) : isConfirmed ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-800 bg-white/80 px-2.5 py-1 rounded-xl border border-emerald-200">
+                                        <CheckCheck size={12} className="text-emerald-700 stroke-[3]" />
+                                        <span>Gezien</span>
+                                      </span>
+                                    ) : isSelf ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          handleAcknowledgeClick(sh.id);
+                                          playAlertChime();
+                                        }}
+                                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase shadow-xs cursor-pointer"
+                                      >
+                                        Bevestig
+                                      </button>
+                                    ) : (
+                                      <span className="text-[10px] font-black text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded-lg">
+                                        Wacht
+                                      </span>
+                                    )}
+
+                                    {!isCancelled && isUrgent && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-red-600 text-white rounded text-[9px] font-black uppercase">
+                                        <AlarmClock size={9} />
+                                        <span>{alertDetails?.isOngoing ? 'Nu bezig' : '<24u'}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
-                        )}
-                      </div>
+                        );
+                      })()}
                     </div>
-                  );
-                })}
+                  </div>
+                )}
+
+                {/* DESKTOP / 7-DAGEN MATRIX */}
+                <div className={`${mobileTeamRosterViewMode === 'day' ? 'hidden md:block' : 'block'} bg-white rounded-3xl border-2 border-orange-100 p-4 shadow-sm overflow-x-auto`}>
+                <div className="grid grid-cols-7 gap-2 min-w-[700px]">
+                  {DAYS_OF_WEEK.map((day, dayIdx) => {
+                    const dayDateInfo = getDayDateInfo(selectedRosterWeek, dayIdx);
+
+                    // Chronologische volgorde van beginnen voor het personeel
+                    const dayShifts = publishedTeamShifts
+                      .filter(s => s.day === dayIdx)
+                      .sort((a, b) => {
+                        const diff = parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
+                        if (diff !== 0) return diff;
+                        return (a.startTime || '').localeCompare(b.startTime || '');
+                      });
+
+                    return (
+                      <div key={day} className="space-y-3">
+                        <div className="bg-orange-50/70 p-2 rounded-2xl text-center border-2 border-orange-200/80 shadow-2xs">
+                          <div className="text-[11px] font-black text-slate-700 uppercase tracking-wider">{day.slice(0, 3)}</div>
+                          <div className="text-xs font-black text-orange-950 bg-white border border-orange-200 rounded-lg py-0.5 px-1 mt-0.5 shadow-2xs">
+                            {dayDateInfo.shortDate}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 min-h-[300px]">
+                          {dayShifts.map((sh) => {
+                            const emp = employees.find(e => e.id === sh.employeeId);
+                            if (!emp) return null;
+
+                            const isSelf = emp.id === activeEmployeeId;
+                            const alertDetails = getShift24HourDetails(sh, currentTime);
+                            const isUrgent = !!alertDetails?.isWithin24Hours;
+                            const isConfirmed = sh.acknowledged;
+                            const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
+
+                            // Kleur-indicatoren: 'bevestigd' -> groen, 'niet bevestigd' -> geel, 'geannuleerd' -> rode tekst
+                            let bgAndBorder = '';
+                            if (isCancelled) {
+                              bgAndBorder = 'bg-rose-50 border-2 border-rose-300 text-red-600';
+                            } else if (isConfirmed) {
+                              bgAndBorder = isSelf 
+                                ? 'bg-emerald-100 border-2 border-emerald-500 ring-2 ring-emerald-300 text-emerald-950 shadow-xs'
+                                : 'bg-emerald-100 border border-emerald-400 text-emerald-950 shadow-2xs';
+                            } else {
+                              bgAndBorder = isSelf
+                                ? 'bg-amber-100 border-2 border-amber-500 ring-2 ring-amber-300 text-amber-950 shadow-xs'
+                                : 'bg-amber-100 border border-amber-400 text-amber-950 shadow-2xs';
+                            }
+
+                            return (
+                              <div
+                                key={sh.id}
+                                className={`p-2.5 rounded-2xl border text-left flex flex-col justify-between transition-all ${bgAndBorder}`}
+                              >
+                                <div>
+                                  <div className="flex items-center space-x-1.5 mb-1.5">
+                                    <div 
+                                      className="w-5 h-5 rounded-full overflow-hidden flex items-center justify-center text-[8px] font-black text-white shrink-0 uppercase ring-1 ring-orange-100"
+                                      style={{ backgroundColor: emp.color }}
+                                    >
+                                      {emp.avatarUrl ? (
+                                        <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
+                                      ) : (
+                                        emp.name.split(' ').map(n => n[0]).join('')
+                                      )}
+                                    </div>
+                                    <span className={`text-[10px] font-extrabold truncate ${isCancelled ? 'text-red-600 line-through font-bold' : 'text-slate-900'}`} title={emp.name}>
+                                      {emp.name.split(' ')[0]} {isSelf && '(jij)'}
+                                    </span>
+                                  </div>
+                                  <span className={`text-[9.5px] font-black block tracking-tight ${isCancelled ? 'text-red-600 line-through font-bold' : isConfirmed ? 'text-emerald-950' : 'text-amber-950'}`}>
+                                    {sh.startTime} - {sh.endTime}
+                                  </span>
+                                  {isCancelled ? (
+                                    <span className="inline-block mt-1 px-1.5 py-0.2 bg-red-600 text-white rounded text-[7.5px] font-black uppercase">
+                                      Geannuleerd
+                                    </span>
+                                  ) : isUrgent ? (
+                                    <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 bg-red-600 text-white rounded text-[8px] font-black uppercase tracking-tight w-fit animate-pulse shadow-xs">
+                                      <AlarmClock size={8} className="stroke-[3]" />
+                                      <span>{alertDetails?.isOngoing ? 'Nu bezig' : '<24u'}</span>
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                <div className="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between">
+                                  <span className="text-[8px] px-1.5 py-0.5 bg-white/70 text-slate-800 font-black uppercase rounded shadow-2xs">
+                                    {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                  </span>
+                                  {isConfirmed ? (
+                                    <span className="text-[8px] font-black text-emerald-800 inline-flex items-center gap-0.5" title="Gezien & Bevestigd">
+                                      <CheckCheck size={11} className="text-emerald-700 stroke-[3.5]" />
+                                      <span>Gezien</span>
+                                    </span>
+                                  ) : !isCancelled ? (
+                                    <span className="text-[7.5px] font-black text-amber-800 bg-amber-200/80 px-1 py-0.2 rounded" title="Nog niet bevestigd">
+                                      Wacht
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {dayShifts.length === 0 && (
+                            <div className="text-[10px] text-slate-350 italic text-center py-12 font-semibold">
+                              Geen diensten
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+              </>
             )}
           </div>
         </div>
@@ -2497,6 +2534,9 @@ export default function StaffPortal({
         <StaffHoursTracker
           currentEmployee={currentEmployee}
           shifts={shifts}
+          workedHours={workedHours}
+          onSaveWorkedHours={onSaveWorkedHours}
+          onDeleteWorkedHours={onDeleteWorkedHours}
           initialWeekNumber={selectedRosterWeek}
           onAcknowledgeShift={onAcknowledgeShift}
         />
@@ -4552,8 +4592,8 @@ export default function StaffPortal({
 
       {/* MODAL: COLLEAGUE CONTACT DETAILS ("BIJ DOORKLIKKEN TELEFOONNUMMER OF LINK NAAR FACEBOOK") */}
       {selectedColleagueForModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs font-sans">
-          <div className="bg-white rounded-3xl shadow-2xl border-2 border-orange-100 max-w-md w-full overflow-hidden animate-in fade-in zoom-in duration-200 text-left">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs font-sans">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border-2 border-orange-100 max-w-md w-full overflow-hidden max-h-[92dvh] overflow-y-auto animate-in fade-in duration-200 text-left">
             {/* Modal Header */}
             <div className="bg-gradient-to-r from-orange-500 to-amber-500 p-6 text-white relative">
               <button
@@ -4725,8 +4765,8 @@ export default function StaffPortal({
 
       {/* Friendly Late Submission Notice Modal */}
       {showLateNoticeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border-4 border-amber-300 text-left space-y-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-fadeIn">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border-4 border-amber-300 text-left space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center space-x-3">
               <div className="w-12 h-12 rounded-2xl bg-amber-100 border-2 border-amber-300 flex items-center justify-center text-2xl shrink-0">
                 ⏰
@@ -4771,8 +4811,8 @@ export default function StaffPortal({
 
       {/* Staff Calendar Integration Modal (Google, Apple, Outlook & Universal) */}
       {showCalendarModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn text-left">
-          <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border-2 border-indigo-200 overflow-hidden my-4 space-y-0 flex flex-col max-h-[90vh]">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn text-left">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full shadow-2xl border-2 border-indigo-200 overflow-hidden my-0 sm:my-4 space-y-0 flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
             
             {/* Modal Header */}
             <div className="bg-gradient-to-r from-indigo-600 via-blue-600 to-sky-600 p-5 text-white relative">
@@ -5088,18 +5128,6 @@ export default function StaffPortal({
         allEmployeesCount={employees.length}
       />
 
-      {/* Schedule Print Modal (Kitchen & Canteen A4 Landscape Print/PDF) */}
-      {showSchedulePrintModal && (
-        <SchedulePrintModal
-          isOpen={showSchedulePrintModal}
-          onClose={() => setShowSchedulePrintModal(false)}
-          employees={employees}
-          shifts={shifts}
-          initialWeek={selectedWeek}
-          initialDepartment={rosterDeptFilter === 'all' ? 'keuken' : rosterDeptFilter}
-        />
-      )}
-
       {/* Automatisch Herinneringsbericht & Visueel Alarm Modal (shifts < 24u) */}
       {currentEmployee && (
         <StaffShiftAlarmModal
@@ -5154,6 +5182,221 @@ export default function StaffPortal({
             setTimeout(() => setSuccessMsg(null), 6000);
           }}
         />
+      )}
+
+      {/* SMARTPHONE VASTE ONDERBALK (Thumb-zone navigation) */}
+      <nav
+        aria-label="Mobiel personeelsmenu"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-orange-200/80 shadow-[0_-8px_24px_-6px_rgba(15,23,42,0.12)] px-1.5 pt-1.5 pb-safe"
+      >
+        <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSubTab('rooster');
+              setShowStaffMobileMoreSheet(false);
+              setSuccessMsg(null);
+            }}
+            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+              activeSubTab === 'rooster' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            }`}
+          >
+            <CalendarIcon size={18} />
+            <span className="truncate max-w-full">Planning</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSubTab('beschikbaarheid');
+              setShowStaffMobileMoreSheet(false);
+              setSuccessMsg(null);
+            }}
+            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+              activeSubTab === 'beschikbaarheid' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            }`}
+          >
+            <Sparkles size={18} />
+            <span className="truncate max-w-full">Beschikb.</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSubTab('uren');
+              setShowStaffMobileMoreSheet(false);
+              setSuccessMsg(null);
+            }}
+            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+              activeSubTab === 'uren' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            }`}
+          >
+            <Clock size={18} />
+            <span className="truncate max-w-full">Uren</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSubTab('berichten');
+              setShowStaffMobileMoreSheet(false);
+              setSuccessMsg(null);
+            }}
+            className={`relative py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+              activeSubTab === 'berichten' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            }`}
+          >
+            <Megaphone size={18} />
+            <span className="truncate max-w-full">Berichten</span>
+            {unreadNoticesCount > 0 && (
+              <span className="absolute top-1 right-2.5 px-1.5 py-0.5 bg-rose-500 text-white rounded-full text-[9px] font-black leading-none">
+                {unreadNoticesCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowStaffMobileMoreSheet(prev => !prev)}
+            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
+              showStaffMobileMoreSheet || ['ruilen', 'collegas', 'instellingen'].includes(activeSubTab)
+                ? 'bg-orange-50 text-orange-600'
+                : 'text-slate-500'
+            }`}
+          >
+            <MoreHorizontal size={18} />
+            <span className="truncate max-w-full">Meer</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* SMARTPHONE "MEER" DRAWER SHEET */}
+      {showStaffMobileMoreSheet && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end justify-center"
+          onClick={() => setShowStaffMobileMoreSheet(false)}
+        >
+          <div
+            className="bg-white w-full rounded-t-3xl border-t-2 border-orange-200 p-5 pb-safe shadow-2xl space-y-4 animate-in slide-in-from-bottom-4 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-black uppercase tracking-tight text-slate-900">
+                  Extra Opties • {currentEmployee.name}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Ruilen, collega&apos;s, richtlijnen &amp; profiel
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStaffMobileMoreSheet(false)}
+                className="p-2 rounded-xl bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('ruilen');
+                  setShowStaffMobileMoreSheet(false);
+                  setSuccessMsg(null);
+                }}
+                className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-2.5 cursor-pointer ${
+                  activeSubTab === 'ruilen'
+                    ? 'bg-orange-50 border-orange-400 text-orange-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <ArrowLeftRight size={18} className="text-orange-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase">Ruilen</div>
+                  <div className="text-[10px] text-slate-500">Dienst ruilen / open</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('collegas');
+                  setShowStaffMobileMoreSheet(false);
+                  setSuccessMsg(null);
+                }}
+                className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-2.5 cursor-pointer ${
+                  activeSubTab === 'collegas'
+                    ? 'bg-orange-50 border-orange-400 text-orange-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <Users size={18} className="text-indigo-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase">Collega&apos;s</div>
+                  <div className="text-[10px] text-slate-500">Bellen &amp; WhatsApp</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStaffMobileMoreSheet(false);
+                  setHandbookInitialSection('all');
+                  setShowHandbookModal(true);
+                }}
+                className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer"
+              >
+                <BookOpen size={18} className="text-emerald-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase">Richtlijnen</div>
+                  <div className="text-[10px] text-slate-500">Werkafspraken</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStaffMobileMoreSheet(false);
+                  setShowNotificationSettingsModal(true);
+                }}
+                className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer"
+              >
+                <BellRing size={18} className="text-amber-600 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase">Meldingen</div>
+                  <div className="text-[10px] text-slate-500">Push &amp; herinnering</div>
+                </div>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStaffMobileMoreSheet(false);
+                  handleOpenEditMyProfile();
+                }}
+                className="flex-1 min-h-[44px] py-2.5 px-3 bg-orange-600 text-white rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Edit3 size={14} />
+                <span>Gegevens &amp; PIN</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStaffMobileMoreSheet(false);
+                  handleStaffLogout();
+                }}
+                className="min-h-[44px] py-2.5 px-4 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut size={14} />
+                <span>Uitloggen</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
     </div>

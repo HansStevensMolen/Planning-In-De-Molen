@@ -120,6 +120,47 @@
         "formattedDate": { "type": "string" }
       },
       "required": ["employeeId"]
+    },
+    "WorkedHoursEntry": {
+      "title": "WorkedHoursEntry",
+      "description": "Effectief gewerkte uren opgegeven door een personeelslid (of beheerder) per dag",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "department": { "type": "string", "enum": ["zaal", "keuken"] },
+        "weekNumber": { "type": "number" },
+        "day": { "type": "number" },
+        "shiftId": { "type": "string" },
+        "actualStartTime": { "type": "string" },
+        "actualEndTime": { "type": "string" },
+        "breakMinutes": { "type": "number" },
+        "hours": { "type": "number" },
+        "notes": { "type": "string" },
+        "updatedAt": { "type": "number" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "weekNumber", "day", "hours"]
+    },
+    "ManagerWorkLogEntry": {
+      "title": "ManagerWorkLogEntry",
+      "description": "Dagelijkse actieve werktijd van de beheerder in de planningsapp",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "weekNumber": { "type": "number" },
+        "managerName": { "type": "string" },
+        "totalSeconds": { "type": "number" },
+        "sessionsCount": { "type": "number" },
+        "firstActiveAt": { "type": "number" },
+        "lastActiveAt": { "type": "number" },
+        "notes": { "type": "string" },
+        "updatedAt": { "type": "number" },
+        "formattedDate": { "type": "string" }
+      },
+      "required": ["id", "date", "weekNumber", "totalSeconds"]
     }
   },
   "firestore": {
@@ -154,6 +195,14 @@
     "/notification_preferences/{employeeId}": {
       "schema": "NotificationPreferences",
       "description": "Persoonlijke notificatie- en communicatievoorkeuren van het personeelslid"
+    },
+    "/worked_hours/{entryId}": {
+      "schema": "WorkedHoursEntry",
+      "description": "Door personeel of beheerder opgegeven effectief gewerkte uren per dag"
+    },
+    "/manager_work_logs/{logId}": {
+      "schema": "ManagerWorkLogEntry",
+      "description": "Dagelijkse actieve app-tijdsregistratie van de beheerder"
     }
   }
 }

@@ -28,13 +28,14 @@ import {
   CheckCircle2,
   FileSpreadsheet
 } from 'lucide-react';
-import { Employee, Shift, Department, EmployeeStatuut } from '../types';
-import { calculateShiftDurationHours } from '../utils/employeeAgeUtils';
+import { Employee, Shift, Department, EmployeeStatuut, WorkedHoursEntry } from '../types';
+import { getEffectiveDayWorkedHours } from '../utils/workedHoursUtils';
 import { getWeekMeta, CURRENT_WEEK_NUMBER } from '../utils/weekUtils';
 
 interface StaffWorkedHoursPast4WeeksChartProps {
   employees: Employee[];
   shifts: Shift[];
+  workedHours?: WorkedHoursEntry[];
   defaultReferenceWeek?: number;
   className?: string;
 }
@@ -53,6 +54,7 @@ const WEEK_COLORS = [
 export default function StaffWorkedHoursPast4WeeksChart({
   employees,
   shifts,
+  workedHours = [],
   defaultReferenceWeek,
   className = ''
 }: StaffWorkedHoursPast4WeeksChartProps) {
@@ -138,7 +140,7 @@ export default function StaffWorkedHoursPast4WeeksChart({
         return past4Weeks.includes(sWeek);
       });
 
-      // Calculate hours per week
+      // Calculate effective hours per week (actual submitted per day when available, else scheduled fallback)
       let totalHours = 0;
       let zaalHours = 0;
       let keukenHours = 0;
@@ -149,18 +151,30 @@ export default function StaffWorkedHoursPast4WeeksChart({
         const key = `week_${wk}`;
         const shiftsInWeek = empShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === wk);
         let h = 0;
-        shiftsInWeek.forEach(s => {
-          const duration = calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes);
-          h += duration;
-          if (s.department === 'keuken') {
-            keukenHours += duration;
-          } else {
-            zaalHours += duration;
+        let activeDaysCount = 0;
+        for (let d = 0; d < 7; d++) {
+          const dayRes = getEffectiveDayWorkedHours(
+            emp.id,
+            wk,
+            d,
+            shifts,
+            workedHours,
+            includeDrafts,
+            emp.department || 'zaal'
+          );
+          if (dayRes.hours > 0) {
+            h += dayRes.hours;
+            activeDaysCount += 1;
+            if (dayRes.department === 'keuken') {
+              keukenHours += dayRes.hours;
+            } else {
+              zaalHours += dayRes.hours;
+            }
           }
-        });
+        }
         h = Math.round(h * 10) / 10;
         weekHours[key] = h;
-        weekShiftCounts[key] = shiftsInWeek.length;
+        weekShiftCounts[key] = Math.max(shiftsInWeek.length, activeDaysCount);
         totalHours += h;
       });
 
@@ -186,7 +200,7 @@ export default function StaffWorkedHoursPast4WeeksChart({
         ...weekHours
       };
     });
-  }, [employees, shifts, past4Weeks, includeDrafts, departmentFilter, statuutFilter]);
+  }, [employees, shifts, workedHours, past4Weeks, includeDrafts, departmentFilter, statuutFilter]);
 
   // Filter out 0-hour employees if onlyActiveWorked is toggled
   const displayedData = useMemo(() => {

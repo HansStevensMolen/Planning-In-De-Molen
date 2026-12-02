@@ -247,3 +247,36 @@ export const getDefaultNotificationPreferences = (employeeId: string): EmployeeN
   pushOpenShifts: true,
   updatedAt: Date.now()
 });
+
+export interface WorkedHoursEntry {
+  id: string; // e.g. `wh_w${weekNumber}_d${day}_${employeeId}`
+  employeeId: string;
+  employeeName?: string;
+  department: Department;
+  weekNumber: number;
+  day: number; // 0 = Maandag, ..., 6 = Zondag
+  shiftId?: string; // Optioneel gekoppeld aan geplande Shift
+  actualStartTime: string; // bijv. "16:00"
+  actualEndTime: string; // bijv. "01:30"
+  breakMinutes?: number; // Pauze in minuten (bijv. 0, 15, 30)
+  hours: number; // Netto effectief gewerkte uren
+  notes?: string;
+  updatedAt: number;
+  updatedBy?: string;
+  formattedDate?: string;
+}
+
+export interface ManagerWorkLogEntry {
+  id: string; // e.g. `mwl_${YYYY-MM-DD}`
+  date: string; // YYYY-MM-DD (local date)
+  weekNumber: number; // ISO week number
+  managerName: string;
+  totalSeconds: number;
+  sessionsCount: number;
+  firstActiveAt: number;
+  lastActiveAt: number;
+  notes?: string;
+  updatedAt: number;
+  formattedDate?: string;
+}
+

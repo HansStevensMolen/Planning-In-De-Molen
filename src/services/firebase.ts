@@ -16,7 +16,8 @@ import {
   limit,
   Timestamp,
   serverTimestamp,
-  writeBatch
+  writeBatch,
+  deleteDoc
 } from 'firebase/firestore';
 import { 
   getAuth, 
@@ -40,14 +41,18 @@ import {
   ChangeLog,
   AppSettings,
   EmployeeNotificationPreferences,
-  getDefaultNotificationPreferences
+  getDefaultNotificationPreferences,
+  WorkedHoursEntry,
+  ManagerWorkLogEntry
 } from '../types';
 import { CURRENT_WEEK_NUMBER, NEXT_WEEK_NUMBER } from '../utils/weekUtils';
 import { safeStorage } from '../utils/safeStorage';
 import { 
   deduplicateEmployees, 
   deduplicateEmployeesWithRemap, 
-  remapAvailabilitiesEmployeeIds 
+  remapAvailabilitiesEmployeeIds,
+  normalizeEmployeeName,
+  filterOutDeletedEmployees
 } from '../utils/employeeSortUtils';
 
 // 1. Initialize Firebase App
@@ -474,6 +479,23 @@ export async function saveShiftsToCloud(shifts: Shift[]): Promise<void> {
 export interface CloudFetchResult<T> {
   ok: boolean;
   data: T | null;
+  error?: string;
+  initialized?: boolean;
+  deletedIds?: string[];
+  deletedNames?: string[];
+}
+
+let lastEmployeesFetchError: string | null = null;
+
+export function getLastEmployeesFetchError(): string | null {
+  return lastEmployeesFetchError;
+}
+
+export function getActiveFirebaseConfigInfo(): { projectId: string; firestoreDatabaseId: string } {
+  return {
+    projectId: firebaseConfig.projectId,
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)'
+  };
 }
 
 /**
@@ -529,16 +551,106 @@ export function subscribeToCloudShifts(callback: (shifts: Shift[]) => void): () 
 }
 
 // ---------------------------------------------------------------------------
-// D. EMPLOYEES CLOUD PERSISTENCE
+// D. EMPLOYEES CLOUD PERSISTENCE & PERMANENT DELETION TOMBSTONES
 // ---------------------------------------------------------------------------
 
-export async function saveEmployeesToCloud(employees: Employee[]): Promise<void> {
-  if (isWriteQuotaPaused()) return;
+const DELETED_EMPLOYEES_STORAGE_KEY = 'cafe_deleted_employees';
+
+export interface DeletedEmployeeTombstones {
+  ids: string[];
+  names: string[];
+}
+
+export function getDeletedEmployeeTombstones(): DeletedEmployeeTombstones {
   try {
-    const cleanEmployees = deduplicateEmployees(employees);
+    const raw = safeStorage.getItem(DELETED_EMPLOYEES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ids: Array.isArray(parsed?.ids) ? parsed.ids.filter(Boolean) : [],
+        names: Array.isArray(parsed?.names) ? parsed.names.filter(Boolean) : []
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ids: [], names: [] };
+}
+
+function saveDeletedEmployeeTombstonesLocal(tombstones: DeletedEmployeeTombstones): DeletedEmployeeTombstones {
+  const uniqueIds = Array.from(new Set(tombstones.ids.filter(id => id && id !== 'emp1'))).slice(-500);
+  const uniqueNames = Array.from(
+    new Set(
+      tombstones.names
+        .map(n => normalizeEmployeeName(n))
+        .filter(n => n && n !== 'hans stevens')
+    )
+  ).slice(-500);
+
+  const normalized = { ids: uniqueIds, names: uniqueNames };
+  try {
+    safeStorage.setItem(DELETED_EMPLOYEES_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore
+  }
+  return normalized;
+}
+
+export function mergeDeletedEmployeeTombstones(
+  remoteIds: string[] = [],
+  remoteNames: string[] = []
+): DeletedEmployeeTombstones {
+  const local = getDeletedEmployeeTombstones();
+  return saveDeletedEmployeeTombstonesLocal({
+    ids: [...local.ids, ...(Array.isArray(remoteIds) ? remoteIds : [])],
+    names: [...local.names, ...(Array.isArray(remoteNames) ? remoteNames : [])]
+  });
+}
+
+export function addDeletedEmployeeTombstones(
+  entries: Array<{ id?: string; name?: string }>
+): DeletedEmployeeTombstones {
+  const local = getDeletedEmployeeTombstones();
+  const nextIds = [...local.ids];
+  const nextNames = [...local.names];
+  entries.forEach(entry => {
+    if (entry.id && entry.id !== 'emp1') nextIds.push(entry.id);
+    if (entry.name) {
+      const norm = normalizeEmployeeName(entry.name);
+      if (norm && norm !== 'hans stevens') nextNames.push(norm);
+    }
+  });
+  return saveDeletedEmployeeTombstonesLocal({ ids: nextIds, names: nextNames });
+}
+
+export function removeDeletedEmployeeTombstones(
+  entries: Array<{ id?: string; name?: string }>
+): DeletedEmployeeTombstones {
+  const local = getDeletedEmployeeTombstones();
+  const removeIds = new Set(entries.map(e => e.id).filter(Boolean) as string[]);
+  const removeNames = new Set(entries.map(e => normalizeEmployeeName(e.name)).filter(Boolean));
+  return saveDeletedEmployeeTombstonesLocal({
+    ids: local.ids.filter(id => !removeIds.has(id)),
+    names: local.names.filter(name => !removeNames.has(normalizeEmployeeName(name)))
+  });
+}
+
+export async function saveEmployeesToCloud(
+  employees: Employee[],
+  tombstonesOverride?: DeletedEmployeeTombstones
+): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = 'team/employees_list';
+  try {
+    const tombstones = tombstonesOverride || getDeletedEmployeeTombstones();
+    const withoutDeleted = filterOutDeletedEmployees(employees, tombstones.ids, tombstones.names);
+    const cleanEmployees = deduplicateEmployees(withoutDeleted);
     const docRef = doc(db, 'team', 'employees_list');
     const sanitizedPayload = sanitizeForFirestore({
       employees: cleanEmployees,
+      deletedIds: tombstones.ids,
+      deletedNames: tombstones.names,
+      initialized: true,
       updatedAt: Date.now(),
       updatedAtFormatted: formatDutchDateTime()
     });
@@ -548,36 +660,99 @@ export async function saveEmployeesToCloud(employees: Employee[]): Promise<void>
     if (isQuotaError(error)) {
       markWriteQuotaExceeded();
     } else {
-      console.warn('[Firebase] Could not save employees to Firestore:', error);
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function deleteEmployeeFromCloudStorage(
+  employeeId: string,
+  employeeName?: string,
+  availabilitiesToDelete: EmployeeAvailability[] = []
+): Promise<void> {
+  addDeletedEmployeeTombstones([{ id: employeeId, name: employeeName }]);
+  if (isWriteQuotaPaused()) return;
+
+  try {
+    await deleteDoc(doc(db, 'employees', employeeId));
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+      return;
+    }
+    handleFirestoreError(error, OperationType.DELETE, `employees/${employeeId}`);
+  }
+
+  for (const av of availabilitiesToDelete) {
+    if (!av || av.employeeId !== employeeId) continue;
+    const docId = `w${av.weekNumber}_${employeeId}`;
+    try {
+      await deleteDoc(doc(db, 'availabilities', docId));
+    } catch (error) {
+      if (isQuotaError(error)) {
+        markWriteQuotaExceeded();
+        break;
+      }
+      handleFirestoreError(error, OperationType.DELETE, `availabilities/${docId}`);
     }
   }
 }
 
 export async function fetchEmployeesFromCloudWithStatus(): Promise<CloudFetchResult<Employee[]>> {
+  lastEmployeesFetchError = null;
+  const path = 'team/employees_list';
   try {
     const docRef = doc(db, 'team', 'employees_list');
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       const data = docSnap.data();
-      if (Array.isArray(data?.employees) && data.employees.length > 0) {
-        return { ok: true, data: data.employees as Employee[] };
+      const mergedTombstones = mergeDeletedEmployeeTombstones(data?.deletedIds, data?.deletedNames);
+      if (Array.isArray(data?.employees)) {
+        const filtered = filterOutDeletedEmployees(
+          data.employees as Employee[],
+          mergedTombstones.ids,
+          mergedTombstones.names
+        );
+        return {
+          ok: true,
+          data: filtered,
+          initialized: true,
+          deletedIds: mergedTombstones.ids,
+          deletedNames: mergedTombstones.names
+        };
       }
     }
 
-    // Fallback: fetch from employees collection
+    // Fallback: fetch from legacy employees collection only when team/employees_list does not exist yet
+    const localTombstones = getDeletedEmployeeTombstones();
     const empCol = await getDocs(collection(db, 'employees'));
     if (!empCol.empty) {
       const list: Employee[] = [];
       empCol.forEach(d => list.push(d.data() as Employee));
-      if (list.length > 0) {
-        return { ok: true, data: list };
+      const filtered = filterOutDeletedEmployees(list, localTombstones.ids, localTombstones.names);
+      if (filtered.length > 0) {
+        return {
+          ok: true,
+          data: filtered,
+          initialized: true,
+          deletedIds: localTombstones.ids,
+          deletedNames: localTombstones.names
+        };
       }
     }
-    return { ok: true, data: null };
+    return {
+      ok: true,
+      data: null,
+      initialized: false,
+      deletedIds: localTombstones.ids,
+      deletedNames: localTombstones.names
+    };
   } catch (error) {
     if (isQuotaError(error)) markWriteQuotaExceeded();
-    console.warn('[Firebase] Could not fetch employees from Firestore:', error);
-    return { ok: false, data: null };
+    const errMsg = error instanceof Error ? error.message : String(error);
+    lastEmployeesFetchError = errMsg;
+    handleFirestoreError(error, OperationType.GET, path);
+    return { ok: false, data: null, error: errMsg };
   }
 }
 
@@ -587,20 +762,27 @@ export async function fetchEmployeesFromCloud(): Promise<Employee[] | null> {
 }
 
 export function subscribeToCloudEmployees(callback: (employees: Employee[]) => void): () => void {
+  const path = 'team/employees_list';
   try {
     const docRef = doc(db, 'team', 'employees_list');
     return onSnapshot(docRef, (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
-        if (Array.isArray(data?.employees) && data.employees.length > 0) {
-          callback(data.employees as Employee[]);
+        const mergedTombstones = mergeDeletedEmployeeTombstones(data?.deletedIds, data?.deletedNames);
+        if (Array.isArray(data?.employees)) {
+          const filtered = filterOutDeletedEmployees(
+            data.employees as Employee[],
+            mergedTombstones.ids,
+            mergedTombstones.names
+          );
+          callback(filtered);
         }
       }
     }, (error) => {
-      console.warn('[Firebase] subscribeToCloudEmployees listener error:', error);
+      handleFirestoreError(error, OperationType.GET, path);
     });
   } catch (error) {
-    console.warn('[Firebase] Could not subscribe to cloud employees:', error);
+    handleFirestoreError(error, OperationType.GET, path);
     return () => {};
   }
 }
@@ -961,13 +1143,24 @@ export async function restoreFullTeamAndAvailabilitiesFromCloudArchive(): Promis
     }
   });
 
+  // Respect permanent deletion tombstones so removed staff never return from historical backups
+  const tombstones = getDeletedEmployeeTombstones();
+  const activeRestoredEmployees = filterOutDeletedEmployees(
+    restoredEmployees,
+    tombstones.ids,
+    tombstones.names
+  );
+
   // Deduplicate and resolve any duplicate IDs
-  const { cleanEmployees: finalEmployees, idRemap } = deduplicateEmployeesWithRemap(restoredEmployees);
+  const { cleanEmployees: finalEmployees, idRemap } = deduplicateEmployeesWithRemap(activeRestoredEmployees);
+  const activeEmpIds = new Set(finalEmployees.map(e => e.id));
   const rawAvailabilities = Array.from(availMap.values());
-  const restoredAvailabilities = remapAvailabilitiesEmployeeIds(rawAvailabilities, idRemap);
+  const restoredAvailabilities = remapAvailabilitiesEmployeeIds(rawAvailabilities, idRemap).filter(a =>
+    activeEmpIds.has(a.employeeId)
+  );
 
   // Save to Firestore collections
-  await saveEmployeesToCloud(finalEmployees);
+  await saveEmployeesToCloud(finalEmployees, tombstones);
   await saveAllAvailabilitiesToCloud(restoredAvailabilities);
 
   // Sync to individual docs in batch
@@ -1299,4 +1492,247 @@ export function subscribeToEmployeeNotificationPreferences(
     return () => {};
   }
 }
+
+// ---------------------------------------------------------------------------
+// E. EFFECTIEF GEWERKTE UREN (WORKED HOURS) FIRESTORE PERSISTENCE
+// ---------------------------------------------------------------------------
+
+/**
+ * Saves the complete list of worked hours entries to planning_data/all_worked_hours for fast sync.
+ */
+export async function saveAllWorkedHoursToCloud(entries: WorkedHoursEntry[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = 'planning_data/all_worked_hours';
+  try {
+    const docRef = doc(db, 'planning_data', 'all_worked_hours');
+    const payload = sanitizeForFirestore({
+      entries,
+      updatedAt: Date.now(),
+      updatedAtFormatted: formatDutchDateTime()
+    });
+    await setDoc(docRef, payload);
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+/**
+ * Saves a single worked hours entry to /worked_hours/{entryId}.
+ */
+export async function saveWorkedHoursEntryToCloud(entry: WorkedHoursEntry): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = `worked_hours/${entry.id}`;
+  try {
+    const docRef = doc(db, 'worked_hours', entry.id);
+    const payload = sanitizeForFirestore({
+      ...entry,
+      updatedAt: entry.updatedAt || Date.now(),
+      formattedDate: entry.formattedDate || formatDutchDateTime(entry.updatedAt || Date.now())
+    });
+    await setDoc(docRef, payload, { merge: true });
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+/**
+ * Deletes a worked hours entry from /worked_hours/{entryId}.
+ */
+export async function deleteWorkedHoursEntryFromCloud(entryId: string): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = `worked_hours/${entryId}`;
+  try {
+    await deleteDoc(doc(db, 'worked_hours', entryId));
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
+/**
+ * Fetches worked hours entries from planning_data/all_worked_hours (or fallback collection /worked_hours).
+ */
+export async function fetchAllWorkedHoursFromCloudWithStatus(): Promise<CloudFetchResult<WorkedHoursEntry[]>> {
+  const path = 'planning_data/all_worked_hours';
+  try {
+    const docRef = doc(db, 'planning_data', 'all_worked_hours');
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      if (Array.isArray(data?.entries)) {
+        return { ok: true, data: data.entries as WorkedHoursEntry[] };
+      }
+    }
+
+    const colSnap = await getDocs(collection(db, 'worked_hours'));
+    if (!colSnap.empty) {
+      const list: WorkedHoursEntry[] = [];
+      colSnap.forEach(d => list.push(d.data() as WorkedHoursEntry));
+      return { ok: true, data: list };
+    }
+
+    return { ok: true, data: null };
+  } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
+    const errMsg = error instanceof Error ? error.message : String(error);
+    handleFirestoreError(error, OperationType.GET, path);
+    return { ok: false, data: null, error: errMsg };
+  }
+}
+
+/**
+ * Subscribes to real-time updates for worked hours entries across all devices.
+ */
+export function subscribeToCloudWorkedHours(
+  callback: (entries: WorkedHoursEntry[]) => void
+): () => void {
+  const path = 'planning_data/all_worked_hours';
+  try {
+    const docRef = doc(db, 'planning_data', 'all_worked_hours');
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (Array.isArray(data?.entries)) {
+            callback(data.entries as WorkedHoursEntry[]);
+          }
+        }
+      },
+      (error) => {
+        if (isQuotaError(error)) markWriteQuotaExceeded();
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return () => {};
+  }
+}
+
+// ---------------------------------------------------------------------------
+// F. BEHEERDER APP-TIJDSREGISTRATIE (MANAGER WORK LOGS) PERSISTENCE
+// ---------------------------------------------------------------------------
+
+export async function saveAllManagerWorkLogsToCloud(logs: ManagerWorkLogEntry[]): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = 'planning_data/manager_work_logs';
+  try {
+    const docRef = doc(db, 'planning_data', 'manager_work_logs');
+    const payload = sanitizeForFirestore({
+      logs,
+      updatedAt: Date.now(),
+      updatedAtFormatted: formatDutchDateTime()
+    });
+    await setDoc(docRef, payload);
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function saveManagerWorkLogToCloud(entry: ManagerWorkLogEntry): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = `manager_work_logs/${entry.id}`;
+  try {
+    const docRef = doc(db, 'manager_work_logs', entry.id);
+    const payload = sanitizeForFirestore({
+      ...entry,
+      updatedAt: entry.updatedAt || Date.now(),
+      formattedDate: entry.formattedDate || formatDutchDateTime(entry.updatedAt || Date.now())
+    });
+    await setDoc(docRef, payload, { merge: true });
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function deleteManagerWorkLogFromCloud(logId: string): Promise<void> {
+  if (isWriteQuotaPaused()) return;
+  const path = `manager_work_logs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'manager_work_logs', logId));
+  } catch (error) {
+    if (isQuotaError(error)) {
+      markWriteQuotaExceeded();
+    } else {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  }
+}
+
+export async function fetchAllManagerWorkLogsFromCloudWithStatus(): Promise<CloudFetchResult<ManagerWorkLogEntry[]>> {
+  const path = 'planning_data/manager_work_logs';
+  try {
+    const docRef = doc(db, 'planning_data', 'manager_work_logs');
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      if (Array.isArray(data?.logs)) {
+        return { ok: true, data: data.logs as ManagerWorkLogEntry[] };
+      }
+    }
+
+    const colSnap = await getDocs(collection(db, 'manager_work_logs'));
+    if (!colSnap.empty) {
+      const list: ManagerWorkLogEntry[] = [];
+      colSnap.forEach(d => list.push(d.data() as ManagerWorkLogEntry));
+      return { ok: true, data: list };
+    }
+
+    return { ok: true, data: null };
+  } catch (error) {
+    if (isQuotaError(error)) markWriteQuotaExceeded();
+    const errMsg = error instanceof Error ? error.message : String(error);
+    handleFirestoreError(error, OperationType.GET, path);
+    return { ok: false, data: null, error: errMsg };
+  }
+}
+
+export function subscribeToManagerWorkLogs(
+  callback: (logs: ManagerWorkLogEntry[]) => void
+): () => void {
+  const path = 'planning_data/manager_work_logs';
+  try {
+    const docRef = doc(db, 'planning_data', 'manager_work_logs');
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (Array.isArray(data?.logs)) {
+            callback(data.logs as ManagerWorkLogEntry[]);
+          }
+        }
+      },
+      (error) => {
+        if (isQuotaError(error)) markWriteQuotaExceeded();
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return () => {};
+  }
+}
+
+
 

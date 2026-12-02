@@ -48,17 +48,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           onClick={handleClick}
           id="btn-pwa-install-header"
           disabled={installing}
-          className={`px-3.5 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center space-x-1.5 shadow-md shadow-amber-500/20 cursor-pointer ${className}`}
+          className={`px-2.5 sm:px-3.5 py-2 min-h-[40px] sm:min-h-0 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center space-x-1.5 shadow-md shadow-amber-500/20 cursor-pointer whitespace-nowrap shrink-0 ${className}`}
           title="Zet de app op je smartphone (Android en iPhone / iPad)"
         >
           {isIOS ? (
             <Apple size={15} />
           ) : isInstallable ? (
-            <Download size={15} className="animate-bounce" />
+            <Download size={15} />
           ) : (
             <Smartphone size={15} />
           )}
-          <span>{isIOS ? 'App op iPhone 🍏' : 'App op Smartphone 📱'}</span>
+          <span className="hidden sm:inline">{isIOS ? 'App op iPhone' : 'App op Smartphone'}</span>
+          <span className="sm:hidden">App</span>
         </button>
 
         <SmartphoneInstallModal
