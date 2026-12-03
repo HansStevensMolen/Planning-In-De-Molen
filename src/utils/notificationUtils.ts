@@ -1,15 +1,30 @@
 import { Employee, Shift, Department } from '../types';
-import { getDateOfISOWeek, CURRENT_WEEK_INFO, getDayDateInfo, getWeekMeta } from './weekUtils';
+import {
+  getDateOfISOWeek,
+  getISOYearForWeek,
+  getDayDateInfo,
+  getWeekMeta,
+  SPECIAL_DAYS_LIST,
+  isSpecialDaysWeek
+} from './weekUtils';
 import { getShiftTimingDetails } from './employeeAgeUtils';
 import { parseStartTimeToMinutes } from './employeeSortUtils';
 
 const DAYS_OF_WEEK = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
 
-// Helper to calculate date of a day in a given week dynamically
-export function getDateForDayAndWeek(dayIndex: number, weekNumber: number, year: number = CURRENT_WEEK_INFO.year): Date {
-  const mon = getDateOfISOWeek(weekNumber, year);
-  const targetDate = new Date(mon.getTime() + dayIndex * 86400000);
-  return targetDate;
+// Helper to calculate local calendar date of a day in a given week dynamically
+export function getDateForDayAndWeek(dayIndex: number, weekNumber: number, year?: number): Date {
+  if (isSpecialDaysWeek(weekNumber)) {
+    const special = SPECIAL_DAYS_LIST[dayIndex] || SPECIAL_DAYS_LIST[0];
+    if (special?.isoDate) {
+      const [yStr, mStr, dStr] = special.isoDate.split('-');
+      return new Date(Number(yStr), Number(mStr) - 1, Number(dStr));
+    }
+  }
+  const resolvedYear = year ?? getISOYearForWeek(weekNumber);
+  const mon = getDateOfISOWeek(weekNumber, resolvedYear);
+  const targetUtc = new Date(mon.getTime() + dayIndex * 86400000);
+  return new Date(targetUtc.getUTCFullYear(), targetUtc.getUTCMonth(), targetUtc.getUTCDate());
 }
 
 /**
@@ -324,9 +339,10 @@ export function generateWhatsAppMessageText(
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
+  const weekLabel = isSpecialDaysWeek(weekNumber) ? 'Speciale dagen' : `Week ${weekNumber}`;
 
   let message = `*Hallo ${employee.name}!*\n\n`;
-  message += `Hier is jouw werkrooster voor *Week ${weekNumber}*${dateRangeStr} (${dept}):\n\n`;
+  message += `Hier is jouw werkrooster voor *${weekLabel}*${dateRangeStr} (${dept}):\n\n`;
 
   if (empShifts.length === 0) {
     message += `_Je hebt deze week geen geplande diensten._\n\n`;
@@ -336,8 +352,9 @@ export function generateWhatsAppMessageText(
       const dayIdx = Number(s.day);
       const dayName = DAYS_OF_WEEK[dayIdx] || `Dag ${dayIdx + 1}`;
       const dateInfo = getDayDateInfo(weekNumber, dayIdx);
+      const dayTitle = isSpecialDaysWeek(weekNumber) ? dateInfo.formattedWithDay : `${dayName} ${dateInfo.shortDate}`;
       const shiftDept = (s.department || employee.department) === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
-      message += `• *${dayName} ${dateInfo.shortDate}*: ${s.startTime} - ${s.endTime} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
+      message += `• *${dayTitle}*: ${s.startTime} - ${s.endTime} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
     });
     message += `\n*Totaal:* ${empShifts.length} dienst(en)\n\n`;
   }

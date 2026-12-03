@@ -96,6 +96,9 @@ import {
   SPECIAL_DAYS_WEEK_NUMBER,
   SPECIAL_DAYS_LIST,
   isSpecialDaysWeek,
+  isWeekArchived,
+  isWeekCurrentOrUpcoming,
+  getWeekOrderWeight,
   isRecurringApplicableToWeek,
   DAYS_SHORT_NL
 } from '../utils/weekUtils';
@@ -228,11 +231,14 @@ export const getShift24HourDetails = (shift: Shift, now: Date = new Date()): Shi
   const tomorrow = new Date(now.getTime() + 86400000);
   const isTomorrow = shiftDate.toDateString() === tomorrow.toDateString();
 
-  let dayLabel = DAYS_OF_WEEK[shift.day] || 'Dienst';
+  const baseDayLabel = isSpecialDaysWeek(currentISOWeek)
+    ? (SPECIAL_DAYS_LIST[shift.day]?.title || DAYS_OF_WEEK[shift.day] || 'Dienst')
+    : (DAYS_OF_WEEK[shift.day] || 'Dienst');
+  let dayLabel = baseDayLabel;
   if (isToday) {
-    dayLabel = `Vandaag (${DAYS_OF_WEEK[shift.day]})`;
+    dayLabel = `Vandaag (${baseDayLabel})`;
   } else if (isTomorrow) {
-    dayLabel = `Morgen (${DAYS_OF_WEEK[shift.day]})`;
+    dayLabel = `Morgen (${baseDayLabel})`;
   }
 
   const formattedDate = shiftDate.toLocaleDateString('nl-BE', {
@@ -521,7 +527,7 @@ export default function StaffPortal({
   const availableOpenShifts = shifts.filter(s => 
     (s.isOpenShift || s.employeeId === 'open_shift') && 
     s.status === 'published' &&
-    (s.weekNumber || CURRENT_WEEK_NUMBER) >= CURRENT_WEEK_NUMBER
+    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER)
   );
 
   // Flexi, Student, Extra (and Vast) can enter fixed/recurring availability
@@ -836,8 +842,8 @@ export default function StaffPortal({
   const staffActiveWeeks = getAutoActiveWeeks(CURRENT_WEEK_NUMBER, [], shifts);
   const staffArchivedWeeks = getAutoArchivedWeeks(CURRENT_WEEK_NUMBER, shifts, availabilities);
 
-  const isSelectedRosterWeekArchived = selectedRosterWeek < CURRENT_WEEK_NUMBER;
-  const isSelectedAvailWeekArchived = selectedWeek < CURRENT_WEEK_NUMBER;
+  const isSelectedRosterWeekArchived = isWeekArchived(selectedRosterWeek, CURRENT_WEEK_NUMBER);
+  const isSelectedAvailWeekArchived = isWeekArchived(selectedWeek, CURRENT_WEEK_NUMBER);
 
   // Filters for the selected roster week
   const rosterWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek);
@@ -1438,7 +1444,9 @@ export default function StaffPortal({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-1 flex-wrap">
                       <span className="text-[10px] font-black uppercase tracking-wider text-orange-700 bg-orange-100 px-2 py-0.5 rounded-md">
-                        Week {week} • {DAYS_OF_WEEK[shift.day]}
+                        {isSpecialDaysWeek(week)
+                          ? `⭐ Speciale dagen • ${SPECIAL_DAYS_LIST[shift.day]?.title || DAYS_OF_WEEK[shift.day]}`
+                          : `Week ${week} • ${DAYS_OF_WEEK[shift.day]}`}
                       </span>
                       <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
                         dept === 'Keuken' ? 'bg-amber-100 text-amber-900 border border-amber-200' : 'bg-blue-100 text-blue-900 border border-blue-200'
@@ -1767,7 +1775,11 @@ export default function StaffPortal({
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-800 text-sm flex items-center gap-1">
                 <Clock size={16} className="text-orange-500" />
-                <span>Jouw diensten in Week {selectedRosterWeek}</span>
+                <span>
+                  {isSpecialDaysWeek(selectedRosterWeek)
+                    ? 'Jouw diensten (Speciale dagen)'
+                    : `Jouw diensten in Week ${selectedRosterWeek}`}
+                </span>
               </h3>
               {personalShifts.length > 0 && (
                 <button
@@ -1841,7 +1853,11 @@ export default function StaffPortal({
                       </span>
                       <div>
                         <h4 className="text-xs font-black uppercase tracking-tight text-amber-950 flex items-center gap-1.5">
-                          <span>Openstaande Diensten in Week {selectedRosterWeek}</span>
+                          <span>
+                            {isSpecialDaysWeek(selectedRosterWeek)
+                              ? 'Openstaande Diensten (Speciale dagen)'
+                              : `Openstaande Diensten in Week ${selectedRosterWeek}`}
+                          </span>
                           <span className="bg-amber-300 text-amber-950 px-2 py-0.5 rounded-full text-[10px] font-black uppercase">
                             {weekOpenShifts.length} {weekOpenShifts.length === 1 ? 'dienst' : 'diensten'}
                           </span>
@@ -1864,7 +1880,12 @@ export default function StaffPortal({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {weekOpenShifts.map((sh) => {
-                      const dayDateInfo = getDayDateInfo(selectedWeek, sh.day);
+                      const shiftWeek = sh.weekNumber || selectedRosterWeek;
+                      const dayDateInfo = getDayDateInfo(shiftWeek, sh.day);
+                      const isSpecial = isSpecialDaysWeek(shiftWeek);
+                      const dayDateLabel = isSpecial
+                        ? dayDateInfo.formattedWithDay
+                        : `${DAYS_OF_WEEK[sh.day]} (${dayDateInfo.shortDate})`;
                       const isOwnShift = sh.employeeId === activeEmployeeId;
 
                       return (
@@ -1875,7 +1896,7 @@ export default function StaffPortal({
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-xs">
                               <span className="font-black text-slate-800">
-                                {DAYS_OF_WEEK[sh.day]} ({dayDateInfo.shortDate})
+                                {dayDateLabel}
                               </span>
                               <span className={`px-2 py-0.5 rounded-full font-black text-[9px] uppercase tracking-wider ${
                                 sh.department === 'keuken' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'
@@ -1902,7 +1923,7 @@ export default function StaffPortal({
                               disabled={isOwnShift}
                               onClick={() => {
                                 onSelfAssignOpenShift(sh.id, activeEmployeeId);
-                                setSuccessMsg(`🎉 Geweldig! Je hebt de openstaande dienst op ${DAYS_OF_WEEK[sh.day]} (${sh.startTime} - ${sh.endTime}) direct aangenomen en bent ingepland.`);
+                                setSuccessMsg(`🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${sh.startTime} - ${sh.endTime}) direct aangenomen en bent ingepland.`);
                                 setTimeout(() => setSuccessMsg(null), 5000);
                               }}
                               className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
@@ -1929,7 +1950,9 @@ export default function StaffPortal({
                       Planning in opmaak (Concept)
                     </span>
                     <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-                      Planning Week {selectedRosterWeek} is nog niet gepubliceerd
+                      {isSpecialDaysWeek(selectedRosterWeek)
+                        ? 'Planning Speciale dagen is nog niet gepubliceerd'
+                        : `Planning Week ${selectedRosterWeek} is nog niet gepubliceerd`}
                     </h4>
                     <p className="text-xs text-slate-650 leading-relaxed font-medium">
                       De beheerder (Hans Stevens) is dit rooster momenteel nog aan het voorbereiden. Diensten zijn tijdelijk onzichtbaar totdat de planning definitief wordt vrijgegeven.
@@ -2078,9 +2101,15 @@ export default function StaffPortal({
                       <div className="flex items-start justify-between">
                         <div>
                           <h4 className={`font-black text-sm flex items-center gap-1.5 ${isCancelled ? 'text-red-600 line-through font-bold' : 'text-slate-900'}`}>
-                            <span>{DAYS_OF_WEEK[sh.day]}</span>
+                            <span>
+                              {isSpecialDaysWeek(selectedRosterWeek)
+                                ? (SPECIAL_DAYS_LIST[sh.day]?.title || DAYS_OF_WEEK[sh.day])
+                                : DAYS_OF_WEEK[sh.day]}
+                            </span>
                             <span className="text-[11px] font-black text-orange-950 bg-orange-100/90 border border-orange-200 px-2 py-0.5 rounded-md shadow-2xs">
-                              {getDayDateInfo(selectedRosterWeek, sh.day).shortDate}
+                              {isSpecialDaysWeek(selectedRosterWeek)
+                                ? getDayDateInfo(selectedRosterWeek, sh.day).dayNameShort
+                                : getDayDateInfo(selectedRosterWeek, sh.day).shortDate}
                             </span>
                             {isCancelled && <span className="text-red-600 font-black text-xs uppercase ml-1">(Geannuleerd)</span>}
                           </h4>
@@ -2201,7 +2230,7 @@ export default function StaffPortal({
                 <button
                   type="button"
                   onClick={() => {
-                    const weekShifts = shifts.filter(s => (s.weekNumber || 41) === selectedRosterWeek && s.status === 'published');
+                    const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek && s.status === 'published');
                     downloadInDeMolenPdf(selectedRosterWeek, employees, weekShifts);
                   }}
                   className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
@@ -2223,10 +2252,12 @@ export default function StaffPortal({
                     {isRosterWeekDraft ? 'Planning in opmaak (Concept)' : 'Geen gepubliceerde diensten'}
                   </span>
                   <h4 className="text-base font-black text-slate-900 uppercase tracking-tight">
-                    Teamrooster Week {selectedRosterWeek} is nog niet gepubliceerd
+                    {isSpecialDaysWeek(selectedRosterWeek)
+                      ? 'Teamrooster Speciale dagen is nog niet gepubliceerd'
+                      : `Teamrooster Week ${selectedRosterWeek} is nog niet gepubliceerd`}
                   </h4>
                   <p className="text-xs text-slate-650 leading-relaxed font-medium">
-                    De beheerder (Hans Stevens) is het weekrooster voor Week {selectedRosterWeek} momenteel nog aan het samenstellen. Diensten zijn onzichtbaar totdat de beheerder de planning definitief publiceert.
+                    De beheerder (Hans Stevens) is het weekrooster voor {isSpecialDaysWeek(selectedRosterWeek) ? 'Speciale dagen' : `Week ${selectedRosterWeek}`} momenteel nog aan het samenstellen. Diensten zijn onzichtbaar totdat de beheerder de planning definitief publiceert.
                   </p>
                   <div className="p-2.5 bg-white/90 rounded-xl border border-amber-200 text-[11px] text-amber-900 font-bold flex items-center justify-center gap-2 mt-2">
                     <BellRing size={13} className="text-amber-600 animate-pulse" />
@@ -2243,6 +2274,9 @@ export default function StaffPortal({
                     <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border-2 border-orange-100 shadow-2xs">
                       {DAYS_OF_WEEK.map((_, idx) => {
                         const dayDateInfo = getDayDateInfo(selectedRosterWeek, idx);
+                        const isSpecial = isSpecialDaysWeek(selectedRosterWeek);
+                        const specialDay = isSpecial ? SPECIAL_DAYS_LIST[idx] : null;
+                        const dayShortLabel = specialDay ? specialDay.dayNameShort.split(' ')[0] : DAYS_SHORT_NL[idx];
                         const dayShiftsForChip = publishedTeamShifts.filter(s => s.day === idx);
                         const selfWorks = dayShiftsForChip.some(s => s.employeeId === activeEmployeeId);
                         const isSel = mobileTeamRosterDayIdx === idx;
@@ -2259,7 +2293,7 @@ export default function StaffPortal({
                                 : 'bg-slate-50 text-slate-600'
                             }`}
                           >
-                            <span className="text-[10px] font-black uppercase leading-none">{DAYS_SHORT_NL[idx]}</span>
+                            <span className="text-[10px] font-black uppercase leading-none">{dayShortLabel}</span>
                             <span className={`text-[9px] font-bold mt-1 leading-none ${isSel ? 'text-orange-100' : 'text-slate-400'}`}>
                               {dayDateInfo.shortDate.split(' ')[0]}
                             </span>
@@ -2282,7 +2316,9 @@ export default function StaffPortal({
                       <div className="flex items-center justify-between pb-2 border-b border-orange-100">
                         <div>
                           <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-                            {DAYS_OF_WEEK[mobileTeamRosterDayIdx]}
+                            {isSpecialDaysWeek(selectedRosterWeek)
+                              ? (SPECIAL_DAYS_LIST[mobileTeamRosterDayIdx]?.title || DAYS_OF_WEEK[mobileTeamRosterDayIdx])
+                              : DAYS_OF_WEEK[mobileTeamRosterDayIdx]}
                           </h4>
                           <p className="text-[11px] font-bold text-slate-500">
                             {getDayDateInfo(selectedRosterWeek, mobileTeamRosterDayIdx).fullDate}
@@ -2412,6 +2448,8 @@ export default function StaffPortal({
                 <div className="grid grid-cols-7 gap-2 min-w-[700px]">
                   {DAYS_OF_WEEK.map((day, dayIdx) => {
                     const dayDateInfo = getDayDateInfo(selectedRosterWeek, dayIdx);
+                    const isSpecialCol = isSpecialDaysWeek(selectedRosterWeek);
+                    const specialCol = isSpecialCol ? SPECIAL_DAYS_LIST[dayIdx] : null;
 
                     // Chronologische volgorde van beginnen voor het personeel
                     const dayShifts = publishedTeamShifts
@@ -2425,9 +2463,11 @@ export default function StaffPortal({
                     return (
                       <div key={day} className="space-y-3">
                         <div className="bg-orange-50/70 p-2 rounded-2xl text-center border-2 border-orange-200/80 shadow-2xs">
-                          <div className="text-[11px] font-black text-slate-700 uppercase tracking-wider">{day.slice(0, 3)}</div>
+                          <div className="text-[11px] font-black text-slate-700 uppercase tracking-wider truncate">
+                            {specialCol ? specialCol.title : day.slice(0, 3)}
+                          </div>
                           <div className="text-xs font-black text-orange-950 bg-white border border-orange-200 rounded-lg py-0.5 px-1 mt-0.5 shadow-2xs">
-                            {dayDateInfo.shortDate}
+                            {specialCol ? dayDateInfo.dayNameShort : dayDateInfo.shortDate}
                           </div>
                         </div>
 
@@ -2548,7 +2588,28 @@ export default function StaffPortal({
           
           {/* 📢 OPEN SHIFTS BOARD (OPENGESTELDE SHIFTEN VOOR INTEKENING) */}
           {(() => {
-            const openShifts = swapRequests.filter(r => r.isOpenShift && r.status === 'pending');
+            const pendingOpenSwapReqs = swapRequests
+              .filter(r => r.isOpenShift && r.status === 'pending')
+              .map(req => {
+                const shift = shifts.find(s => s.id === req.shiftId);
+                return shift ? { req, shift } : null;
+              })
+              .filter((item): item is { req: SwapRequest; shift: Shift } =>
+                Boolean(item && isWeekCurrentOrUpcoming(item.shift.weekNumber, CURRENT_WEEK_NUMBER))
+              );
+
+            const reqShiftIds = new Set(pendingOpenSwapReqs.map(item => item.shift.id));
+            const extraOpenShifts = availableOpenShifts
+              .filter(s => !reqShiftIds.has(s.id))
+              .map(shift => ({ req: null as SwapRequest | null, shift }));
+
+            const combinedOpenBoard = [...pendingOpenSwapReqs, ...extraOpenShifts].sort((a, b) => {
+              const wA = getWeekOrderWeight(a.shift.weekNumber, CURRENT_WEEK_NUMBER);
+              const wB = getWeekOrderWeight(b.shift.weekNumber, CURRENT_WEEK_NUMBER);
+              if (wA !== wB) return wA - wB;
+              return a.shift.day - b.shift.day;
+            });
+
             return (
               <div className="bg-gradient-to-r from-amber-50/90 via-orange-50/80 to-amber-50/90 rounded-3xl p-5 sm:p-6 border-2 border-amber-300 shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2559,9 +2620,9 @@ export default function StaffPortal({
                     <div>
                       <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight flex items-center gap-2">
                         <span>Openstaande Shiften (Ruilbord)</span>
-                        {openShifts.length > 0 && (
+                        {combinedOpenBoard.length > 0 && (
                           <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300">
-                            {openShifts.length} {openShifts.length === 1 ? 'open dienst' : 'open diensten'}
+                            {combinedOpenBoard.length} {combinedOpenBoard.length === 1 ? 'open dienst' : 'open diensten'}
                           </span>
                         )}
                       </h3>
@@ -2572,23 +2633,23 @@ export default function StaffPortal({
                   </div>
                 </div>
 
-                {openShifts.length === 0 ? (
+                {combinedOpenBoard.length === 0 ? (
                   <div className="bg-white/85 rounded-2xl p-6 text-center border-2 border-dashed border-amber-200 text-slate-500 text-xs font-semibold">
                     ✨ Er zijn op dit moment geen openstaande shiften die ingevuld moeten worden. Alles is bezet!
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {openShifts.map((req) => {
-                      const shift = shifts.find(s => s.id === req.shiftId);
-                      if (!shift) return null;
+                    {combinedOpenBoard.map(({ req, shift }) => {
                       const shiftWeek = shift.weekNumber || CURRENT_WEEK_NUMBER;
                       const dayInfo = getDayDateInfo(shiftWeek, shift.day);
-                      const hasSignedUp = Boolean(req.candidates?.some(c => c.employeeId === activeEmployeeId));
-                      const candidates = req.candidates || [];
+                      const isSpecial = isSpecialDaysWeek(shiftWeek);
+                      const hasSignedUp = Boolean(req?.candidates?.some(c => c.employeeId === activeEmployeeId));
+                      const candidates = req?.candidates || [];
+                      const reasonText = req?.reason || shift.notes;
 
                       return (
                         <div 
-                          key={req.id} 
+                          key={req?.id || shift.id} 
                           className={`bg-white rounded-2xl p-4 border-2 shadow-xs space-y-3 transition flex flex-col justify-between ${
                             hasSignedUp ? 'border-emerald-400 bg-emerald-50/20' : 'border-amber-200 hover:border-amber-300 hover:shadow-md'
                           }`}
@@ -2597,10 +2658,10 @@ export default function StaffPortal({
                             <div className="flex justify-between items-start gap-2">
                               <div>
                                 <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200 inline-block mb-1">
-                                  Week {shiftWeek} • {shift.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                  {isSpecial ? '⭐ Speciale dagen' : `Week ${shiftWeek}`} • {shift.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
                                 </span>
                                 <h4 className="font-extrabold text-sm text-slate-800">
-                                  {dayInfo.dayNameFull} {dayInfo.shortDate}
+                                  {isSpecial ? dayInfo.formattedWithDay : `${dayInfo.dayNameFull} ${dayInfo.shortDate}`}
                                 </h4>
                               </div>
                               <span className="text-xs font-black text-slate-800 bg-orange-100/70 border border-orange-200 px-2.5 py-1 rounded-lg font-mono">
@@ -2608,41 +2669,43 @@ export default function StaffPortal({
                               </span>
                             </div>
 
-                            {req.reason && (
+                            {reasonText && (
                               <p className="text-[11px] text-slate-600 italic bg-amber-50/60 p-2.5 rounded-xl border border-amber-100">
-                                "{req.reason}"
+                                "{reasonText}"
                               </p>
                             )}
 
                             {/* Candidates enrolled */}
-                            <div className="pt-1">
-                              <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight flex items-center justify-between mb-1.5">
-                                <span>Kandidaten ({candidates.length}):</span>
-                                {hasSignedUp && (
-                                  <span className="text-emerald-700 font-black flex items-center gap-1 text-[10px]">
-                                    <Check size={11} className="stroke-[3]" /> Jij bent ingetekend
-                                  </span>
+                            {req && (
+                              <div className="pt-1">
+                                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight flex items-center justify-between mb-1.5">
+                                  <span>Kandidaten ({candidates.length}):</span>
+                                  {hasSignedUp && (
+                                    <span className="text-emerald-700 font-black flex items-center gap-1 text-[10px]">
+                                      <Check size={11} className="stroke-[3]" /> Jij bent ingetekend
+                                    </span>
+                                  )}
+                                </div>
+                                {candidates.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {candidates.map(c => (
+                                      <span 
+                                        key={c.employeeId} 
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                          c.employeeId === activeEmployeeId 
+                                            ? 'bg-emerald-100 text-emerald-950 border-emerald-300' 
+                                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        {c.employeeName} {c.employeeId === activeEmployeeId && '(Jij)'}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400 italic">Nog geen kandidaten ingetekend</span>
                                 )}
                               </div>
-                              {candidates.length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {candidates.map(c => (
-                                    <span 
-                                      key={c.employeeId} 
-                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                        c.employeeId === activeEmployeeId 
-                                          ? 'bg-emerald-100 text-emerald-950 border-emerald-300' 
-                                          : 'bg-slate-100 text-slate-700 border-slate-200'
-                                      }`}
-                                    >
-                                      {c.employeeName} {c.employeeId === activeEmployeeId && '(Jij)'}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-slate-400 italic">Nog geen kandidaten ingetekend</span>
-                              )}
-                            </div>
+                            )}
                           </div>
 
                           {/* Action button */}
@@ -2651,7 +2714,7 @@ export default function StaffPortal({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  onSelfAssignOpenShift(req.shiftId, activeEmployeeId);
+                                  onSelfAssignOpenShift(shift.id, activeEmployeeId);
                                 }}
                                 className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
                               >
@@ -2659,7 +2722,7 @@ export default function StaffPortal({
                               </button>
                             )}
 
-                            {hasSignedUp ? (
+                            {req && (hasSignedUp ? (
                               <button
                                 type="button"
                                 onClick={() => onCancelSignUpOpenShift && onCancelSignUpOpenShift(req.id, activeEmployeeId)}
@@ -2681,7 +2744,7 @@ export default function StaffPortal({
                                 <Check size={13} className="stroke-[3]" />
                                 <span>🙋 Ik kan ook inspringen (Aanmelden)</span>
                               </button>
-                            )}
+                            ))}
                           </div>
                         </div>
                       );
@@ -2719,11 +2782,18 @@ export default function StaffPortal({
                       className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-black uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
                     >
                       <option value="" disabled>Selecteer dienst...</option>
-                      {personalShifts.map((sh) => (
-                        <option key={sh.id} value={sh.id}>
-                          {DAYS_OF_WEEK[sh.day]} ({getDayDateInfo(sh.weekNumber || selectedRosterWeek, sh.day).shortDate}) • {sh.startTime} - {sh.endTime}
-                        </option>
-                      ))}
+                      {personalShifts.map((sh) => {
+                        const shWeek = sh.weekNumber || selectedRosterWeek;
+                        const dInfo = getDayDateInfo(shWeek, sh.day);
+                        const label = isSpecialDaysWeek(shWeek)
+                          ? dInfo.formattedWithDay
+                          : `${DAYS_OF_WEEK[sh.day]} (${dInfo.shortDate})`;
+                        return (
+                          <option key={sh.id} value={sh.id}>
+                            {label} • {sh.startTime} - {sh.endTime}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
@@ -2818,7 +2888,13 @@ export default function StaffPortal({
                       <div className="bg-orange-50/20 p-3.5 rounded-2xl border border-orange-100 text-[11px] text-slate-650 space-y-1.5 font-medium">
                         <div className="flex justify-between font-black text-slate-800 uppercase tracking-tight text-[10px]">
                           <span>Originele Dienst:</span>
-                          <span>{DAYS_OF_WEEK[shift.day]} ({getDayDateInfo(shift.weekNumber || CURRENT_WEEK_NUMBER, shift.day).shortDate})</span>
+                          <span>
+                            {(() => {
+                              const sw = shift.weekNumber || CURRENT_WEEK_NUMBER;
+                              const di = getDayDateInfo(sw, shift.day);
+                              return isSpecialDaysWeek(sw) ? di.formattedWithDay : `${DAYS_OF_WEEK[shift.day]} (${di.shortDate})`;
+                            })()}
+                          </span>
                         </div>
                         <div className="flex justify-between">
                           <span>Tijdstip:</span>

@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Shift, Employee } from '../types';
-import { getDayDateInfo, getWeekMeta, CURRENT_WEEK_NUMBER } from '../utils/weekUtils';
+import {
+  getDayDateInfo,
+  CURRENT_WEEK_NUMBER,
+  isWeekCurrentOrUpcoming,
+  getWeekOrderWeight,
+  isSpecialDaysWeek
+} from '../utils/weekUtils';
 import { 
   Sparkles, 
   X, 
@@ -48,10 +54,10 @@ export default function OpenShiftPopUpModal({
   const openShifts = shifts.filter(s => 
     ((s.isOpenShift || s.employeeId === 'open_shift' || s.id === assignedShiftId) && 
     s.status === 'published' &&
-    (s.weekNumber || CURRENT_WEEK_NUMBER) >= CURRENT_WEEK_NUMBER)
+    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER))
   ).sort((a, b) => {
-    const wA = a.weekNumber || CURRENT_WEEK_NUMBER;
-    const wB = b.weekNumber || CURRENT_WEEK_NUMBER;
+    const wA = getWeekOrderWeight(a.weekNumber, CURRENT_WEEK_NUMBER);
+    const wB = getWeekOrderWeight(b.weekNumber, CURRENT_WEEK_NUMBER);
     if (wA !== wB) return wA - wB;
     return a.day - b.day;
   });
@@ -168,7 +174,7 @@ export default function OpenShiftPopUpModal({
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <span className="px-2 py-0.5 rounded-md bg-amber-200 text-amber-950 font-black text-[10px] uppercase">
-                          Week {weekNum}
+                          {isSpecialDaysWeek(weekNum) ? '⭐ Speciale dagen' : `Week ${weekNum}`}
                         </span>
                         <span className="font-black text-sm text-slate-900">
                           {dayDate.formattedWithDay}

@@ -33,10 +33,29 @@ export const MONTHS_SHORT_NL = [
 
 export const DAYS_SHORT_NL = ['Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za', 'Zo'];
 
+export function getISOWeeksInYear(year: number): number {
+  return getCurrentISOWeek(new Date(Date.UTC(year, 11, 28))).week;
+}
+
 /**
- * Returns Monday Date of a given ISO week and year.
+ * Resolves the target calendar year for an ISO week number relative to the current week.
+ * When currently in late year (week >= 42, e.g. Nov/Dec), weeks 1..12 belong to next year.
  */
-export function getDateOfISOWeek(w: number, y: number = CURRENT_WEEK_INFO.year): Date {
+export function getISOYearForWeek(
+  weekNumber: number,
+  baseYear: number = CURRENT_WEEK_INFO.year,
+  currentWeek: number = CURRENT_WEEK_NUMBER
+): number {
+  if (currentWeek >= 42 && weekNumber >= 1 && weekNumber <= 12) {
+    return baseYear + 1;
+  }
+  return baseYear;
+}
+
+/**
+ * Returns Monday Date (UTC midnight) of a given ISO week and year.
+ */
+export function getDateOfISOWeek(w: number, y: number = getISOYearForWeek(w)): Date {
   const jan4 = new Date(Date.UTC(y, 0, 4));
   const day = jan4.getUTCDay() || 7;
   const mon1 = new Date(jan4.getTime() - (day - 1) * 86400000);
@@ -57,6 +76,7 @@ export const SPECIAL_DAYS_WEEK_NUMBER = 99;
 export interface SpecialDayInfo {
   dayIndex: number;
   title: string;
+  isoDate: string;
   dateStr: string;
   dayNameFull: string;
   dayNameShort: string;
@@ -73,6 +93,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 0,
     title: 'Allerheiligen',
+    isoDate: '2026-11-01',
     dateStr: 'zondag 1 november 2026',
     dayNameFull: 'Zondag 1 november 2026 (Allerheiligen)',
     dayNameShort: 'Zo 1 nov',
@@ -86,6 +107,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 1,
     title: 'Wapenstilstand',
+    isoDate: '2026-11-11',
     dateStr: 'woensdag 11 november 2026',
     dayNameFull: 'Woensdag 11 november 2026 (Wapenstilstand)',
     dayNameShort: 'Wo 11 nov',
@@ -99,6 +121,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 2,
     title: 'Kerstavond',
+    isoDate: '2026-12-24',
     dateStr: 'donderdag 24 december 2026',
     dayNameFull: 'Donderdag 24 december 2026 (Kerstavond - dicht om 17u00)',
     dayNameShort: 'Do 24 dec',
@@ -113,6 +136,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 3,
     title: 'Kerstmis',
+    isoDate: '2026-12-25',
     dateStr: 'vrijdag 25 december 2026',
     dayNameFull: 'Vrijdag 25 december 2026 (Kerstmis)',
     dayNameShort: 'Vr 25 dec',
@@ -126,6 +150,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 4,
     title: 'Oudejaarsavond',
+    isoDate: '2026-12-31',
     dateStr: 'donderdag 31 december 2026',
     dayNameFull: 'Donderdag 31 december 2026 (Oudejaarsavond - dicht om 17u00)',
     dayNameShort: 'Do 31 dec',
@@ -140,6 +165,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 5,
     title: 'Nieuwjaar',
+    isoDate: '2027-01-01',
     dateStr: 'vrijdag 1 januari 2027',
     dayNameFull: 'Vrijdag 1 januari 2027 (Nieuwjaar)',
     dayNameShort: 'Vr 1 jan',
@@ -153,6 +179,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
   {
     dayIndex: 6,
     title: 'Nieuwjaarsweekend',
+    isoDate: '2027-01-02',
     dateStr: 'zaterdag 2 januari 2027',
     dayNameFull: 'Zaterdag 2 januari 2027 (Nieuwjaarsweekend)',
     dayNameShort: 'Za 2 jan',
@@ -212,7 +239,7 @@ export interface DayDateInfo {
 export function getDayDateInfo(
   weekNumber: number,
   dayIndex: number,
-  year: number = CURRENT_WEEK_INFO.year
+  year: number = getISOYearForWeek(weekNumber)
 ): DayDateInfo {
   if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
     const specialDay = SPECIAL_DAYS_LIST[dayIndex] || SPECIAL_DAYS_LIST[0];
@@ -255,15 +282,21 @@ export function getDayDateInfo(
 export function generateWeekMeta(
   weekNumber: number,
   currentWeek: number = CURRENT_WEEK_NUMBER,
-  year: number = CURRENT_WEEK_INFO.year
+  year: number = getISOYearForWeek(weekNumber, CURRENT_WEEK_INFO.year, currentWeek)
 ): WeekMeta {
+  if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
+    return SPECIAL_DAYS_META;
+  }
+
   const mon = getDateOfISOWeek(weekNumber, year);
   const sun = new Date(mon.getTime() + 6 * 86400000);
+  const currentMon = getDateOfISOWeek(currentWeek, CURRENT_WEEK_INFO.year);
+  const diff = Math.round((mon.getTime() - currentMon.getTime()) / (7 * 86400000));
 
-  const isCurrent = weekNumber === currentWeek;
-  const isNext = weekNumber === currentWeek + 1;
-  const isUpcoming = weekNumber > currentWeek;
-  const isArchived = weekNumber < currentWeek;
+  const isCurrent = diff === 0;
+  const isNext = diff === 1;
+  const isUpcoming = diff > 0;
+  const isArchived = diff < 0;
 
   let label = `Week ${weekNumber}`;
   if (isCurrent) {
@@ -273,7 +306,6 @@ export function generateWeekMeta(
   } else if (isArchived) {
     label += ' (Archief)';
   } else {
-    const diff = weekNumber - currentWeek;
     label += ` (Over ${diff} ${diff === 1 ? 'week' : 'weken'})`;
   }
 
@@ -343,14 +375,14 @@ export function getAutoArchivedWeeks(
 
   // 1. Scan shifts for past weeks
   shifts.forEach(s => {
-    if (typeof s.weekNumber === 'number' && s.weekNumber < currentWeek) {
+    if (typeof s.weekNumber === 'number' && isWeekArchived(s.weekNumber, currentWeek)) {
       pastWeekSet.add(s.weekNumber);
     }
   });
 
   // 2. Scan availabilities for past weeks
   availabilities.forEach(a => {
-    if (typeof a.weekNumber === 'number' && a.weekNumber < currentWeek) {
+    if (typeof a.weekNumber === 'number' && isWeekArchived(a.weekNumber, currentWeek)) {
       pastWeekSet.add(a.weekNumber);
     }
   });
@@ -365,7 +397,7 @@ export function getAutoArchivedWeeks(
 
   // 4. Include previous recorded history if any
   HISTORICAL_WEEKS.forEach(w => {
-    if (w.weekNumber < currentWeek) {
+    if (isWeekArchived(w.weekNumber, currentWeek)) {
       pastWeekSet.add(w.weekNumber);
     }
   });
@@ -376,7 +408,7 @@ export function getAutoArchivedWeeks(
 
 /**
  * Generates active (non-archived) weeks list:
- * Strictly >= currentWeek.
+ * Strictly >= currentWeek (or wrapped next-year weeks).
  * Default horizon is currentWeek + 5 (6 active weeks total) + any extra added future weeks.
  */
 export function getAutoActiveWeeks(
@@ -393,17 +425,17 @@ export function getAutoActiveWeeks(
 
   // Extra future weeks
   extraWeeks.forEach(w => {
-    if (w >= currentWeek && w !== SPECIAL_DAYS_WEEK_NUMBER) activeWeekSet.add(w);
+    if (!isWeekArchived(w, currentWeek) && w !== SPECIAL_DAYS_WEEK_NUMBER) activeWeekSet.add(w);
   });
 
-  // Shifts in future weeks
+  // Shifts in active/future weeks
   shifts.forEach(s => {
-    if (typeof s.weekNumber === 'number' && s.weekNumber >= currentWeek && s.weekNumber !== SPECIAL_DAYS_WEEK_NUMBER) {
+    if (typeof s.weekNumber === 'number' && !isWeekArchived(s.weekNumber, currentWeek) && s.weekNumber !== SPECIAL_DAYS_WEEK_NUMBER) {
       activeWeekSet.add(s.weekNumber);
     }
   });
 
-  const sorted = Array.from(activeWeekSet).sort((a, b) => a - b);
+  const sorted = Array.from(activeWeekSet).sort((a, b) => getWeekOrderWeight(a, currentWeek) - getWeekOrderWeight(b, currentWeek));
   const result = sorted.map(w => generateWeekMeta(w, currentWeek));
 
   // Voeg altijd 'Speciale dagen' toe aan de actieve wekenlijst
@@ -450,7 +482,24 @@ export function isWeekArchived(weekNumber: number, currentWeek: number = CURRENT
   if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
     return false; // Speciale feestdagen liggen in de toekomst / actief
   }
+  if (currentWeek >= 42 && weekNumber >= 1 && weekNumber <= 12) {
+    return false; // Weken begin volgend jaar (januari-maart) zijn niet gearchiveerd
+  }
   return weekNumber < currentWeek;
+}
+
+export function isWeekCurrentOrUpcoming(weekNumber?: number, currentWeek: number = CURRENT_WEEK_NUMBER): boolean {
+  const w = weekNumber || currentWeek;
+  return !isWeekArchived(w, currentWeek);
+}
+
+export function getWeekOrderWeight(weekNumber?: number, currentWeek: number = CURRENT_WEEK_NUMBER): number {
+  if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) return 9999;
+  const w = weekNumber || currentWeek;
+  if (currentWeek >= 42 && w >= 1 && w <= 12) {
+    return getISOWeeksInYear(CURRENT_WEEK_INFO.year) + w;
+  }
+  return w;
 }
 
 /**
