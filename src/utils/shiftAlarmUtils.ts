@@ -75,9 +75,10 @@ export function playAlertChime(): void {
 /**
  * Checks if a specific shift notification has already been triggered in this browser session.
  */
-export function hasShiftNotificationBeenSent(shiftId: string): boolean {
+export function hasShiftNotificationBeenSent(shiftId: string, employeeId?: string): boolean {
   try {
-    return sessionStorage.getItem(`shift_notif_sent_${shiftId}`) === 'true';
+    const scope = employeeId ? `${employeeId}_` : '';
+    return sessionStorage.getItem(`shift_notif_sent_${scope}${shiftId}`) === 'true';
   } catch {
     return false;
   }
@@ -86,9 +87,10 @@ export function hasShiftNotificationBeenSent(shiftId: string): boolean {
 /**
  * Marks a shift notification as sent in sessionStorage.
  */
-export function markShiftNotificationAsSent(shiftId: string): void {
+export function markShiftNotificationAsSent(shiftId: string, employeeId?: string): void {
   try {
-    sessionStorage.setItem(`shift_notif_sent_${shiftId}`, 'true');
+    const scope = employeeId ? `${employeeId}_` : '';
+    sessionStorage.setItem(`shift_notif_sent_${scope}${shiftId}`, 'true');
   } catch {}
 }
 
@@ -119,7 +121,7 @@ export function sendShiftReminderNotification(
       notification.close();
     };
 
-    markShiftNotificationAsSent(shift.id);
+    markShiftNotificationAsSent(shift.id, employee.id);
     return true;
   } catch (err) {
     console.error('Failed to trigger browser notification:', err);
@@ -159,7 +161,7 @@ export function sendUpcomingShiftNotification(
       notification.close();
     };
 
-    markShiftNotificationAsSent(shift.id);
+    markShiftNotificationAsSent(shift.id, employee.id);
     return true;
   } catch (err) {
     console.error('Failed to trigger browser notification:', err);
@@ -218,7 +220,7 @@ export function send1HourShiftNotification(
       // In mobile Chrome new Notification() may throw Illegal constructor, handled by serviceWorker above
     }
 
-    sessionStorage.setItem(`shift_1h_notif_sent_${shift.id}`, 'true');
+    sessionStorage.setItem(`shift_1h_notif_sent_${employee.id}_${shift.id}`, 'true');
     playAlertChime();
     return true;
   } catch (err) {

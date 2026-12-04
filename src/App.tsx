@@ -74,7 +74,7 @@ import {
   deleteEmployeeFromCloudStorage
 } from './services/firebase';
 import { AppSettings } from './types';
-import { CURRENT_WEEK_NUMBER, getWeekMeta } from './utils/weekUtils';
+import { CURRENT_WEEK_NUMBER, getWeekMeta, getDayDateInfo, isSpecialDaysWeek } from './utils/weekUtils';
 import { 
   sortEmployeesByFirstName, 
   deduplicateEmployees, 
@@ -93,6 +93,7 @@ import InAppNotificationBanner from './components/InAppNotificationBanner';
 import { 
   generateScheduleUpdateWhatsAppText, 
   generateNoticeWhatsAppText,
+  generateShiftModificationWhatsAppText,
   isAutoWhatsAppPromptEnabled 
 } from './utils/whatsappNotificationUtils';
 import { 
@@ -337,6 +338,15 @@ export default function App() {
 
   // Automatic WhatsApp Share Notification Modal State
   const [autoWhatsAppModalData, setAutoWhatsAppModalData] = useState<AutoWhatsAppModalData | null>(null);
+
+  // Track currently logged-in staff member so root-level pop-ups/banners always show the right name
+  const [activeStaffEmployeeId, setActiveStaffEmployeeId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('staff_logged_in_id') || sessionStorage.getItem('staff_logged_in_id') || null;
+    } catch {
+      return null;
+    }
+  });
 
   // Cloud Archive Full Restore States
   const [isRestoringArchive, setIsRestoringArchive] = useState<boolean>(false);
@@ -974,16 +984,23 @@ export default function App() {
   // Action: Update Shift details
   const handleUpdateShift = (updatedShift: Shift) => {
     const prevShift = shifts.find(s => s.id === updatedShift.id);
-    const dayChanged = prevShift && prevShift.day !== updatedShift.day;
-    const timeChanged = prevShift && (prevShift.startTime !== updatedShift.startTime || prevShift.endTime !== updatedShift.endTime);
-    const deptChanged = prevShift && prevShift.department !== updatedShift.department;
-    const notesChanged = prevShift && prevShift.notes !== updatedShift.notes;
-    const empChanged = prevShift && prevShift.employeeId !== updatedShift.employeeId;
+    const prevWeekNum = prevShift?.weekNumber || CURRENT_WEEK_NUMBER;
+    const nextWeekNum = updatedShift.weekNumber || CURRENT_WEEK_NUMBER;
 
-    // Als de beheerder een shift wijzigt (tijd, dag, afdeling of toewijzing), resetten we de bevestiging
+    const dayChanged = Boolean(prevShift && Number(prevShift.day) !== Number(updatedShift.day));
+    const weekChanged = Boolean(prevShift && prevWeekNum !== nextWeekNum);
+    const timeChanged = Boolean(prevShift && (prevShift.startTime !== updatedShift.startTime || prevShift.endTime !== updatedShift.endTime));
+    const deptChanged = Boolean(prevShift && (prevShift.department || 'zaal') !== (updatedShift.department || 'zaal'));
+    const notesChanged = Boolean(prevShift && (prevShift.notes || '').trim() !== (updatedShift.notes || '').trim());
+    const empChanged = Boolean(prevShift && prevShift.employeeId !== updatedShift.employeeId);
+    const hasShiftChange = Boolean(dayChanged || weekChanged || timeChanged || deptChanged || notesChanged || empChanged);
+    const wasConfirmed = Boolean(prevShift?.acknowledged);
+    const unpublishedConfirmed = Boolean(wasConfirmed && prevShift?.status === 'published' && updatedShift.status === 'draft');
+
+    // Als de beheerder een shift wijzigt (tijd, dag, afdeling, opmerking of toewijzing), resetten we de bevestiging
     // zodat de medewerker direct een gele indicatie ("niet bevestigd") ziet en de nieuwe uren opnieuw moet bevestigen!
     let finalShift: Shift = { ...updatedShift };
-    if (dayChanged || timeChanged || deptChanged || notesChanged || empChanged) {
+    if (hasShiftChange) {
       finalShift.acknowledged = false;
       finalShift.acknowledgedAt = undefined;
       finalShift.acknowledgedBy = undefined;
@@ -992,40 +1009,54 @@ export default function App() {
     const nextShifts = shifts.map(s => s.id === finalShift.id ? finalShift : s);
     setShifts(nextShifts);
     saveShiftsToCloud(nextShifts);
-    const empName = employees.find(e => e.id === finalShift.employeeId)?.name || 'Onbekend';
+
+    const empObj = employees.find(e => e.id === finalShift.employeeId);
+    const empName = empObj?.name || 'Onbekend';
+    const weekNum = finalShift.weekNumber || CURRENT_WEEK_NUMBER;
+    const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+    const newDayInfo = getDayDateInfo(weekNum, finalShift.day);
+    const newDayName = isSpecialDaysWeek(weekNum) ? newDayInfo.formattedWithDay : DAYS_OF_WEEK[finalShift.day];
+
     addLog(
       'Dienst bijgewerkt',
-      `Planning aangepast voor ${empName} op ${DAYS_OF_WEEK[finalShift.day]} (${finalShift.startTime} - ${finalShift.endTime}) [Week ${finalShift.weekNumber || CURRENT_WEEK_NUMBER}]`
+      `Planning aangepast voor ${empName} op ${newDayName} (${finalShift.startTime} - ${finalShift.endTime}) [${weekLabel}]`
     );
 
     // Stuur personeel een direct bericht/notificatie als hun shift gewijzigd werd
     // BELANGRIJK: Alleen als de shift reeds GEPUBLICEERD was (concept/draft shiften waren immers nooit definitief voor personeel)
-    if (finalShift.status === 'published' && (dayChanged || timeChanged || deptChanged || notesChanged || empChanged)) {
-      const weekNum = finalShift.weekNumber || CURRENT_WEEK_NUMBER;
+    if (finalShift.status === 'published' && hasShiftChange) {
       const deptLabel = finalShift.department === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
-      
-      const changeNotice: Notice = {
-        id: `notice_shift_change_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        title: `🔄 Shift Gewijzigd door Beheerder: ${DAYS_OF_WEEK[finalShift.day]} (Week ${weekNum})`,
-        content: `Beste ${empName}, je dienst in Week ${weekNum} is gewijzigd door beheerder Hans Stevens naar ${DAYS_OF_WEEK[finalShift.day]} van ${finalShift.startTime} tot ${finalShift.endTime} (${deptLabel}). Gelieve dit te controleren in je personeelsrooster en opnieuw te bevestigen als 'Gezien'.`,
-        date: new Date().toISOString().split('T')[0],
-        category: 'wijziging',
-        author: 'Hans Stevens (Beheerder)',
-        targetEmployeeId: finalShift.employeeId,
-        shiftId: finalShift.id,
-        readBy: [],
-        dismissedBy: []
-      };
+      const dateStrPart = isSpecialDaysWeek(weekNum) ? '' : ` (${newDayInfo.shortDate})`;
 
-      let newNoticesList = [changeNotice, ...notices];
+      let newNoticesList = [...notices];
+
+      if (finalShift.employeeId && finalShift.employeeId !== 'open_shift') {
+        const changeNotice: Notice = {
+          id: `notice_shift_change_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: `🔄 Shift Gewijzigd door Beheerder: ${newDayName}${dateStrPart} (${weekLabel})`,
+          content: `Beste ${empName}, je dienst in ${weekLabel} is gewijzigd door beheerder Hans Stevens naar ${newDayName}${dateStrPart} van ${finalShift.startTime} tot ${finalShift.endTime} (${deptLabel}). Gelieve dit te controleren in je personeelsrooster en opnieuw te bevestigen als 'Gezien'.`,
+          date: new Date().toISOString().split('T')[0],
+          category: 'wijziging',
+          author: 'Hans Stevens (Beheerder)',
+          targetEmployeeId: finalShift.employeeId,
+          shiftId: finalShift.id,
+          readBy: [],
+          dismissedBy: []
+        };
+        newNoticesList = [changeNotice, ...newNoticesList];
+      }
 
       // Indien shift herverdeeld werd naar iemand anders: breng ook de vorige medewerker op de hoogte indien zijn eerdere dienst gepubliceerd was
       if (empChanged && prevShift?.status === 'published' && prevShift?.employeeId && prevShift.employeeId !== 'open_shift') {
-        const prevEmpName = employees.find(e => e.id === prevShift.employeeId)?.name || 'Collega';
+        const prevEmpObj = employees.find(e => e.id === prevShift.employeeId);
+        const prevEmpName = prevEmpObj?.name || 'Collega';
+        const prevDayInfo = getDayDateInfo(prevWeekNum, prevShift.day);
+        const prevWeekLabel = isSpecialDaysWeek(prevWeekNum) ? 'Speciale dagen' : `Week ${prevWeekNum}`;
+        const prevDayName = isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : `${DAYS_OF_WEEK[prevShift.day]} (${prevDayInfo.shortDate})`;
         const reassignedNotice: Notice = {
           id: `notice_shift_reassigned_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          title: `ℹ️ Shift Overgedragen: ${DAYS_OF_WEEK[prevShift.day]} (Week ${weekNum})`,
-          content: `Beste ${prevEmpName}, je eerdere dienst op ${DAYS_OF_WEEK[prevShift.day]} (${prevShift.startTime} - ${prevShift.endTime}) in Week ${weekNum} is door de beheerder overgedragen aan ${empName}. Je bent hiervoor niet meer ingeroosterd.`,
+          title: `ℹ️ Shift Overgedragen: ${prevDayName} (${prevWeekLabel})`,
+          content: `Beste ${prevEmpName}, je eerdere dienst op ${prevDayName} (${prevShift.startTime} - ${prevShift.endTime}) in ${prevWeekLabel} is door de beheerder ${finalShift.employeeId === 'open_shift' ? 'opengesteld als open dienst' : `overgedragen aan ${empName}`}. Je bent hiervoor niet meer ingeroosterd.`,
           date: new Date().toISOString().split('T')[0],
           category: 'wijziging',
           author: 'Hans Stevens (Beheerder)',
@@ -1038,6 +1069,103 @@ export default function App() {
 
       setNotices(newNoticesList);
       saveNoticesToCloud(newNoticesList);
+    }
+
+    // Automatisch WhatsApp-bericht voorbereiden/sturen wanneer een BEVESTIGDE shift gewijzigd (of overgedragen/ingetrokken) wordt
+    if (wasConfirmed && (hasShiftChange || unpublishedConfirmed)) {
+      if (empChanged && prevShift?.employeeId && prevShift.employeeId !== 'open_shift') {
+        const prevEmp = employees.find(e => e.id === prevShift.employeeId);
+        if (prevEmp) {
+          const prevDayInfo = getDayDateInfo(prevWeekNum, prevShift.day);
+          const prevDayName = isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : DAYS_OF_WEEK[prevShift.day];
+          const prevDeptLabel = (prevShift.department || prevEmp.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+          const reasonNote = finalShift.employeeId === 'open_shift'
+            ? 'opengesteld voor het team'
+            : `overgedragen aan ${empName}`;
+
+          setAutoWhatsAppModalData({
+            isOpen: true,
+            type: 'shift_change',
+            shiftId: finalShift.id,
+            targetName: prevEmp.name,
+            targetPhone: prevEmp.phone,
+            title: `WhatsApp naar ${prevEmp.name}: Bevestigde shift gewijzigd`,
+            subtitle: `De bevestigde dienst van ${prevEmp.name} is ${reasonNote}. Stuur dit persoonlijke WhatsApp-bericht direct naar ${prevEmp.name}:`,
+            defaultMessage: generateShiftModificationWhatsAppText({
+              employeeName: prevEmp.name,
+              dayName: prevDayName,
+              dateStr: prevDayInfo.shortDate,
+              startTime: prevShift.startTime,
+              endTime: prevShift.endTime,
+              department: prevDeptLabel,
+              weekNumber: prevWeekNum,
+              changeType: 'verwijderd',
+              reasonNote
+            })
+          });
+          addLog(
+            'WhatsApp Melding Klaargezet',
+            `Persoonlijk WhatsApp-bericht voor ${prevEmp.name} klaargezet na wijziging van bevestigde dienst`
+          );
+        }
+      } else if (finalShift.employeeId && finalShift.employeeId !== 'open_shift' && empObj) {
+        const prevDayInfo = prevShift ? getDayDateInfo(prevWeekNum, prevShift.day) : newDayInfo;
+        const prevDayName = prevShift
+          ? (isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : DAYS_OF_WEEK[prevShift.day])
+          : newDayName;
+        const previousSummary = prevShift
+          ? `${prevDayName}${isSpecialDaysWeek(prevWeekNum) ? '' : ` ${prevDayInfo.shortDate}`} (${prevShift.startTime} - ${prevShift.endTime})`
+          : undefined;
+        const newDeptLabel = (finalShift.department || empObj.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+
+        if (unpublishedConfirmed) {
+          setAutoWhatsAppModalData({
+            isOpen: true,
+            type: 'shift_change',
+            shiftId: finalShift.id,
+            targetName: empObj.name,
+            targetPhone: empObj.phone,
+            title: `WhatsApp naar ${empObj.name}: Bevestigde shift ingetrokken`,
+            subtitle: `De bevestigde dienst van ${empObj.name} is teruggezet naar ontwerp/ingetrokken. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+            defaultMessage: generateShiftModificationWhatsAppText({
+              employeeName: empObj.name,
+              dayName: newDayName,
+              dateStr: newDayInfo.shortDate,
+              startTime: finalShift.startTime,
+              endTime: finalShift.endTime,
+              department: newDeptLabel,
+              weekNumber: weekNum,
+              changeType: 'verwijderd',
+              reasonNote: 'tijdelijk ingetrokken / aangepast naar ontwerp'
+            })
+          });
+        } else {
+          setAutoWhatsAppModalData({
+            isOpen: true,
+            type: 'shift_change',
+            shiftId: finalShift.id,
+            targetName: empObj.name,
+            targetPhone: empObj.phone,
+            title: `WhatsApp naar ${empObj.name}: Bevestigde shift gewijzigd`,
+            subtitle: `De bevestigde dienst van ${empObj.name} is aangepast. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+            defaultMessage: generateShiftModificationWhatsAppText({
+              employeeName: empObj.name,
+              dayName: newDayName,
+              dateStr: newDayInfo.shortDate,
+              startTime: finalShift.startTime,
+              endTime: finalShift.endTime,
+              department: newDeptLabel,
+              weekNumber: weekNum,
+              changeType: 'aangepast',
+              previousSummary
+            })
+          });
+        }
+        addLog(
+          'WhatsApp Melding Klaargezet',
+          `Persoonlijk WhatsApp-bericht voor ${empObj.name} klaargezet na wijziging van bevestigde dienst`
+        );
+      }
     }
 
     // Als de shift zojuist is opengesteld (isOpenShift of 'open_shift'), stuur direct een bericht naar beschikbare personeelsleden die nog niet zijn ingepland
@@ -1069,18 +1197,24 @@ export default function App() {
     setSwapRequests(nextSwaps);
     saveSwapRequestsToCloud(nextSwaps);
 
-    const empName = employees.find(e => e.id === target.employeeId)?.name || 'Onbekend';
-    addLog('Dienst verwijderd', `Dienst van ${empName} op ${DAYS_OF_WEEK[target.day]} gecancelled [Week ${target.weekNumber || CURRENT_WEEK_NUMBER}]`);
+    const targetEmp = employees.find(e => e.id === target.employeeId);
+    const empName = targetEmp?.name || 'Onbekend';
+    const weekNum = target.weekNumber || CURRENT_WEEK_NUMBER;
+    const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+    const dayInfo = getDayDateInfo(weekNum, target.day);
+    const dayName = isSpecialDaysWeek(weekNum) ? dayInfo.formattedWithDay : DAYS_OF_WEEK[target.day];
+    const dateStrPart = isSpecialDaysWeek(weekNum) ? '' : ` (${dayInfo.shortDate})`;
+    const deptLabel = (target.department || targetEmp?.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+
+    addLog('Dienst verwijderd', `Dienst van ${empName} op ${dayName}${dateStrPart} gecancelled [${weekLabel}]`);
 
     // Stuur personeel een direct bericht/notificatie als hun shift geannuleerd werd
     // BELANGRIJK: Alleen als de shift officieel GEPUBLICEERD was! Concept/ontwerp shiften waren immers nooit zichtbaar voor personeel
     if (target.status === 'published' && target.employeeId && target.employeeId !== 'open_shift') {
-      const weekNum = target.weekNumber || CURRENT_WEEK_NUMBER;
-      const deptLabel = target.department === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
       const cancelNotice: Notice = {
         id: `notice_shift_cancel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        title: `❌ Shift Geannuleerd: ${DAYS_OF_WEEK[target.day]} (Week ${weekNum})`,
-        content: `Beste ${empName}, je ingeplande dienst op ${DAYS_OF_WEEK[target.day]} (${target.startTime} - ${target.endTime}, ${deptLabel}) voor Week ${weekNum} is geannuleerd/verwijderd uit het rooster door de beheerder.`,
+        title: `❌ Shift Geannuleerd: ${dayName}${dateStrPart} (${weekLabel})`,
+        content: `Beste ${empName}, je ingeplande dienst op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}, ${deptLabel}) voor ${weekLabel} is geannuleerd/verwijderd uit het rooster door de beheerder.`,
         date: new Date().toISOString().split('T')[0],
         category: 'wijziging',
         author: 'Hans Stevens (Beheerder)',
@@ -1091,6 +1225,33 @@ export default function App() {
       const nextNotices = [cancelNotice, ...notices];
       setNotices(nextNotices);
       saveNoticesToCloud(nextNotices);
+    }
+
+    // Automatisch WhatsApp-bericht voorbereiden/sturen wanneer een BEVESTIGDE shift verwijderd wordt
+    if (target.acknowledged && targetEmp && target.employeeId !== 'open_shift') {
+      setAutoWhatsAppModalData({
+        isOpen: true,
+        type: 'shift_change',
+        shiftId: target.id,
+        targetName: targetEmp.name,
+        targetPhone: targetEmp.phone,
+        title: `WhatsApp naar ${targetEmp.name}: Bevestigde shift verwijderd`,
+        subtitle: `De bevestigde dienst van ${targetEmp.name} op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}) is verwijderd. Stuur dit persoonlijke WhatsApp-bericht direct naar ${targetEmp.name}:`,
+        defaultMessage: generateShiftModificationWhatsAppText({
+          employeeName: targetEmp.name,
+          dayName,
+          dateStr: dayInfo.shortDate,
+          startTime: target.startTime,
+          endTime: target.endTime,
+          department: deptLabel,
+          weekNumber: weekNum,
+          changeType: 'verwijderd'
+        })
+      });
+      addLog(
+        'WhatsApp Melding Klaargezet',
+        `Persoonlijk WhatsApp-bericht voor ${targetEmp.name} klaargezet na verwijderen van bevestigde dienst`
+      );
     }
   };
 
@@ -2438,6 +2599,7 @@ export default function App() {
               onMarkNoticeRead={handleMarkNoticeRead}
               onDismissNotice={handleDismissNotice}
               onMarkAllNoticesRead={handleMarkAllNoticesRead}
+              onAuthChange={(empId) => setActiveStaffEmployeeId(empId)}
             />
           </div>
         )}
@@ -2505,25 +2667,67 @@ export default function App() {
       )}
 
       {/* Floating In-App Real-time Notification Banner for updates & notices */}
-      <InAppNotificationBanner
-        latestNotice={(() => {
-          // Alleen algemene groepsmededelingen tonen in de zwevende banner, geen persoonlijke shift-wijzigingen
+      {(() => {
+        const activeStaffEmployee = activeTab === 'personeel' && activeStaffEmployeeId
+          ? employees.find(e => e.id === activeStaffEmployeeId) || null
+          : null;
+
+        let bannerNotice: Notice | null = null;
+        if (activeTab === 'personeel') {
+          if (activeStaffEmployee) {
+            const visibleForStaff = notices.filter(n => {
+              if (n.targetEmployeeId && n.targetEmployeeId !== activeStaffEmployee.id) return false;
+              if (n.readBy?.includes(activeStaffEmployee.id) || n.dismissedBy?.includes(activeStaffEmployee.id)) return false;
+              return true;
+            });
+            const personalFirst = visibleForStaff.find(n => n.targetEmployeeId === activeStaffEmployee.id);
+            bannerNotice = personalFirst || visibleForStaff[0] || null;
+          }
+        } else {
           const generalNotices = notices.filter(n => !n.targetEmployeeId && n.category !== 'wijziging');
-          return generalNotices.length > 0 ? generalNotices[0] : null;
-        })()}
-        onViewSchedule={() => {
-          setActiveTab('personeel');
-        }}
-        onViewNotice={(notice) => {
-          setActiveTab('personeel');
-        }}
-      />
+          bannerNotice = generalNotices.length > 0 ? generalNotices[0] : null;
+        }
+
+        return (
+          <InAppNotificationBanner
+            latestNotice={bannerNotice}
+            employeeId={activeStaffEmployee?.id}
+            employeeName={activeStaffEmployee?.name}
+            onViewSchedule={() => {
+              setActiveTab('personeel');
+            }}
+            onViewNotice={() => {
+              setActiveTab('personeel');
+            }}
+          />
+        );
+      })()}
 
       {/* Automatic WhatsApp Sharing Modal */}
       {autoWhatsAppModalData && (
         <AutoWhatsAppModal
+          key={`${autoWhatsAppModalData.type}_${autoWhatsAppModalData.shiftId || ''}_${autoWhatsAppModalData.targetName || ''}_${autoWhatsAppModalData.title}`}
           data={autoWhatsAppModalData}
           onClose={() => setAutoWhatsAppModalData(null)}
+          onSentWhatsApp={(sentData) => {
+            if (sentData.shiftId) {
+              setShifts(prev => {
+                const exists = prev.some(s => s.id === sentData.shiftId);
+                if (!exists) return prev;
+                const updated = prev.map(s =>
+                  s.id === sentData.shiftId ? { ...s, notifiedViaWhatsApp: true } : s
+                );
+                saveShiftsToCloud(updated);
+                return updated;
+              });
+            }
+            if (sentData.type === 'shift_change' && sentData.targetName) {
+              addLog(
+                'WhatsApp Verstuurd',
+                `WhatsApp-bericht voor gewijzigde/verwijderde shift geopend voor ${sentData.targetName}`
+              );
+            }
+          }}
         />
       )}
 

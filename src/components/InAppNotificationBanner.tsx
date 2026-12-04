@@ -4,17 +4,27 @@ import { Notice } from '../types';
 
 interface InAppNotificationBannerProps {
   latestNotice: Notice | null;
+  employeeId?: string;
+  employeeName?: string;
   onViewNotice?: (notice: Notice) => void;
   onViewSchedule?: () => void;
 }
 
 export default function InAppNotificationBanner({
   latestNotice,
+  employeeId,
+  employeeName,
   onViewNotice,
   onViewSchedule
 }: InAppNotificationBannerProps) {
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [isVisible, setIsVisible] = useState(false);
+
+  const storageKey = `dismissed_notice_id_${employeeId || 'guest'}`;
+
+  useEffect(() => {
+    setDismissedId(null);
+  }, [employeeId]);
 
   useEffect(() => {
     if (!latestNotice) {
@@ -22,9 +32,15 @@ export default function InAppNotificationBanner({
       return;
     }
 
-    // Check if dismissed in this session
+    // Never show a personal notice belonging to another employee
+    if (latestNotice.targetEmployeeId && latestNotice.targetEmployeeId !== employeeId) {
+      setIsVisible(false);
+      return;
+    }
+
+    // Check if dismissed in this session for this employee
     try {
-      const storedDismissed = sessionStorage.getItem('dismissed_notice_id');
+      const storedDismissed = sessionStorage.getItem(storageKey);
       if (storedDismissed === latestNotice.id) {
         setIsVisible(false);
         return;
@@ -36,7 +52,7 @@ export default function InAppNotificationBanner({
     if (dismissedId !== latestNotice.id) {
       setIsVisible(true);
     }
-  }, [latestNotice, dismissedId]);
+  }, [latestNotice, dismissedId, employeeId, storageKey]);
 
   if (!isVisible || !latestNotice) return null;
 
@@ -45,7 +61,7 @@ export default function InAppNotificationBanner({
     setIsVisible(false);
     setDismissedId(latestNotice.id);
     try {
-      sessionStorage.setItem('dismissed_notice_id', latestNotice.id);
+      sessionStorage.setItem(storageKey, latestNotice.id);
     } catch {
       // ignore
     }
@@ -74,10 +90,15 @@ export default function InAppNotificationBanner({
             )}
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] font-black uppercase tracking-wider text-orange-400">
                 {isPlanning ? 'Rooster Update' : 'Nieuw Bericht'}
               </span>
+              {employeeName && (
+                <span className="text-[10px] font-bold text-emerald-300 truncate">
+                  • Voor {employeeName}
+                </span>
+              )}
               <span className="text-[9px] text-slate-400">• Zojuist</span>
             </div>
             <p className="text-xs font-bold text-white truncate group-hover:text-orange-200 transition">

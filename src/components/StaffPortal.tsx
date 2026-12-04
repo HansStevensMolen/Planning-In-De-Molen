@@ -138,6 +138,7 @@ interface StaffPortalProps {
   workedHours?: WorkedHoursEntry[];
   onSaveWorkedHours?: (entry: WorkedHoursEntry) => void;
   onDeleteWorkedHours?: (entryId: string) => void;
+  onAuthChange?: (employeeId: string | null) => void;
 }
 
 const DAYS_OF_WEEK = [
@@ -297,7 +298,8 @@ export default function StaffPortal({
   onMarkAllNoticesRead,
   workedHours = [],
   onSaveWorkedHours,
-  onDeleteWorkedHours
+  onDeleteWorkedHours,
+  onAuthChange
 }: StaffPortalProps) {
   // Staff notice replies & self-assign confirmation state
   const [staffNoticeReplyText, setStaffNoticeReplyText] = useState<{ [noticeId: string]: string }>({});
@@ -319,6 +321,13 @@ export default function StaffPortal({
     }
     return null;
   });
+
+  // Notify parent when authenticated staff ID changes
+  React.useEffect(() => {
+    if (onAuthChange) {
+      onAuthChange(loggedInStaffId);
+    }
+  }, [loggedInStaffId, onAuthChange]);
 
   // Keep loggedInStaffId in sync if the list of employees changes
   React.useEffect(() => {
@@ -399,7 +408,26 @@ export default function StaffPortal({
     }
   };
 
+  const resetTransientPortalState = () => {
+    setShowReminderModal(false);
+    setHasAutoTriggeredAlert(false);
+    setShowOpenShiftsModal(false);
+    setShowAvailConfirmModal(false);
+    setAvailConfirmData(null);
+    setShowCalendarModal(false);
+    setCalendarTargetShift(null);
+    setShowLateNoticeModal(false);
+    setShowNotificationSettingsModal(false);
+    setSelectedColleagueForModal(null);
+    setSelfAssignConfirmShift(null);
+    setSelectedShiftForSwap('');
+    setSwapReason('');
+    setTargetColleagueId('');
+    setShowStaffMobileMoreSheet(false);
+  };
+
   const handleStaffLoginSuccess = (employee: Employee, rememberMe: boolean) => {
+    resetTransientPortalState();
     setLoggedInStaffId(employee.id);
     try {
       if (rememberMe) {
@@ -415,6 +443,7 @@ export default function StaffPortal({
   };
 
   const handleStaffLogout = () => {
+    resetTransientPortalState();
     try {
       localStorage.removeItem('staff_logged_in_id');
       sessionStorage.removeItem('staff_logged_in_id');
@@ -946,7 +975,8 @@ export default function StaffPortal({
   React.useEffect(() => {
     if (!currentEmployee || shiftChangeNotices.length === 0) return;
     const latestChange = shiftChangeNotices[0];
-    const key = `shift_alert_notif_seen_${latestChange.id}`;
+    if (latestChange.targetEmployeeId && latestChange.targetEmployeeId !== currentEmployee.id) return;
+    const key = `shift_alert_notif_seen_${currentEmployee.id}_${latestChange.id}`;
     const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
     if (!alreadySeen) {
       localStorage.setItem(key, 'true');
@@ -954,8 +984,11 @@ export default function StaffPortal({
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
         try {
+          const body = latestChange.content.includes(currentEmployee.name)
+            ? latestChange.content
+            : `Beste ${currentEmployee.name}, ${latestChange.content}`;
           new Notification(latestChange.title, {
-            body: latestChange.content,
+            body,
             icon: '/favicon.ico'
           });
         } catch (e) {
@@ -968,9 +1001,13 @@ export default function StaffPortal({
   // Notificatie wanneer de beheerder een nieuw werkrooster heeft gepubliceerd (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee || notices.length === 0) return;
-    const latestPlanningNotice = notices.find(n => n.category === 'planning');
+    const latestPlanningNotice = notices.find(n =>
+      n.category === 'planning' &&
+      (!n.targetEmployeeId || n.targetEmployeeId === currentEmployee.id) &&
+      !isNoticeViewed(n)
+    );
     if (!latestPlanningNotice) return;
-    const key = `planning_publish_notif_seen_${latestPlanningNotice.id}`;
+    const key = `planning_publish_notif_seen_${currentEmployee.id}_${latestPlanningNotice.id}`;
     const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
     if (!alreadySeen) {
       localStorage.setItem(key, 'true');
@@ -978,8 +1015,11 @@ export default function StaffPortal({
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
         try {
+          const body = latestPlanningNotice.content.includes(currentEmployee.name)
+            ? latestPlanningNotice.content
+            : `Beste ${currentEmployee.name}, ${latestPlanningNotice.content}`;
           new Notification(latestPlanningNotice.title, {
-            body: latestPlanningNotice.content,
+            body,
             icon: '/favicon.ico'
           });
         } catch (e) {
@@ -992,12 +1032,13 @@ export default function StaffPortal({
   // Notificatie wanneer er een herinnering binnenkomt over ontbrekende beschikbaarheid (1 keer weergeven)
   React.useEffect(() => {
     if (!currentEmployee || notices.length === 0) return;
-    const availNotice = notices.find(n => 
-      (n.targetEmployeeId === currentEmployee.id || n.category === 'planning') &&
-      n.title.toLowerCase().includes('beschikbaarheid')
+    const availNotice = notices.find(n =>
+      (n.targetEmployeeId === currentEmployee.id || (!n.targetEmployeeId && n.category === 'planning')) &&
+      n.title.toLowerCase().includes('beschikbaarheid') &&
+      !isNoticeViewed(n)
     );
     if (!availNotice) return;
-    const key = `avail_reminder_seen_${availNotice.id}`;
+    const key = `avail_reminder_seen_${currentEmployee.id}_${availNotice.id}`;
     const alreadySeen = (localStorage.getItem(key) === 'true') || (sessionStorage.getItem(key) === 'true');
     if (!alreadySeen) {
       localStorage.setItem(key, 'true');
@@ -1005,8 +1046,11 @@ export default function StaffPortal({
       playAlertChime();
       if (getPushNotificationPermission() === 'granted') {
         try {
+          const body = availNotice.content.includes(currentEmployee.name)
+            ? availNotice.content
+            : `Beste ${currentEmployee.name}, ${availNotice.content}`;
           new Notification(availNotice.title, {
-            body: availNotice.content,
+            body,
             icon: '/favicon.ico'
           });
         } catch (e) {
@@ -1025,15 +1069,16 @@ export default function StaffPortal({
       upcomingShifts24h.forEach(alert => {
         // Urgent 1-uur herinnering
         if (alert.isWithin1Hour && !alert.isOngoing) {
-          const sent1h = (localStorage.getItem(`shift_1h_notif_sent_${alert.shift.id}`) === 'true') || (sessionStorage.getItem(`shift_1h_notif_sent_${alert.shift.id}`) === 'true');
+          const key1h = `shift_1h_notif_sent_${currentEmployee.id}_${alert.shift.id}`;
+          const sent1h = (localStorage.getItem(key1h) === 'true') || (sessionStorage.getItem(key1h) === 'true');
           if (!sent1h) {
-            localStorage.setItem(`shift_1h_notif_sent_${alert.shift.id}`, 'true');
-            sessionStorage.setItem(`shift_1h_notif_sent_${alert.shift.id}`, 'true');
+            localStorage.setItem(key1h, 'true');
+            sessionStorage.setItem(key1h, 'true');
             send1HourShiftNotification(currentEmployee, alert);
           }
         }
 
-        if (!hasShiftNotificationBeenSent(alert.shift.id)) {
+        if (!hasShiftNotificationBeenSent(alert.shift.id, currentEmployee.id)) {
           let sent = false;
           if (!alert.shift.acknowledged) {
             sent = sendShiftReminderNotification(currentEmployee, alert);
@@ -1041,7 +1086,7 @@ export default function StaffPortal({
             sent = sendUpcomingShiftNotification(currentEmployee, alert);
           }
           if (sent) {
-            markShiftNotificationAsSent(alert.shift.id);
+            markShiftNotificationAsSent(alert.shift.id, currentEmployee.id);
           }
         }
       });
@@ -1074,12 +1119,9 @@ export default function StaffPortal({
   });
 
   const handleSelectEmployee = (id: string) => {
+    resetTransientPortalState();
     setLoggedInStaffId(id);
-    setSelectedShiftForSwap('');
-    setSwapReason('');
-    setTargetColleagueId('');
     setSuccessMsg(null);
-    setHasAutoTriggeredAlert(false);
   };
 
   const handleSaveFirstLogin = (e: React.FormEvent) => {
@@ -1939,6 +1981,75 @@ export default function StaffPortal({
               );
             })()}
 
+            {/* Notificatie als de beheerder een shift heeft gewijzigd/geannuleerd of er een shift is vrijgekomen */}
+            {shiftChangeNotices.length > 0 && (() => {
+              const notice = shiftChangeNotices[0];
+              const isFreedShift = notice.title.includes('Vrijgekomen');
+
+              return (
+                <div className={`p-3.5 sm:p-4 rounded-2xl shadow-md border-2 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in ${
+                  isFreedShift
+                    ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 border-emerald-300'
+                    : 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 border-amber-300'
+                }`}>
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-xl shrink-0">
+                      {isFreedShift ? '🔔' : '🔄'}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
+                          {isFreedShift ? 'Shift Vrijgekomen' : 'Shift Gewijzigd'}
+                        </span>
+                        <span className="text-xs font-bold text-white/90">
+                          {isFreedShift ? 'Jij bent beschikbaar!' : 'Melding van beheerder'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-black text-white mt-0.5">
+                        {notice.title}
+                      </p>
+                      <p className="text-[11px] text-white/90 font-medium">
+                        {notice.content}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isFreedShift ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleMarkNoticeAsViewed(notice.id);
+                          setShowOpenShiftsModal(true);
+                        }}
+                        className="px-3.5 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
+                      >
+                        Claim Dienst 🙋
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleMarkNoticeAsViewed(notice.id);
+                          setActiveSubTab('berichten');
+                        }}
+                        className="px-3.5 py-1.5 bg-white text-orange-700 hover:bg-orange-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
+                      >
+                        Bekijk Bericht 💬
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleMarkNoticeAsViewed(notice.id)}
+                      className="p-1.5 bg-black/25 hover:bg-black/40 text-white rounded-xl transition cursor-pointer flex items-center justify-center"
+                      title="Sluit melding (verdwijnt direct zodra bekeken)"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             {personalShifts.length === 0 ? (
               isRosterWeekDraft ? (
                 <div className="bg-gradient-to-br from-amber-50 to-orange-50 p-6 sm:p-8 text-center rounded-3xl border-2 border-amber-300 shadow-xs space-y-3">
@@ -1970,75 +2081,6 @@ export default function StaffPortal({
               )
             ) : (
               <div className="space-y-3">
-                {/* Notificatie als de beheerder een shift heeft gewijzigd of er een shift is vrijgekomen */}
-                {shiftChangeNotices.length > 0 && (() => {
-                  const notice = shiftChangeNotices[0];
-                  const isFreedShift = notice.title.includes('Vrijgekomen');
-
-                  return (
-                    <div className={`p-3.5 sm:p-4 rounded-2xl shadow-md border-2 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in ${
-                      isFreedShift
-                        ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 border-emerald-300'
-                        : 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 border-amber-300'
-                    }`}>
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-xl shrink-0">
-                          {isFreedShift ? '🔔' : '🔄'}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                              {isFreedShift ? 'Shift Vrijgekomen' : 'Shift Gewijzigd'}
-                            </span>
-                            <span className="text-xs font-bold text-white/90">
-                              {isFreedShift ? 'Jij bent beschikbaar!' : 'Melding van beheerder'}
-                            </span>
-                          </div>
-                          <p className="text-xs font-black text-white mt-0.5">
-                            {notice.title}
-                          </p>
-                          <p className="text-[11px] text-white/90 font-medium">
-                            {notice.content}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {isFreedShift ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleMarkNoticeAsViewed(notice.id);
-                              setShowOpenShiftsModal(true);
-                            }}
-                            className="px-3.5 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
-                          >
-                            Claim Dienst 🙋
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleMarkNoticeAsViewed(notice.id);
-                              setActiveSubTab('berichten');
-                            }}
-                            className="px-3.5 py-1.5 bg-white text-orange-700 hover:bg-orange-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
-                          >
-                            Bekijk Bericht 💬
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleMarkNoticeAsViewed(notice.id)}
-                          className="p-1.5 bg-black/25 hover:bg-black/40 text-white rounded-xl transition cursor-pointer flex items-center justify-center"
-                          title="Sluit melding (verdwijnt direct zodra bekeken)"
-                        >
-                          <X size={16} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-
                 {/* Compacte kleur-legende */}
                 <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 px-1">
                   <span className="inline-flex items-center gap-1.5">
@@ -5207,6 +5249,7 @@ export default function StaffPortal({
       {/* Automatisch Herinneringsbericht & Visueel Alarm Modal (shifts < 24u) */}
       {currentEmployee && (
         <StaffShiftAlarmModal
+          key={`alarm_${currentEmployee.id}`}
           isOpen={showReminderModal}
           onClose={handleCloseReminderModal}
           employee={currentEmployee}
@@ -5220,6 +5263,7 @@ export default function StaffPortal({
       {/* Pop-up venster: Openstaande diensten invullen door personeel */}
       {currentEmployee && (
         <OpenShiftPopUpModal
+          key={`openshift_${currentEmployee.id}`}
           isOpen={showOpenShiftsModal}
           onClose={() => {
             setShowOpenShiftsModal(false);
@@ -5232,7 +5276,7 @@ export default function StaffPortal({
           onSelfAssignOpenShift={(shiftId, empId) => {
             if (onSelfAssignOpenShift) {
               onSelfAssignOpenShift(shiftId, empId);
-              setSuccessMsg(`🎉 Geweldig! Je hebt de openstaande dienst succesvol aangenomen en bent direct ingepland.`);
+              setSuccessMsg(`🎉 Geweldig, ${currentEmployee.name}! Je hebt de openstaande dienst succesvol aangenomen en bent direct ingepland.`);
               setTimeout(() => setSuccessMsg(null), 5000);
             }
           }}
@@ -5249,6 +5293,7 @@ export default function StaffPortal({
       {/* Persoonlijke Notificatie- & Communicatievoorkeuren Modal (WhatsApp, E-mail, Push & Firestore) */}
       {showNotificationSettingsModal && currentEmployee && (
         <StaffNotificationSettingsModal
+          key={`notif_settings_${currentEmployee.id}`}
           isOpen={showNotificationSettingsModal}
           onClose={() => setShowNotificationSettingsModal(false)}
           employee={currentEmployee}

@@ -36,6 +36,12 @@ export default function OpenShiftPopUpModal({
   const [assignedShiftId, setAssignedShiftId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  // Reset modal feedback when switching employees or reopening
+  useEffect(() => {
+    setAssignedShiftId(null);
+    setSuccessMessage(null);
+  }, [currentEmployee.id, isOpen]);
+
   // Close on Escape key press
   useEffect(() => {
     if (!isOpen) return;

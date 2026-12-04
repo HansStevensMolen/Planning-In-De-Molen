@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   MessageSquare, 
   Copy, 
@@ -10,7 +10,8 @@ import {
   CheckCircle2, 
   Smartphone,
   Info,
-  Facebook
+  Facebook,
+  AlertTriangle
 } from 'lucide-react';
 import { 
   buildWhatsAppWebShareUrl, 
@@ -31,17 +32,17 @@ export interface AutoWhatsAppModalData {
   defaultMessage: string;
   targetPhone?: string;
   targetName?: string;
+  shiftId?: string;
 }
 
 interface AutoWhatsAppModalProps {
   data: AutoWhatsAppModalData | null;
   onClose: () => void;
+  onSentWhatsApp?: (data: AutoWhatsAppModalData) => void;
 }
 
-export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalProps) {
-  if (!data || !data.isOpen) return null;
-
-  const [message, setMessage] = useState(data.defaultMessage);
+export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: AutoWhatsAppModalProps) {
+  const [message, setMessage] = useState(data?.defaultMessage || '');
   const [copied, setCopied] = useState(false);
   const [messengerCopiedToast, setMessengerCopiedToast] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -51,25 +52,28 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
   const [messengerLinkSaved, setMessengerLinkSaved] = useState(false);
   const [autoPromptEnabled, setAutoPrompt] = useState(isAutoWhatsAppPromptEnabled());
 
+  useEffect(() => {
+    if (data?.defaultMessage !== undefined) {
+      setMessage(data.defaultMessage);
+      setCopied(false);
+    }
+  }, [data]);
+
+  if (!data || !data.isOpen) return null;
+
+  const waUrl = buildWhatsAppWebShareUrl(message, data.targetPhone);
+  const messengerUrl = buildMessengerUrl(messengerLink);
+
   const handleCopy = () => {
     navigator.clipboard.writeText(message);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleOpenWhatsApp = () => {
-    const waUrl = buildWhatsAppWebShareUrl(message, data.targetPhone);
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
-  };
-
-  const handleOpenMessenger = () => {
-    // Copy text first so user can paste it immediately into Messenger
+  const handleMessengerClick = () => {
     navigator.clipboard.writeText(message);
     setMessengerCopiedToast(true);
     setTimeout(() => setMessengerCopiedToast(false), 4000);
-
-    const mUrl = buildMessengerUrl(messengerLink);
-    window.open(mUrl, '_blank', 'noopener,noreferrer');
   };
 
   const handleSaveGroupLink = () => {
@@ -88,6 +92,9 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
     setAutoPrompt(checked);
     setAutoWhatsAppPromptEnabled(checked);
   };
+
+  const isPersonalShiftChange = data.type === 'shift_change';
+  const missingPhoneForPersonal = isPersonalShiftChange && data.targetName && !data.targetPhone?.trim();
 
   return (
     <div 
@@ -114,7 +121,7 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
           <div className="flex items-center gap-2 mb-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-white/20 text-white border border-white/30">
               <CheckCircle2 size={12} className="text-emerald-300" />
-              Direct in app geplaatst!
+              {isPersonalShiftChange ? 'Bevestigde shift gewijzigd/verwijderd' : 'Direct in app geplaatst!'}
             </span>
           </div>
 
@@ -131,16 +138,36 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
           {/* Target recipient banner if personal */}
           {data.targetName && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2 text-emerald-900 font-bold">
-                <Smartphone size={16} className="text-emerald-600" />
+            <div className={`border rounded-2xl p-3 flex items-center justify-between text-xs ${
+              missingPhoneForPersonal
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-emerald-50 border-emerald-200'
+            }`}>
+              <div className={`flex items-center gap-2 font-bold ${
+                missingPhoneForPersonal ? 'text-amber-950' : 'text-emerald-900'
+              }`}>
+                {missingPhoneForPersonal ? (
+                  <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                ) : (
+                  <Smartphone size={16} className="text-emerald-600 shrink-0" />
+                )}
                 <span>Gericht aan: <strong>{data.targetName}</strong></span>
               </div>
-              {data.targetPhone && (
+              {data.targetPhone ? (
                 <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full">
                   {data.targetPhone}
                 </span>
+              ) : (
+                <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                  Geen GSM-nummer
+                </span>
               )}
+            </div>
+          )}
+
+          {missingPhoneForPersonal && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-[11px] font-semibold text-amber-900">
+              ⚠️ {data.targetName} heeft nog geen GSM-nummer in het profiel. Je kunt in WhatsApp zelf de ontvanger kiezen of de tekst kopiëren.
             </div>
           )}
 
@@ -199,10 +226,16 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
 
           {/* Primary Action Buttons: WhatsApp & Messenger */}
           <div className="space-y-2 pt-1">
-            {/* 1. WhatsApp Button */}
-            <button
-              type="button"
-              onClick={handleOpenWhatsApp}
+            {/* 1. WhatsApp Direct Anchor Link */}
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                if (onSentWhatsApp) {
+                  onSentWhatsApp(data);
+                }
+              }}
               className="w-full py-3.5 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition active:scale-[0.98] cursor-pointer"
             >
               <Send size={18} />
@@ -212,12 +245,14 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
                   : '📲 Deel via WhatsApp'}
               </span>
               <ExternalLink size={14} className="opacity-70" />
-            </button>
+            </a>
 
-            {/* 2. Facebook Messenger Button */}
-            <button
-              type="button"
-              onClick={handleOpenMessenger}
+            {/* 2. Facebook Messenger Link */}
+            <a
+              href={messengerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleMessengerClick}
               className="w-full py-3.5 px-4 bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 transition active:scale-[0.98] cursor-pointer"
             >
               <Facebook size={18} />
@@ -227,7 +262,7 @@ export default function AutoWhatsAppModal({ data, onClose }: AutoWhatsAppModalPr
                   : '💬 Deel via Facebook Messenger'}
               </span>
               <ExternalLink size={14} className="opacity-70" />
-            </button>
+            </a>
           </div>
 
           {/* Group Links Settings Toggle */}

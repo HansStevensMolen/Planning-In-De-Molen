@@ -1,6 +1,6 @@
 import { Notice, Shift, Employee, Department } from '../types';
-import { getShareableAppUrl } from './notificationUtils';
-import { getWeekMeta, getDayDateInfo } from './weekUtils';
+import { getShareableAppUrl, cleanBelgianPhoneNumber } from './notificationUtils';
+import { getWeekMeta, getDayDateInfo, isSpecialDaysWeek } from './weekUtils';
 
 const SETTINGS_KEY_GROUP_LINK = 'in_de_molen_whatsapp_group_link';
 const SETTINGS_KEY_MESSENGER_LINK = 'in_de_molen_messenger_link';
@@ -81,17 +81,13 @@ export function setAutoWhatsAppPromptEnabled(enabled: boolean): void {
  * Generate standard WhatsApp web / mobile send URL with prefilled text
  */
 export function buildWhatsAppWebShareUrl(text: string, targetPhone?: string): string {
-  const cleanPhone = targetPhone ? targetPhone.replace(/[^0-9]/g, '') : '';
+  const intlPhone = targetPhone ? cleanBelgianPhoneNumber(targetPhone) : '';
   const textEncoded = encodeURIComponent(text);
-  
-  if (cleanPhone && cleanPhone.length >= 8) {
-    let intlPhone = cleanPhone;
-    if (intlPhone.startsWith('0')) {
-      intlPhone = '32' + intlPhone.slice(1);
-    }
+
+  if (intlPhone && intlPhone.length >= 8) {
     return `https://api.whatsapp.com/send?phone=${intlPhone}&text=${textEncoded}`;
   }
-  
+
   return `https://api.whatsapp.com/send?text=${textEncoded}`;
 }
 
@@ -234,24 +230,48 @@ export function generateShiftModificationWhatsAppText(params: {
   department: string;
   weekNumber: number;
   changeType: 'aangepast' | 'toegevoegd' | 'verwijderd';
+  previousSummary?: string;
+  reasonNote?: string;
   appUrl?: string;
 }): string {
-  const { employeeName, dayName, dateStr, startTime, endTime, department, weekNumber, changeType, appUrl } = params;
+  const {
+    employeeName,
+    dayName,
+    dateStr,
+    startTime,
+    endTime,
+    department,
+    weekNumber,
+    changeType,
+    previousSummary,
+    reasonNote,
+    appUrl
+  } = params;
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const icon = changeType === 'verwijderd' ? '❌' : changeType === 'toegevoegd' ? '➕' : '🔄';
+  const isSpecial = isSpecialDaysWeek(weekNumber);
+  const weekHeading = isSpecial ? 'SPECIALE DAGEN' : `WEEK ${weekNumber}`;
+  const weekLabel = isSpecial ? 'Speciale dagen' : `Week ${weekNumber}`;
+  const dateDisplay = dateStr && !dayName.toLowerCase().includes(dateStr.toLowerCase())
+    ? `${dayName} ${dateStr}`
+    : dayName;
 
-  let msg = `${icon} *ROOSTER ${changeType.toUpperCase()}: WEEK ${weekNumber}*\n`;
+  let msg = `${icon} *BEVESTIGDE SHIFT ${changeType.toUpperCase()}: ${weekHeading}*\n`;
   msg += `*In De Molen*\n`;
   msg += `══════════════════════════\n\n`;
   msg += `Beste ${employeeName},\n\n`;
-  
+
   if (changeType === 'verwijderd') {
-    msg += `Je geplande dienst op *${dayName} ${dateStr}* (${startTime} - ${endTime}) is *geannuleerd* door de beheerder.\n\n`;
+    msg += `Je bevestigde dienst op *${dateDisplay}* (${startTime} - ${endTime}, ${department}) voor *${weekLabel}* is *${reasonNote || 'geannuleerd / verwijderd'}* door de beheerder.\n\n`;
   } else {
-    msg += `Er is een dienst ${changeType} in je rooster voor *Week ${weekNumber}*:\n`;
-    msg += `• *Dag:* ${dayName} ${dateStr}\n`;
-    msg += `• *Uren:* ${startTime} tot ${endTime}\n`;
+    msg += `Je bevestigde dienst voor *${weekLabel}* is *${changeType}* door de beheerder:\n`;
+    if (previousSummary) {
+      msg += `• *Voorheen:* ${previousSummary}\n`;
+    }
+    msg += `• *Nieuwe dag:* ${dateDisplay}\n`;
+    msg += `• *Nieuwe uren:* ${startTime} tot ${endTime}\n`;
     msg += `• *Afdeling:* ${department}\n\n`;
+    msg += `⚠️ _Gelieve deze gewijzigde dienst opnieuw te bekijken en als 'Gezien' te bevestigen in het portaal._\n\n`;
   }
 
   msg += `📱 *Controleer je actuele rooster in het portaal:*\n`;

@@ -51,10 +51,8 @@ export const StaffNotificationSettingsModal: React.FC<StaffNotificationSettingsM
   onSuccessNotification,
   inline = false
 }) => {
-  if ((!inline && !isOpen) || !employee) return null;
-
   const [prefs, setPrefs] = useState<EmployeeNotificationPreferences>(() => 
-    getDefaultNotificationPreferences(employee.id)
+    getDefaultNotificationPreferences(employee?.id || '')
   );
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -62,10 +60,12 @@ export const StaffNotificationSettingsModal: React.FC<StaffNotificationSettingsM
   const [testSent, setTestSent] = useState<boolean>(false);
   const [pushPerm, setPushPerm] = useState<string>(() => getPushNotificationPermission());
 
-  // Load preferences from Firestore on mount
+  // Load preferences from Firestore on mount or when employee changes
   useEffect(() => {
+    if (!employee?.id) return;
     let isMounted = true;
     setIsLoading(true);
+    setPrefs(getDefaultNotificationPreferences(employee.id));
 
     fetchEmployeeNotificationPreferencesFromCloud(employee.id)
       .then((data) => {
@@ -93,7 +93,9 @@ export const StaffNotificationSettingsModal: React.FC<StaffNotificationSettingsM
       isMounted = false;
       unsubscribe();
     };
-  }, [employee.id]);
+  }, [employee?.id]);
+
+  if ((!inline && !isOpen) || !employee) return null;
 
   const handleToggle = (key: keyof Omit<EmployeeNotificationPreferences, 'employeeId' | 'updatedAt' | 'formattedDate'>) => {
     setPrefs(prev => ({
