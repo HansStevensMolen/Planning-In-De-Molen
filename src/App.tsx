@@ -2278,7 +2278,7 @@ export default function App() {
       </header>
 
       {/* Main Workspace Grid */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 md:pb-8 font-sans">
+      <main className={`flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 ${activeTab === 'beheerder' && managerLoggedIn ? 'pb-8' : 'pb-24 md:pb-8'} font-sans`}>
         
         {/* Restore Notification Toast / Banner */}
         {restoreNoticeMessage && (
@@ -2434,11 +2434,9 @@ export default function App() {
                     <span className="text-xs font-bold tracking-tight">
                       🔑 Ingelogd als <strong className="text-orange-700">{employees.find(e => e.role === 'beheerder')?.name || 'Hans Stevens'}</strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setExternalManagerNav({ tab: 'uren_analyse', urenView: 'app_tijd', nonce: Date.now() })}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white hover:bg-orange-50 border border-orange-300 text-[11px] font-black text-orange-900 shadow-2xs transition cursor-pointer whitespace-nowrap"
-                      title="Bekijk en beheer je actieve app-tijd als beheerder"
+                    <span
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-orange-300 text-[11px] font-black text-orange-900 shadow-2xs whitespace-nowrap"
+                      title="Actieve beheerderstijd vandaag"
                     >
                       <Clock size={12} className="text-orange-600 shrink-0" />
                       <span className="tabular-nums">
@@ -2456,7 +2454,7 @@ export default function App() {
                       }`}>
                         {isManagerTimerPaused ? 'Pauze' : isManagerActivelyTracking ? 'Actief' : 'Stand-by'}
                       </span>
-                    </button>
+                    </span>
                   </div>
                   <div className="flex items-center gap-2 w-full sm:w-auto">
                     <button

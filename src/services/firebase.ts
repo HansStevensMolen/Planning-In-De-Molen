@@ -433,7 +433,7 @@ export async function createScheduleBackupInCloud(
 export async function fetchScheduleBackupsFromCloud(): Promise<ScheduleBackup[]> {
   try {
     const colRef = collection(db, 'schedule_backups');
-    const q = query(colRef, orderBy('createdAt', 'desc'), limit(50));
+    const q = query(colRef, orderBy('createdAt', 'desc'), limit(100));
     const snapshot = await getDocs(q);
 
     const list: ScheduleBackup[] = [];

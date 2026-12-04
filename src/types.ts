@@ -58,6 +58,7 @@ export interface Employee {
   firstLoginComplete?: boolean;
   pin?: string; // Persoonlijke 4-cijferige pincode voor personeelslogin (standaard '1234')
   birthDate?: string; // Geboortedatum (YYYY-MM-DD), wettelijk verplicht voor studenten
+  manualLastScheduledDate?: string; // Handmatig ingevulde datum (YYYY-MM-DD) wanneer medewerker laatst stond ingepland
   recurringAvailability?: RecurringAvailability; // Vaste shiften per week of om de 2 weken (Flexi, Student, Extra)
 }
 

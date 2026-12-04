@@ -18,7 +18,8 @@
         "avatarUrl": { "type": "string", "description": "Base64 data-URL of foto-URL van het personeelslid" },
         "contractDaysPerWeek": { "type": "number" },
         "contractHoursPerWeek": { "type": "number" },
-        "pin": { "type": "string", "description": "Persoonlijke 4-cijferige PIN-code van het personeelslid voor beveiligde login" }
+        "pin": { "type": "string", "description": "Persoonlijke 4-cijferige PIN-code van het personeelslid voor beveiligde login" },
+        "manualLastScheduledDate": { "type": "string", "description": "Handmatig ingevulde datum (YYYY-MM-DD) wanneer het personeelslid laatst stond ingepland" }
       },
       "required": ["id", "name", "role", "statuut"]
     },
