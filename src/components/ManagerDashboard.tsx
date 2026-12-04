@@ -2739,9 +2739,9 @@ export default function ManagerDashboard({
                               {lastScheduledMap[emp.id] && (
                                 <div
                                   className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5"
-                                  title={`Laatst ingepland: ${lastScheduledMap[emp.id].fullLabel}`}
+                                  title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
                                 >
-                                  Laatst ingepland: {lastScheduledMap[emp.id].shortLabel}
+                                  Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}
                                 </div>
                               )}
                             </div>
@@ -3093,14 +3093,14 @@ export default function ManagerDashboard({
                                 </div>
                               )}
 
-                              {/* Laatst ingepland uit actieve en oude planningen (leeg gelaten indien niet gevonden) */}
+                              {/* Laatst ingeplande dag uit actieve en oude planningen (leeg gelaten indien niet gevonden) */}
                               {lastScheduledMap[emp.id] && (
                                 <div
                                   className="mt-0.5 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
-                                  title={`Laatst ingepland: ${lastScheduledMap[emp.id].fullLabel}`}
+                                  title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
                                 >
                                   <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
-                                  <span className="truncate">Laatst: {lastScheduledMap[emp.id].shortLabel}</span>
+                                  <span className="truncate">Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}</span>
                                 </div>
                               )}
                             </div>
@@ -4244,9 +4244,9 @@ export default function ManagerDashboard({
                                 {lastScheduledMap[emp.id] && (
                                   <div
                                     className="text-[10px] font-semibold text-indigo-700 truncate"
-                                    title={`Laatst ingepland: ${lastScheduledMap[emp.id].fullLabel}`}
+                                    title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
                                   >
-                                    Laatst ingepland: {lastScheduledMap[emp.id].shortLabel}
+                                    Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}
                                   </div>
                                 )}
                               </div>
@@ -4535,6 +4535,15 @@ export default function ManagerDashboard({
                                       <span className="text-[8px] font-bold text-slate-400 bg-slate-100 px-1 py-0.2 rounded inline-block">
                                         Niet ingevuld
                                       </span>
+                                    </div>
+                                  )}
+                                  {lastScheduledMap[emp.id] && (
+                                    <div
+                                      className="mt-1 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
+                                      title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
+                                    >
+                                      <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
+                                      <span className="truncate">Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}</span>
                                     </div>
                                   )}
                                 </div>
@@ -5447,7 +5456,7 @@ export default function ManagerDashboard({
                         <label className="text-[10px] font-bold text-indigo-900 uppercase flex items-center justify-between">
                           <span className="flex items-center gap-1">
                             <CalendarIcon size={11} className="text-indigo-600" />
-                            <span>Laatst ingepland</span>
+                            <span>Laatst ingeplande dag</span>
                           </span>
                           {editEmpLastScheduled && (
                             <button
@@ -5800,19 +5809,19 @@ export default function ManagerDashboard({
                         </button>
                       </div>
 
-                      {/* Laatst ingepland (automatisch uit oude planningen of zelf in te vullen) */}
+                      {/* Laatst ingeplande dag (automatisch uit oude planningen of zelf in te vullen) */}
                       <div className="flex items-center justify-between gap-2 text-[10px] bg-indigo-50/70 px-2.5 py-1.5 rounded-xl border border-indigo-200/70 text-indigo-900">
                         <div className="min-w-0">
                           <span className="font-bold flex items-center gap-1.5">
                             <CalendarIcon size={11} className="text-indigo-600 shrink-0" />
-                            <span>Laatst ingepland:</span>
+                            <span>Laatst ingeplande dag:</span>
                           </span>
                           {lastScheduledMap[emp.id] && (
                             <div
                               className="text-[10px] font-black text-indigo-800 truncate pl-4 mt-0.5"
-                              title={`Laatst ingepland: ${lastScheduledMap[emp.id].fullLabel}`}
+                              title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
                             >
-                              {lastScheduledMap[emp.id].shortLabel}
+                              {lastScheduledMap[emp.id].dayLabel}
                             </div>
                           )}
                         </div>
@@ -7490,11 +7499,11 @@ export default function ManagerDashboard({
                   )}
                 </div>
 
-                {/* Laatst ingepland (optioneel zelf invullen) */}
+                {/* Laatst ingeplande dag (optioneel zelf invullen) */}
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
                     <CalendarIcon size={13} className="text-indigo-600" />
-                    <span>Laatst ingepland (optioneel)</span>
+                    <span>Laatst ingeplande dag (optioneel)</span>
                   </label>
                   <input
                     type="date"

@@ -3,7 +3,6 @@ import {
   CURRENT_WEEK_INFO,
   CURRENT_WEEK_NUMBER,
   DAYS_FULL_NL,
-  DAYS_SHORT_NL,
   MONTHS_NL,
   MONTHS_SHORT_NL,
   SPECIAL_DAYS_LIST,
@@ -23,7 +22,8 @@ export interface LastScheduledInfo {
   startTime: string;
   endTime: string;
   department: Department;
-  shortLabel: string;
+  dayLabel: string; // bijv. "Zaterdag 28 november 2026"
+  shortLabel: string; // bijv. "Zaterdag 28 nov (W48)"
   fullLabel: string;
   source?: 'shift' | 'manual';
 }
@@ -82,7 +82,6 @@ export function buildManualLastScheduledRecord(
 
   const dayIndex = (utcDate.getUTCDay() + 6) % 7; // 0 = Ma .. 6 = Zo
   const { week } = getCurrentISOWeek(new Date(year, monthIdx, dayOfMonth));
-  const dayShort = DAYS_SHORT_NL[dayIndex] || '';
   const dayFull = DAYS_FULL_NL[dayIndex] || '';
   const monthShort = MONTHS_SHORT_NL[monthIdx] || '';
   const monthFull = MONTHS_NL[monthIdx] || '';
@@ -96,7 +95,8 @@ export function buildManualLastScheduledRecord(
     startTime: '',
     endTime: '',
     department,
-    shortLabel: `${dayShort} ${dayOfMonth} ${monthShort} (W${week})`,
+    dayLabel: `${dayFull} ${dayOfMonth} ${monthFull} ${year}`,
+    shortLabel: `${dayFull} ${dayOfMonth} ${monthShort} (W${week})`,
     fullLabel: `${dayFull} ${dayOfMonth} ${monthFull} ${year} (Week ${week}) • Zelf ingevuld`,
     source: 'manual'
   };
@@ -121,6 +121,9 @@ function buildLastScheduledRecord(
     if (!sp) return null;
     const ts = Date.parse(`${sp.isoDate}T00:00:00Z`);
     const deptLabel = shift.department === 'keuken' ? 'Keuken' : 'Zaal';
+    const spDate = new Date(`${sp.isoDate}T00:00:00Z`);
+    const spDayIdx = Number.isNaN(spDate.getTime()) ? 0 : (spDate.getUTCDay() + 6) % 7;
+    const spDayFull = DAYS_FULL_NL[spDayIdx] || '';
     return {
       employeeId: shift.employeeId,
       isoDate: sp.isoDate,
@@ -130,7 +133,8 @@ function buildLastScheduledRecord(
       startTime: shift.startTime,
       endTime: shift.endTime,
       department: shift.department || 'zaal',
-      shortLabel: sp.dayNameShort,
+      dayLabel: sp.dayNameFull,
+      shortLabel: `${spDayFull} ${sp.shortDate} (${sp.title})`,
       fullLabel: `${sp.dayNameFull} • ${shift.startTime} - ${shift.endTime} (${deptLabel})`,
       source: 'shift'
     };
@@ -156,7 +160,8 @@ function buildLastScheduledRecord(
     startTime: shift.startTime,
     endTime: shift.endTime,
     department: shift.department || 'zaal',
-    shortLabel: `${dayInfo.dayNameShort} ${dayInfo.shortDate} (W${weekNumber})`,
+    dayLabel: `${dayInfo.dayNameFull} ${dayInfo.fullDate}`,
+    shortLabel: `${dayInfo.dayNameFull} ${dayInfo.shortDate} (W${weekNumber})`,
     fullLabel: `${dayInfo.dayNameFull} ${dayInfo.fullDate} (Week ${weekNumber}) • ${shift.startTime} - ${shift.endTime} (${deptLabel})`,
     source: 'shift'
   };
@@ -194,7 +199,7 @@ function isCandidateNewer(candidate: LastScheduledInfo, current?: LastScheduledI
 
 /**
  * Looks back across active shifts, historical schedule backups, remembered shift history,
- * and manually entered dates on Employee profiles to find the most recent scheduled date.
+ * and manually entered dates on Employee profiles to find the most recent scheduled day.
  * If no scheduled shift or manual date is found for an employee, that employee is omitted (left blank/open).
  */
 export function computeLastScheduledMap(
@@ -219,7 +224,17 @@ export function computeLastScheduledMap(
       rec.isoDate <= todayIso
     ) {
       if (isCandidateNewer(rec, shiftResult[rec.employeeId])) {
-        shiftResult[rec.employeeId] = { ...rec, source: 'shift' };
+        // Ensure dayLabel & full day name exist even if cached from an older format
+        const normalizedDayLabel = rec.dayLabel || buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.dayLabel || rec.shortLabel;
+        const normalizedShort = rec.shortLabel?.includes('(') && DAYS_FULL_NL.some(d => rec.shortLabel.startsWith(d))
+          ? rec.shortLabel
+          : (buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.shortLabel || rec.shortLabel);
+        shiftResult[rec.employeeId] = {
+          ...rec,
+          dayLabel: normalizedDayLabel,
+          shortLabel: normalizedShort,
+          source: 'shift'
+        };
       }
     }
   });

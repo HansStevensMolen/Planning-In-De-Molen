@@ -46,7 +46,9 @@ import {
   AlertOctagon,
   MoreHorizontal
 } from 'lucide-react';
-import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings, WorkedHoursEntry } from '../types';
+import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings, WorkedHoursEntry, ScheduleBackup } from '../types';
+import { fetchScheduleBackupsFromCloud } from '../services/firebase';
+import { computeLastScheduledMap } from '../utils/lastScheduledUtils';
 import StaffProfileModal from './StaffProfileModal';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import StaffLogin from './StaffLogin';
@@ -551,6 +553,32 @@ export default function StaffPortal({
 
   // Active Employee object
   const currentEmployee = employees.find(e => e.id === activeEmployeeId);
+
+  const [scheduleBackups, setScheduleBackups] = useState<ScheduleBackup[]>(() => {
+    try {
+      const saved = localStorage.getItem('cafe_schedule_backups');
+      return saved ? (JSON.parse(saved) as ScheduleBackup[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  React.useEffect(() => {
+    fetchScheduleBackupsFromCloud()
+      .then((backups) => {
+        if (Array.isArray(backups) && backups.length > 0) {
+          setScheduleBackups(backups);
+        }
+      })
+      .catch(() => {
+        // fallback to local cache
+      });
+  }, []);
+
+  const staffLastScheduledMap = React.useMemo(
+    () => computeLastScheduledMap(employees, shifts, scheduleBackups),
+    [employees, shifts, scheduleBackups]
+  );
 
   // Filter open shifts that are available to be claimed by staff
   const availableOpenShifts = shifts.filter(s => 
@@ -1328,6 +1356,15 @@ export default function StaffPortal({
                 <span>•</span>
                 <span className="text-slate-700 font-bold">{currentEmployee.statuut}</span>
               </div>
+              {staffLastScheduledMap[currentEmployee.id] && (
+                <div
+                  className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-bold"
+                  title={`Laatst ingeplande dag: ${staffLastScheduledMap[currentEmployee.id].fullLabel}`}
+                >
+                  <CalendarIcon size={11} className="text-indigo-600 shrink-0" />
+                  <span>Laatst ingeplande dag: {staffLastScheduledMap[currentEmployee.id].dayLabel}</span>
+                </div>
+              )}
             </div>
           </div>
 
