@@ -156,7 +156,7 @@ export default function StaffAvailabilityChart({
         const statRank = (s: string) => s === 'Vast' ? 0 : s === 'Flexi' ? 1 : s === 'Student' ? 2 : 3;
         const diff = statRank(a.emp.statuut) - statRank(b.emp.statuut);
         if (diff !== 0) return diff;
-        return a.emp.name.localeCompare(b.emp.name, 'nl', { sensitivity: 'base' });
+        return (a.emp.name || '').localeCompare(b.emp.name || '', 'nl', { sensitivity: 'base' });
       });
 
       // Scheduled shifts for this day and week

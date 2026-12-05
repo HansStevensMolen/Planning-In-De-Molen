@@ -213,8 +213,8 @@ export default function StaffWorkedHoursPast4WeeksChart({
     return [...result].sort((a, b) => {
       if (sortOrder === 'most_hours') return b.totalHours - a.totalHours;
       if (sortOrder === 'least_hours') return a.totalHours - b.totalHours;
-      if (sortOrder === 'name') return a.name.localeCompare(b.name);
-      if (sortOrder === 'department') return a.department.localeCompare(b.department);
+      if (sortOrder === 'name') return (a.name || '').localeCompare(b.name || '');
+      if (sortOrder === 'department') return (a.department || '').localeCompare(b.department || '');
       return 0;
     });
   }, [employeeData, onlyActiveWorked, sortOrder]);

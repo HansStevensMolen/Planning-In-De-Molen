@@ -1543,6 +1543,7 @@ export default function StaffPortal({
               </div>
               {staffLastScheduledMap[currentEmployee.id] && (() => {
                 const lsLabels = formatLastScheduledLabels(staffLastScheduledMap[currentEmployee.id], lang);
+                if (!lsLabels) return null;
                 return (
                   <div
                     className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-bold"

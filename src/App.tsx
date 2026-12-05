@@ -281,14 +281,21 @@ export default function App() {
       return;
     }
 
-    // Find if any registered manager matches the email or name
-    const matchedManager = employees.find(emp => 
-      emp.role === 'beheerder' && 
-      (emp.email.toLowerCase() === input || 
-       emp.name.toLowerCase() === input ||
-       (input.length >= 3 && emp.name.toLowerCase().includes(input)) ||
-       ((input === 'hans.stevens2@gmail.com' || input === 'hans.stevens@gemeenteschoolbierbeek.be') && emp.id === 'emp1'))
-    );
+    // Find if any registered manager matches the email or name (safely handling optional email/name)
+    const isHansEmail = input === 'hans.stevens2@gmail.com' || input === 'hans.stevens@gemeenteschoolbierbeek.be';
+    const matchedManager = employees.find(emp => {
+      if (!emp) return false;
+      const isManagerRole = emp.role === 'beheerder' || (isHansEmail && emp.id === 'emp1');
+      if (!isManagerRole) return false;
+      const empEmail = (emp.email || '').trim().toLowerCase();
+      const empName = (emp.name || '').trim().toLowerCase();
+      return (
+        (empEmail !== '' && empEmail === input) ||
+        (empName !== '' && empName === input) ||
+        (input.length >= 3 && empName !== '' && empName.includes(input)) ||
+        (isHansEmail && emp.id === 'emp1')
+      );
+    });
 
     const isMasterPassword = password === '1234';
     const isPersonalPinValid = matchedManager && matchedManager.pin && matchedManager.pin === password;
@@ -299,24 +306,25 @@ export default function App() {
     }
 
     if (matchedManager) {
-      if ((input === 'hans.stevens@gemeenteschoolbierbeek.be' || input === 'hans.stevens2@gmail.com') && matchedManager.email !== input) {
-        const updatedHans = { ...matchedManager, name: 'Hans Stevens', email: input };
-        setEmployees(prev => prev.map(emp => emp.id === 'emp1' ? updatedHans : emp));
+      if (isHansEmail && (matchedManager.email !== input || matchedManager.role !== 'beheerder')) {
+        const updatedHans = { ...matchedManager, name: matchedManager.name || 'Hans Stevens', email: input, role: 'beheerder' as const };
+        setEmployees(prev => prev.map(emp => emp.id === matchedManager.id ? updatedHans : emp));
       }
       setManagerLoggedIn(true);
       localStorage.setItem('manager_logged_in', 'true');
       setLoginError(null);
       
       // Log successful login
+      const mgrName = matchedManager.name || 'Beheerder';
       const newLog: ChangeLog = {
         id: `log_${Date.now()}`,
         timestamp: Date.now(),
-        user: `${matchedManager.name} (Beheerder)`,
+        user: `${mgrName} (Beheerder)`,
         action: 'Beheerder Ingelogd',
-        details: `${matchedManager.name} is ingelogd op het beheerpaneel`
+        details: `${mgrName} is ingelogd op het beheerpaneel`
       };
       setLogs(prev => [newLog, ...prev]);
-    } else if (isMasterPassword && (input === '' || input.includes('admin') || input.includes('hans') || input.includes('beheer') || input.includes('molen') || input.includes('stevens'))) {
+    } else if (isMasterPassword && (input === '' || isHansEmail || input.includes('admin') || input.includes('hans') || input.includes('beheer') || input.includes('molen') || input.includes('stevens'))) {
       // Master fallback for administrator
       setManagerLoggedIn(true);
       localStorage.setItem('manager_logged_in', 'true');
@@ -331,7 +339,10 @@ export default function App() {
       };
       setLogs(prev => [newLog, ...prev]);
     } else {
-      const activeManagers = employees.filter(e => e.role === 'beheerder').map(e => `${e.name}${e.email ? ` (${e.email})` : ''}`).join(', ');
+      const activeManagers = employees
+        .filter(e => e && e.role === 'beheerder')
+        .map(e => `${e.name || 'Beheerder'}${e.email ? ` (${e.email})` : ''}`)
+        .join(', ');
       setLoginError(t(
         `E-mail of naam niet herkend als beheerder. Actieve beheerders: ${activeManagers || 'Hans Stevens'}.`,
         `Email or name not recognized as manager. Active managers: ${activeManagers || 'Hans Stevens'}.`
@@ -2666,15 +2677,15 @@ export default function App() {
                       {t('Geregistreerde beheerders met toegang:', 'Registered managers with access:')}
                     </p>
                     <span className="text-[9px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full">
-                      👑 {employees.filter(e => e.role === 'beheerder').length} {t('beheerder(s)', 'manager(s)')}
+                      👑 {employees.filter(e => e && e.role === 'beheerder').length} {t('beheerder(s)', 'manager(s)')}
                     </span>
                   </div>
                   <div className="space-y-1">
-                    {employees.filter(e => e.role === 'beheerder').map(mgr => (
+                    {employees.filter(e => e && e.role === 'beheerder').map(mgr => (
                       <div key={mgr.id} className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700">
                         <span className="flex items-center gap-1.5">
                           <span className="text-amber-500">👑</span>
-                          <span>{mgr.name}</span>
+                          <span>{mgr.name || 'Beheerder'}</span>
                           {mgr.email && <span className="text-slate-400 font-normal text-[11px]">({mgr.email})</span>}
                         </span>
                         <span className="font-mono text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-250">

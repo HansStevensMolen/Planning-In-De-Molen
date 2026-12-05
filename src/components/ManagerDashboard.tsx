@@ -1602,7 +1602,8 @@ export default function ManagerDashboard({
 
   // Helper to render statuut badge
   const renderStatuutBadge = (statuut: EmployeeStatuut, emp?: Employee) => {
-    const is4Day = emp?.contractDaysPerWeek === 4 || (emp && (emp.name === "Pat" || emp.name.toLowerCase().includes("matthias") || emp.name.toLowerCase().includes("mathias")));
+    const empNameLower = (emp?.name || '').toLowerCase();
+    const is4Day = emp?.contractDaysPerWeek === 4 || (emp && (emp.name === "Pat" || empNameLower.includes("matthias") || empNameLower.includes("mathias")));
     const stylings: Record<EmployeeStatuut, string> = {
       Student: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       Flexi: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -2115,8 +2116,8 @@ export default function ManagerDashboard({
         const unscheduledTeamStaff = allTeamStaff.filter(e => !scheduledEmpIdsInWeek.has(e.id));
 
         const baseFiltered = deptEmployeesPool.filter(emp => {
-          if (emp.id === 'open_shift') return false;
-          const matchSearch = planningSearch.trim() === '' || emp.name.toLowerCase().includes(planningSearch.toLowerCase());
+          if (!emp || emp.id === 'open_shift') return false;
+          const matchSearch = planningSearch.trim() === '' || (emp.name || '').toLowerCase().includes(planningSearch.toLowerCase());
           const matchStatuut = selectedStatuutFilter === 'all' || emp.statuut === selectedStatuutFilter;
           const matchExperience = selectedExperienceFilter === 'all' || emp.experience === selectedExperienceFilter;
           const isScheduled = scheduledEmpIdsInWeek.has(emp.id);
@@ -2652,7 +2653,7 @@ export default function ManagerDashboard({
                               className="w-7 h-7 rounded-lg text-white font-black text-[11px] flex items-center justify-center shrink-0 shadow-2xs"
                               style={{ backgroundColor: m.employee.color }}
                             >
-                              {m.employee.name.slice(0, 2).toUpperCase()}
+                              {(m.employee.name || '').slice(0, 2).toUpperCase()}
                             </div>
                             <div className="min-w-0">
                               <div className="text-xs font-black text-slate-900 truncate">
@@ -2884,7 +2885,7 @@ export default function ManagerDashboard({
                                   {emp.avatarUrl ? (
                                     <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
                                   ) : (
-                                    emp.name.split(' ').map(n => n[0]).join('')
+                                    (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                                   )}
                                 </div>
                                 <div className="min-w-0">
@@ -3207,7 +3208,7 @@ export default function ManagerDashboard({
 
                                   <div className="flex items-center justify-between text-[10px] font-bold text-amber-900 mt-1">
                                     <span className="truncate max-w-[85px]">
-                                      {assignedEmp ? `${assignedEmp.name.split(' ')[0]}` : t('Open (iedereen)', 'Open (everyone)')}
+                                      {assignedEmp ? `${(assignedEmp.name || '').split(' ')[0]}` : t('Open (iedereen)', 'Open (everyone)')}
                                     </span>
                                     <span className={`text-[9px] px-1.5 py-0.2 rounded-full font-black ${
                                       candidatesCount > 0 ? 'bg-emerald-200 text-emerald-950' : 'bg-amber-200/80 text-amber-900'
@@ -3316,7 +3317,7 @@ export default function ManagerDashboard({
                               {emp.avatarUrl ? (
                                 <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
                               ) : (
-                                emp.name.split(' ').map(n => n[0]).join('')
+                                (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                               )}
                             </div>
                             <div className="truncate flex-1 min-w-0">
@@ -3974,7 +3975,8 @@ export default function ManagerDashboard({
         const unscheduledTeamCount = allTeamStaff.filter(e => !scheduledEmpIdsInWeek.has(e.id)).length;
 
         const baseFiltered = availPool.filter(emp => {
-          const matchSearch = emp.name.toLowerCase().includes(managerAvailSearch.toLowerCase());
+          if (!emp) return false;
+          const matchSearch = (emp.name || '').toLowerCase().includes(managerAvailSearch.toLowerCase());
           const matchStatuut = managerAvailStatuutFilter === 'all' || emp.statuut === managerAvailStatuutFilter;
           const matchExperience = managerAvailExperienceFilter === 'all' || emp.experience === managerAvailExperienceFilter;
           const isScheduled = scheduledEmpIdsInWeek.has(emp.id);
@@ -4605,7 +4607,7 @@ export default function ManagerDashboard({
                                 {emp.avatarUrl ? (
                                   <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
                                 ) : (
-                                  emp.name.split(' ').map(n => n[0]).join('')
+                                  (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                                 )}
                               </span>
                               <div className="min-w-0">
@@ -4613,14 +4615,18 @@ export default function ManagerDashboard({
                                 <div className="text-[11px] font-bold text-orange-600 uppercase">
                                   {emp.statuut} • {emp.experience}
                                 </div>
-                                {lastScheduledMap[emp.id] && (
-                                  <div
-                                    className="text-[10px] font-semibold text-indigo-700 truncate"
-                                    title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
-                                  >
-                                    Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}
-                                  </div>
-                                )}
+                                {(() => {
+                                  const ls = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
+                                  if (!ls) return null;
+                                  return (
+                                    <div
+                                      className="text-[10px] font-semibold text-indigo-700 truncate"
+                                      title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${ls.fullLabel}`}
+                                    >
+                                      {t('Laatst ingeplande dag:', 'Last scheduled day:')} {ls.dayLabel}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
 
@@ -4837,7 +4843,7 @@ export default function ManagerDashboard({
                                   {emp.avatarUrl ? (
                                     <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
                                   ) : (
-                                    emp.name.split(' ').map(n => n[0]).join('')
+                                    (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                                   )}
                                 </span>
                                 <div className="truncate flex-1 min-w-0">
@@ -4909,15 +4915,19 @@ export default function ManagerDashboard({
                                       </span>
                                     </div>
                                   )}
-                                  {lastScheduledMap[emp.id] && (
-                                    <div
-                                      className="mt-1 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
-                                      title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
-                                    >
-                                      <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
-                                      <span className="truncate">Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}</span>
-                                    </div>
-                                  )}
+                                  {(() => {
+                                    const ls = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
+                                    if (!ls) return null;
+                                    return (
+                                      <div
+                                        className="mt-1 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
+                                        title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${ls.fullLabel}`}
+                                      >
+                                        <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
+                                        <span className="truncate">{t('Laatst ingeplande dag:', 'Last scheduled day:')} {ls.dayLabel}</span>
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               </div>
                             </td>
@@ -5305,7 +5315,7 @@ export default function ManagerDashboard({
                               className="w-10 h-10 rounded-full flex items-center justify-center text-white font-black text-sm uppercase ring-2 ring-orange-200 border border-white"
                               style={{ backgroundColor: requester.color }}
                             >
-                              {requester.name.split(' ').map(n => n[0]).join('')}
+                              {(requester.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')}
                             </div>
                             <div>
                               <h4 className="font-black text-xs text-slate-800 uppercase tracking-tight">{requester.name}</h4>
@@ -5510,8 +5520,8 @@ export default function ManagerDashboard({
                         <div className="space-y-2 flex-1">
                           <div className="flex items-center justify-between flex-wrap gap-1.5">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border border-current ${CATEGORY_COLORS[not.category]}`}>
-                                {getNoticeCategoryLabel(not.category, lang)}
+                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border border-current ${CATEGORY_COLORS[not.category] || CATEGORY_COLORS.algemeen}`}>
+                                {getNoticeCategoryLabel(not.category || 'algemeen', lang)}
                               </span>
                               <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
                                 resolvedDept === 'keuken'
@@ -6059,7 +6069,7 @@ export default function ManagerDashboard({
                               {emp.avatarUrl ? (
                                 <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover" />
                               ) : (
-                                emp.name.split(' ').map(n => n[0]).join('')
+                                (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                               )}
                               
                               {/* Hover Camera Overlay */}
@@ -6263,14 +6273,18 @@ export default function ManagerDashboard({
                             <CalendarIcon size={11} className="text-indigo-600 shrink-0" />
                             <span>Laatst ingeplande dag:</span>
                           </span>
-                          {lastScheduledMap[emp.id] && (
-                            <div
-                              className="text-[10px] font-black text-indigo-800 truncate pl-4 mt-0.5"
-                              title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
-                            >
-                              {lastScheduledMap[emp.id].dayLabel}
-                            </div>
-                          )}
+                          {(() => {
+                            const ls = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
+                            if (!ls) return null;
+                            return (
+                              <div
+                                className="text-[10px] font-black text-indigo-800 truncate pl-4 mt-0.5"
+                                title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${ls.fullLabel}`}
+                              >
+                                {ls.dayLabel}
+                              </div>
+                            );
+                          })()}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <input
@@ -6905,7 +6919,7 @@ export default function ManagerDashboard({
                     {targetEmp.avatarUrl ? (
                       <img src={targetEmp.avatarUrl} alt={targetEmp.name} className="w-full h-full object-cover" />
                     ) : (
-                      targetEmp.name.split(' ').map(n => n[0]).join('')
+                      (targetEmp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                     )}
                   </span>
                   <div>

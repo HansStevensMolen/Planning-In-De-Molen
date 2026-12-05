@@ -107,10 +107,13 @@ function buildLastScheduledRecord(
   backupCreatedAt?: number,
   referenceDate: Date = new Date()
 ): LastScheduledInfo | null {
-  if (!shift.employeeId || shift.employeeId === 'open_shift' || shift.isOpenShift) {
+  if (!shift || !shift.employeeId || shift.employeeId === 'open_shift' || shift.isOpenShift) {
     return null;
   }
   if (shift.status === 'draft') {
+    return null;
+  }
+  if (typeof shift.day !== 'number' || Number.isNaN(shift.day)) {
     return null;
   }
 
@@ -209,7 +212,10 @@ export function computeLastScheduledMap(
   referenceDate: Date = new Date()
 ): Record<string, LastScheduledInfo> {
   const todayIso = getLocalTodayIso(referenceDate);
-  const validEmployeeIds = new Set(employees.map(e => e.id));
+  const safeEmployees = Array.isArray(employees) ? employees : [];
+  const safeActiveShifts = Array.isArray(activeShifts) ? activeShifts : [];
+  const safeBackups = Array.isArray(scheduleBackups) ? scheduleBackups : [];
+  const validEmployeeIds = new Set(safeEmployees.filter(e => e && e.id).map(e => e.id));
   const shiftResult: Record<string, LastScheduledInfo> = {};
 
   // 1. Seed from remembered past shift records in localStorage (only valid employees and <= today)
@@ -225,14 +231,15 @@ export function computeLastScheduledMap(
     ) {
       if (isCandidateNewer(rec, shiftResult[rec.employeeId])) {
         // Ensure dayLabel & full day name exist even if cached from an older format
-        const normalizedDayLabel = rec.dayLabel || buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.dayLabel || rec.shortLabel;
-        const normalizedShort = rec.shortLabel?.includes('(') && DAYS_FULL_NL.some(d => rec.shortLabel.startsWith(d))
+        const normalizedDayLabel = rec.dayLabel || buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.dayLabel || rec.shortLabel || rec.isoDate;
+        const normalizedShort = rec.shortLabel?.includes('(') && DAYS_FULL_NL.some(d => (rec.shortLabel || '').startsWith(d))
           ? rec.shortLabel
-          : (buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.shortLabel || rec.shortLabel);
+          : (buildManualLastScheduledRecord(rec.employeeId, rec.isoDate, rec.department)?.shortLabel || rec.shortLabel || rec.isoDate);
         shiftResult[rec.employeeId] = {
           ...rec,
           dayLabel: normalizedDayLabel,
           shortLabel: normalizedShort,
+          fullLabel: rec.fullLabel || normalizedDayLabel,
           source: 'shift'
         };
       }
@@ -240,10 +247,10 @@ export function computeLastScheduledMap(
   });
 
   // 2. Look back through all old schedule backups
-  scheduleBackups.forEach((backup) => {
+  safeBackups.forEach((backup) => {
     if (!backup || !Array.isArray(backup.shifts)) return;
     backup.shifts.forEach((sh) => {
-      if (!sh.employeeId || !validEmployeeIds.has(sh.employeeId)) return;
+      if (!sh || !sh.employeeId || !validEmployeeIds.has(sh.employeeId)) return;
       const rec = buildLastScheduledRecord(sh, backup.createdAt, referenceDate);
       if (!rec || rec.isoDate > todayIso) return;
       if (isCandidateNewer(rec, shiftResult[sh.employeeId])) {
@@ -253,8 +260,8 @@ export function computeLastScheduledMap(
   });
 
   // 3. Check all active shifts (which also retain past weeks & earlier days of current week)
-  activeShifts.forEach((sh) => {
-    if (!sh.employeeId || !validEmployeeIds.has(sh.employeeId)) return;
+  safeActiveShifts.forEach((sh) => {
+    if (!sh || !sh.employeeId || !validEmployeeIds.has(sh.employeeId)) return;
     const rec = buildLastScheduledRecord(sh, undefined, referenceDate);
     if (!rec || rec.isoDate > todayIso) return;
     if (isCandidateNewer(rec, shiftResult[sh.employeeId])) {
@@ -269,8 +276,8 @@ export function computeLastScheduledMap(
 
   // 4. Merge manually entered dates from Employee records (stored in Firestore)
   const result: Record<string, LastScheduledInfo> = { ...shiftResult };
-  employees.forEach((emp) => {
-    if (!emp.manualLastScheduledDate) return;
+  safeEmployees.forEach((emp) => {
+    if (!emp || !emp.id || !emp.manualLastScheduledDate) return;
     const manualRec = buildManualLastScheduledRecord(
       emp.id,
       emp.manualLastScheduledDate,
@@ -293,33 +300,45 @@ const MONTHS_EN_LS = [
 const MONTHS_SHORT_EN_LS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export function formatLastScheduledLabels(
-  info: LastScheduledInfo,
+  info?: LastScheduledInfo | null,
   lang: 'nl' | 'en' = 'nl'
-): { dayLabel: string; shortLabel: string; fullLabel: string } {
+): { dayLabel: string; shortLabel: string; fullLabel: string } | null {
+  if (!info || (!info.dayLabel && !info.shortLabel && !info.isoDate)) {
+    return null;
+  }
+
+  const fallbackDay = info.dayLabel || info.shortLabel || info.isoDate || '';
+  const fallbackShort = info.shortLabel || fallbackDay;
+  const fallbackFull = info.fullLabel || fallbackDay;
+
   if (lang === 'nl') {
     return {
-      dayLabel: info.dayLabel,
-      shortLabel: info.shortLabel,
-      fullLabel: info.fullLabel
+      dayLabel: fallbackDay,
+      shortLabel: fallbackShort,
+      fullLabel: fallbackFull
     };
   }
   const parts = (info.isoDate || '').split('-');
   if (parts.length !== 3) {
-    return { dayLabel: info.dayLabel, shortLabel: info.shortLabel, fullLabel: info.fullLabel };
+    return { dayLabel: fallbackDay, shortLabel: fallbackShort, fullLabel: fallbackFull };
   }
   const year = Number(parts[0]);
   const monthIdx = Number(parts[1]) - 1;
   const dayOfMonth = Number(parts[2]);
   const utc = new Date(Date.UTC(year, monthIdx, dayOfMonth));
-  const dayIdx = Number.isNaN(utc.getTime()) ? info.day : (utc.getUTCDay() + 6) % 7;
+  if (Number.isNaN(utc.getTime())) {
+    return { dayLabel: fallbackDay, shortLabel: fallbackShort, fullLabel: fallbackFull };
+  }
+  const dayIdx = (utc.getUTCDay() + 6) % 7;
   const dayFull = DAYS_FULL_EN_LS[dayIdx] || '';
   const mFull = MONTHS_EN_LS[monthIdx] || '';
   const mShort = MONTHS_SHORT_EN_LS[monthIdx] || '';
   const deptEn = info.department === 'keuken' ? 'Kitchen' : 'Front of House';
+  const wkNum = info.weekNumber || CURRENT_WEEK_NUMBER;
   const dayLabel = `${dayFull}, ${mFull} ${dayOfMonth}, ${year}`;
-  const shortLabel = `${dayFull} ${dayOfMonth} ${mShort} (W${info.weekNumber})`;
+  const shortLabel = `${dayFull} ${dayOfMonth} ${mShort} (W${wkNum})`;
   const fullLabel = info.source === 'manual'
-    ? `${dayLabel} (Week ${info.weekNumber}) • Manually entered`
-    : `${dayLabel} (Week ${info.weekNumber}) • ${info.startTime} - ${info.endTime} (${deptEn})`;
+    ? `${dayLabel} (Week ${wkNum}) • Manually entered`
+    : `${dayLabel} (Week ${wkNum}) • ${info.startTime || ''} - ${info.endTime || ''} (${deptEn})`;
   return { dayLabel, shortLabel, fullLabel };
 }

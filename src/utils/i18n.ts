@@ -109,9 +109,10 @@ export function getAvailabilityStatusLabel(
 }
 
 export function getNoticeCategoryLabel(
-  category: 'planning' | 'wijziging' | 'belangrijk' | 'algemeen' | string,
+  category: 'planning' | 'wijziging' | 'belangrijk' | 'algemeen' | string | undefined,
   lang: AppLanguage
 ): string {
+  if (!category) return '';
   if (lang === 'nl') return category;
   switch (category) {
     case 'planning':

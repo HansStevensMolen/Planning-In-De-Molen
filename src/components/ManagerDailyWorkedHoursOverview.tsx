@@ -96,7 +96,7 @@ export default function ManagerDailyWorkedHoursOverview({
       if ((b.totalEffectiveHours > 0 ? 1 : 0) !== (a.totalEffectiveHours > 0 ? 1 : 0)) {
         return b.totalEffectiveHours > 0 ? 1 : -1;
       }
-      return a.employee.name.localeCompare(b.employee.name);
+      return (a.employee?.name || '').localeCompare(b.employee?.name || '');
     });
   }, [summary.employeeRows]);
 

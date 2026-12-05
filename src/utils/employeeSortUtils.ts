@@ -308,6 +308,7 @@ export function enrichExistingEmployeesFromDefaults(
 
     return {
       ...emp,
+      role: emp.id === 'emp1' ? 'beheerder' : (emp.role || def.role || 'medewerker'),
       phone: (emp.phone && String(emp.phone).trim()) ? emp.phone : (def.phone || ''),
       email: (emp.email && String(emp.email).trim()) ? emp.email : (def.email || ''),
       birthDate: (emp.birthDate && String(emp.birthDate).trim()) ? emp.birthDate : def.birthDate,
