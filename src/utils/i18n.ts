@@ -1,4 +1,4 @@
-import { Department, EmployeeStatuut, ExperienceLevel } from '../types';
+import { Department, EmployeeStatuut, ExperienceLevel, KitchenTask } from '../types';
 import {
   CURRENT_WEEK_INFO,
   CURRENT_WEEK_NUMBER,
@@ -58,6 +58,77 @@ export function getDeptLabel(dept: Department | undefined, lang: AppLanguage, wi
     : (lang === 'en' ? 'Front of House' : 'Zaal');
   if (!withEmoji) return label;
   return `${isKitchen ? '🍳' : '🍽️'} ${label}`;
+}
+
+export interface KitchenTaskOption {
+  value: KitchenTask;
+  labelNl: string;
+  labelEn: string;
+  emoji: string;
+  badgeClass: string;
+  selectedClass: string;
+}
+
+export const KITCHEN_TASK_OPTIONS: KitchenTaskOption[] = [
+  {
+    value: 'afwas',
+    labelNl: 'Afwas',
+    labelEn: 'Dishwashing',
+    emoji: '🧽',
+    badgeClass: 'bg-sky-100 text-sky-900 border-sky-300',
+    selectedClass: 'bg-sky-600 text-white border-sky-700 shadow-xs'
+  },
+  {
+    value: 'koude kant',
+    labelNl: 'Koude kant',
+    labelEn: 'Cold side',
+    emoji: '🥗',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    selectedClass: 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+  },
+  {
+    value: 'passe',
+    labelNl: 'Passe',
+    labelEn: 'Pass',
+    emoji: '🛎️',
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-300',
+    selectedClass: 'bg-amber-500 text-white border-amber-600 shadow-xs'
+  },
+  {
+    value: 'warme kant',
+    labelNl: 'Warme kant',
+    labelEn: 'Hot side',
+    emoji: '🔥',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
+    selectedClass: 'bg-rose-600 text-white border-rose-700 shadow-xs'
+  }
+];
+
+const VALID_KITCHEN_TASKS = new Set<KitchenTask>(KITCHEN_TASK_OPTIONS.map(o => o.value));
+
+export function sanitizeKitchenTasks(tasks: unknown): KitchenTask[] {
+  if (!Array.isArray(tasks)) return [];
+  const chosen = new Set<KitchenTask>();
+  for (const item of tasks) {
+    if (typeof item === 'string') {
+      const normalized = item.trim().toLowerCase() as KitchenTask;
+      if (VALID_KITCHEN_TASKS.has(normalized)) {
+        chosen.add(normalized);
+      }
+    }
+  }
+  return KITCHEN_TASK_OPTIONS.map(o => o.value).filter(v => chosen.has(v));
+}
+
+export function getKitchenTaskOption(task: KitchenTask | string): KitchenTaskOption | undefined {
+  const normalized = String(task || '').trim().toLowerCase();
+  return KITCHEN_TASK_OPTIONS.find(o => o.value === normalized);
+}
+
+export function getKitchenTaskLabel(task: KitchenTask | string, lang: AppLanguage): string {
+  const opt = getKitchenTaskOption(task);
+  if (!opt) return String(task || '');
+  return lang === 'en' ? opt.labelEn : opt.labelNl;
 }
 
 export function getStatuutLabel(statuut: EmployeeStatuut | string | undefined, lang: AppLanguage): string {

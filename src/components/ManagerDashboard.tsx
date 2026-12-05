@@ -48,6 +48,7 @@ import {
   Bell,
   BellRing,
   Eye,
+  EyeOff,
   Info,
   BarChart3,
   Edit,
@@ -77,9 +78,13 @@ import {
   getNoticeCategoryLabel,
   formatShiftTimeDisplay,
   getLocalizedDayDateInfo,
-  getLocalizedWeekLabel
+  getLocalizedWeekLabel,
+  KITCHEN_TASK_OPTIONS,
+  sanitizeKitchenTasks,
+  getKitchenTaskOption,
+  getKitchenTaskLabel
 } from '../utils/i18n';
-import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry, ScheduleBackup } from '../types';
+import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, KitchenTask, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry, ScheduleBackup } from '../types';
 import { isKitchenRelatedNotice, resolveNoticeDepartment } from '../utils/noticeUtils';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
@@ -304,9 +309,14 @@ export default function ManagerDashboard({
       if (!isKitchenMode && prev === 'keuken') return 'zaal';
       return prev;
     });
-    setNewEmp(prev => ({ ...prev, department: isKitchenMode ? 'keuken' : 'zaal' }));
+    setNewEmp(prev => ({
+      ...prev,
+      department: isKitchenMode ? 'keuken' : 'zaal',
+      kitchenTasks: isKitchenMode ? prev.kitchenTasks : []
+    }));
     setBulkDepartment(isKitchenMode ? 'keuken' : 'zaal');
     setManagerAvailDeptFilter(isKitchenMode ? 'keuken' : 'all');
+    if (!isKitchenMode) setSelectedKitchenTaskFilter('all');
   }, [isKitchenMode]);
 
   // Mobile smartphone day card states
@@ -460,7 +470,8 @@ export default function ManagerDashboard({
     facebookUrl: '', 
     pin: '1234',
     role: 'medewerker' as 'medewerker' | 'beheerder',
-    manualLastScheduledDate: ''
+    manualLastScheduledDate: '',
+    kitchenTasks: [] as KitchenTask[]
   });
   const [isBulkMode, setIsBulkMode] = useState(false);
   const [bulkNamesText, setBulkNamesText] = useState('');
@@ -481,6 +492,7 @@ export default function ManagerDashboard({
   const [editEmpFacebook, setEditEmpFacebook] = useState('');
   const [editEmpPin, setEditEmpPin] = useState('1234');
   const [editEmpRole, setEditEmpRole] = useState<'medewerker' | 'beheerder'>('medewerker');
+  const [editEmpKitchenTasks, setEditEmpKitchenTasks] = useState<KitchenTask[]>([]);
   const [selectedAvatarEmployee, setSelectedAvatarEmployee] = useState<Employee | null>(null);
 
   const [newNotice, setNewNotice] = useState<{
@@ -505,6 +517,7 @@ export default function ManagerDashboard({
   // Filter for roster grid
   const [selectedStatuutFilter, setSelectedStatuutFilter] = useState<'all' | EmployeeStatuut>('all');
   const [selectedExperienceFilter, setSelectedExperienceFilter] = useState<'all' | ExperienceLevel>('all');
+  const [selectedKitchenTaskFilter, setSelectedKitchenTaskFilter] = useState<'all' | KitchenTask>('all');
 
   // Auto-planner state
   const [autoPlanWeek, setAutoPlanWeek] = useState<number>(NEXT_WEEK_NUMBER);
@@ -535,6 +548,41 @@ export default function ManagerDashboard({
     if (!isKitchenMode) return notices;
     return notices.filter(n => isKitchenRelatedNotice(n, shifts, employees));
   }, [notices, isKitchenMode, shifts, employees]);
+
+  const toggleKitchenTaskInList = (currentTasks: KitchenTask[], task: KitchenTask): KitchenTask[] => {
+    const clean = sanitizeKitchenTasks(currentTasks);
+    if (clean.includes(task)) {
+      return clean.filter(tItem => tItem !== task);
+    }
+    return sanitizeKitchenTasks([...clean, task]);
+  };
+
+  const renderKitchenTaskBadges = (emp: Employee, compact = false) => {
+    if (emp.department !== 'keuken') return null;
+    const tasks = sanitizeKitchenTasks(emp.kitchenTasks);
+    if (tasks.length === 0) return null;
+    return (
+      <div
+        className={`flex flex-wrap items-center gap-1 ${compact ? 'mt-0.5' : 'mt-1'}`}
+        title={t('Keukentaken (alleen zichtbaar voor beheerder)', 'Kitchen tasks (visible to manager only)')}
+      >
+        {tasks.map(task => {
+          const opt = getKitchenTaskOption(task);
+          return (
+            <span
+              key={task}
+              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-black border leading-none ${
+                compact ? 'text-[8.5px]' : 'text-[9px]'
+              } ${opt?.badgeClass || 'bg-amber-100 text-amber-900 border-amber-300'}`}
+            >
+              <span>{opt?.emoji || '🍳'}</span>
+              <span>{getKitchenTaskLabel(task, lang)}</span>
+            </span>
+          );
+        })}
+      </div>
+    );
+  };
 
   // Active weeks dynamically generated: strictly >= CURRENT_WEEK_NUMBER
   const activeWeeks = getAutoActiveWeeks(CURRENT_WEEK_NUMBER, extraWeekNumbers, shifts);
@@ -1314,9 +1362,12 @@ export default function ManagerDashboard({
     const bgStyles = bgs[employees.length % bgs.length];
     const parts = bgStyles.split(' ');
 
+    const resolvedDept = newEmp.department || (isKitchenMode ? 'keuken' : 'zaal');
+    const cleanTasks = resolvedDept === 'keuken' ? sanitizeKitchenTasks(newEmp.kitchenTasks) : [];
+
     onAddEmployee({
       name: newEmp.name,
-      department: newEmp.department || (isKitchenMode ? 'keuken' : 'zaal'),
+      department: resolvedDept,
       statuut: newEmp.statuut,
       birthDate: newEmp.birthDate ? newEmp.birthDate : undefined,
       manualLastScheduledDate: newEmp.manualLastScheduledDate ? newEmp.manualLastScheduledDate : undefined,
@@ -1330,7 +1381,8 @@ export default function ManagerDashboard({
       active: true,
       firstLoginComplete: true,
       pin: newEmp.pin.trim() || '1234',
-      role: newEmp.role || 'medewerker'
+      role: newEmp.role || 'medewerker',
+      ...(cleanTasks.length > 0 ? { kitchenTasks: cleanTasks } : {})
     });
 
     if (newEmp.role === 'beheerder') {
@@ -1343,7 +1395,7 @@ export default function ManagerDashboard({
       setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
     }
 
-    setNewEmp({ name: '', department: isKitchenMode ? 'keuken' : 'zaal', statuut: 'Student', birthDate: '', experience: 'Beginner', email: '', phone: '', facebookUrl: '', pin: '1234', role: 'medewerker', manualLastScheduledDate: '' });
+    setNewEmp({ name: '', department: isKitchenMode ? 'keuken' : 'zaal', statuut: 'Student', birthDate: '', experience: 'Beginner', email: '', phone: '', facebookUrl: '', pin: '1234', role: 'medewerker', manualLastScheduledDate: '', kitchenTasks: [] });
     setShowEmployeeModal(false);
   };
 
@@ -1409,6 +1461,7 @@ export default function ManagerDashboard({
     setEditEmpFacebook(emp.facebookUrl || '');
     setEditEmpPin(emp.pin || '1234');
     setEditEmpRole(emp.role === 'beheerder' ? 'beheerder' : 'medewerker');
+    setEditEmpKitchenTasks(sanitizeKitchenTasks(emp.kitchenTasks));
   };
 
   const handleSaveEmployeeEdit = (emp: Employee) => {
@@ -1428,6 +1481,7 @@ export default function ManagerDashboard({
       return;
     }
     const cleanPin = editEmpPin.trim() || '1234';
+    const cleanTasks = editEmpDepartment === 'keuken' ? sanitizeKitchenTasks(editEmpKitchenTasks) : [];
     onUpdateEmployee({
       ...emp,
       name: editEmpName.trim(),
@@ -1440,7 +1494,8 @@ export default function ManagerDashboard({
       phone: editEmpPhone.trim(),
       facebookUrl: normalizeFacebookUrl(editEmpFacebook) || undefined,
       pin: cleanPin,
-      role: editEmpRole
+      role: editEmpRole,
+      kitchenTasks: cleanTasks.length > 0 ? cleanTasks : undefined
     });
     setEditingEmployeeId(null);
   };
@@ -2120,6 +2175,9 @@ export default function ManagerDashboard({
           const matchSearch = planningSearch.trim() === '' || (emp.name || '').toLowerCase().includes(planningSearch.toLowerCase());
           const matchStatuut = selectedStatuutFilter === 'all' || emp.statuut === selectedStatuutFilter;
           const matchExperience = selectedExperienceFilter === 'all' || emp.experience === selectedExperienceFilter;
+          const matchKitchenTask = selectedKitchenTaskFilter === 'all' || (
+            emp.department === 'keuken' && sanitizeKitchenTasks(emp.kitchenTasks).includes(selectedKitchenTaskFilter)
+          );
           const isScheduled = scheduledEmpIdsInWeek.has(emp.id);
           const hasOpenAvailability = (() => {
             const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
@@ -2134,7 +2192,7 @@ export default function ManagerDashboard({
           } else if (planningScheduledFilter === 'available') {
             matchScheduled = hasOpenAvailability;
           }
-          return matchSearch && matchStatuut && matchExperience && matchScheduled && emp.id !== 'emp1';
+          return matchSearch && matchStatuut && matchExperience && matchKitchenTask && matchScheduled && emp.id !== 'emp1';
         });
 
         let deptEmployees: Employee[] = [];
@@ -2394,6 +2452,24 @@ export default function ManagerDashboard({
                       <option value="Ervaren">{getExperienceLabel('Ervaren', lang)}</option>
                       <option value="Verantwoordelijke">{getExperienceLabel('Verantwoordelijke', lang)}</option>
                     </select>
+
+                    {/* Keukentaak filter (alleen zichtbaar in keukenmodus voor beheerder) */}
+                    {isKitchenMode && (
+                      <select
+                        aria-label={t('Filter op keukentaak (alleen beheerder)', 'Filter by kitchen task (manager only)')}
+                        value={selectedKitchenTaskFilter}
+                        onChange={(e) => setSelectedKitchenTaskFilter(e.target.value as 'all' | KitchenTask)}
+                        className="bg-amber-50 border border-amber-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-amber-950 focus:outline-none cursor-pointer"
+                        title={t('Filter keukenpersoneel op taak (verborgen voor personeel)', 'Filter kitchen staff by task (hidden from staff)')}
+                      >
+                        <option value="all">🔒 {t('Alle Keukentaken', 'All Kitchen Tasks')}</option>
+                        {KITCHEN_TASK_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.emoji} {lang === 'en' ? opt.labelEn : opt.labelNl}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
 
                   {/* Right: Warnings chip & Details toggle */}
@@ -2893,6 +2969,7 @@ export default function ManagerDashboard({
                                   <div className="text-xs font-bold text-slate-600 tabular-nums">
                                     {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)} • {getDeptLabel(sh.department, lang)}
                                   </div>
+                                  {renderKitchenTaskBadges(emp, true)}
                                 </div>
                               </div>
 
@@ -3029,13 +3106,13 @@ export default function ManagerDashboard({
                                 )}
                               </div>
                               {lastSchedFormatted && (
-                                <div
-                                  className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5"
+                                <div className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5"
                                   title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${lastSchedFormatted.fullLabel}`}
                                 >
                                   {t('Laatst ingeplande dag:', 'Last scheduled day:')} {lastSchedFormatted.dayLabel}
                                 </div>
                               )}
+                              {renderKitchenTaskBadges(emp, true)}
                             </div>
 
                             <button
@@ -3353,6 +3430,7 @@ export default function ManagerDashboard({
                                   );
                                 })()}
                               </div>
+                              {renderKitchenTaskBadges(emp, true)}
 
                               {/* Visuele Waarschuwing Overwerk (> 45u) */}
                               {isOvertime && (
@@ -4615,6 +4693,7 @@ export default function ManagerDashboard({
                                 <div className="text-[11px] font-bold text-orange-600 uppercase">
                                   {emp.statuut} • {emp.experience}
                                 </div>
+                                {renderKitchenTaskBadges(emp, true)}
                                 {(() => {
                                   const ls = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
                                   if (!ls) return null;
@@ -4871,6 +4950,7 @@ export default function ManagerDashboard({
                                   <span className="text-[9px] font-black uppercase text-orange-600 tracking-wider block truncate">
                                     {emp.statuut} {emp.contractDaysPerWeek === 4 ? '(4d)' : ''} ({emp.experience})
                                   </span>
+                                  {renderKitchenTaskBadges(emp, true)}
                                   <div className="mt-1 flex flex-wrap items-center gap-1">
                                     {isScheduledThisWeek ? (
                                       <span className="text-[9px] font-black text-emerald-950 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-2xs">
@@ -5748,7 +5828,8 @@ export default function ManagerDashboard({
                     facebookUrl: '',
                     birthDate: '',
                     pin: '1234',
-                    manualLastScheduledDate: ''
+                    manualLastScheduledDate: '',
+                    kitchenTasks: []
                   });
                   setShowEmployeeModal(true);
                 }}
@@ -5867,6 +5948,46 @@ export default function ManagerDashboard({
                           </select>
                         </div>
                       </div>
+
+                      {/* Keukentaken (multi-select checkboxes, verborgen voor personeel) */}
+                      {editEmpDepartment === 'keuken' && (
+                        <div className="space-y-1.5 bg-amber-50/80 border border-amber-200 rounded-xl p-2.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-black text-amber-950 uppercase tracking-tight flex items-center gap-1">
+                              <UtensilsCrossed size={11} className="text-amber-700" />
+                              <span>{t('Keukentaken (meerdere mogelijk)', 'Kitchen Tasks (multi-select)')}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded-md bg-slate-800 text-white" title={t('Niet zichtbaar voor het personeel', 'Hidden from staff')}>
+                              <EyeOff size={9} />
+                              <span>{t('Alleen beheerder', 'Manager only')}</span>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {KITCHEN_TASK_OPTIONS.map(opt => {
+                              const checked = editEmpKitchenTasks.includes(opt.value);
+                              return (
+                                <label
+                                  key={opt.value}
+                                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer transition select-none ${
+                                    checked
+                                      ? opt.selectedClass
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => setEditEmpKitchenTasks(prev => toggleKitchenTaskInList(prev, opt.value))}
+                                    className="w-3.5 h-3.5 accent-amber-600 rounded cursor-pointer"
+                                  />
+                                  <span>{opt.emoji}</span>
+                                  <span className="truncate">{lang === 'en' ? opt.labelEn : opt.labelNl}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Geboortedatum (verplicht voor studenten) */}
                       <div className="space-y-1 bg-amber-50/60 border border-amber-200/80 rounded-xl p-2.5">
@@ -6230,6 +6351,56 @@ export default function ManagerDashboard({
                           )}
                         </div>
                       </div>
+
+                      {/* Keukentaken (alleen zichtbaar en bewerkbaar voor beheerder — verborgen voor personeel) */}
+                      {emp.department === 'keuken' && (
+                        <div className="bg-amber-50/75 border border-amber-200/90 rounded-2xl p-2.5 space-y-2 text-left">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-black uppercase tracking-tight text-amber-950 flex items-center gap-1">
+                              <UtensilsCrossed size={11} className="text-amber-700 shrink-0" />
+                              <span>{t('Keukentaken', 'Kitchen Tasks')}</span>
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-800 text-white text-[8.5px] font-black uppercase tracking-tight"
+                              title={t('Deze taken zijn strikt verborgen voor het personeel', 'These tasks are strictly hidden from staff')}
+                            >
+                              <EyeOff size={9} />
+                              <span>{t('Alleen beheerder', 'Manager only')}</span>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {KITCHEN_TASK_OPTIONS.map(opt => {
+                              const empTasks = sanitizeKitchenTasks(emp.kitchenTasks);
+                              const isChecked = empTasks.includes(opt.value);
+                              return (
+                                <label
+                                  key={opt.value}
+                                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl border text-[11px] font-black cursor-pointer transition select-none ${
+                                    isChecked
+                                      ? opt.selectedClass
+                                      : 'bg-white/90 text-slate-600 border-amber-200/70 hover:bg-white'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {
+                                      const nextTasks = toggleKitchenTaskInList(empTasks, opt.value);
+                                      onUpdateEmployee({
+                                        ...emp,
+                                        kitchenTasks: nextTasks.length > 0 ? nextTasks : undefined
+                                      });
+                                    }}
+                                    className="w-3.5 h-3.5 accent-amber-600 rounded cursor-pointer shrink-0"
+                                  />
+                                  <span>{opt.emoji}</span>
+                                  <span className="truncate">{lang === 'en' ? opt.labelEn : opt.labelNl}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Display contact details if filled */}
                       {(emp.email || emp.phone || emp.facebookUrl) && (
@@ -7397,6 +7568,37 @@ export default function ManagerDashboard({
                   </div>
                 </div>
 
+                {(() => {
+                  const chosenEmp = selectedShift.employeeId && selectedShift.employeeId !== 'open_shift'
+                    ? employees.find(x => x.id === selectedShift.employeeId)
+                    : null;
+                  if (!chosenEmp || chosenEmp.department !== 'keuken') return null;
+                  const tasks = sanitizeKitchenTasks(chosenEmp.kitchenTasks);
+                  if (tasks.length === 0) return null;
+                  return (
+                    <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase text-amber-950 flex items-center gap-1">
+                        <EyeOff size={11} className="text-slate-600" />
+                        <span>{t('Keukentaken (alleen beheerder):', 'Kitchen tasks (manager only):')}</span>
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {tasks.map(task => {
+                          const opt = getKitchenTaskOption(task);
+                          return (
+                            <span
+                              key={task}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black border ${opt?.badgeClass || 'bg-amber-100 text-amber-900 border-amber-300'}`}
+                            >
+                              <span>{opt?.emoji}</span>
+                              <span>{getKitchenTaskLabel(task, lang)}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Banner: Openstellen voor Zelf-Inplannen */}
                 <div className={`p-3 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 ${
                   selectedShift.isOpenShift || selectedShift.employeeId === 'open_shift'
@@ -7914,7 +8116,7 @@ export default function ManagerDashboard({
       {/* MEDEWERKER TOEVOEGEN MODAL */}
       {showEmployeeModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-xl space-y-4">
+          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center">
               <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Teamlid Registreren</h3>
               <button 
@@ -7978,13 +8180,64 @@ export default function ManagerDashboard({
                   <select
                     required
                     value={newEmp.department || 'zaal'}
-                    onChange={(e) => setNewEmp({ ...newEmp, department: e.target.value as Department })}
+                    onChange={(e) => {
+                      const nextDept = e.target.value as Department;
+                      setNewEmp({
+                        ...newEmp,
+                        department: nextDept,
+                        kitchenTasks: nextDept === 'keuken' ? newEmp.kitchenTasks : []
+                      });
+                    }}
                     className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-bold cursor-pointer"
                   >
                     <option value="zaal">🍽️ Zaal (IDM Zaal)</option>
                     <option value="keuken">🍳 Keuken (IDM Keuken)</option>
                   </select>
                 </div>
+
+                {(newEmp.department || (isKitchenMode ? 'keuken' : 'zaal')) === 'keuken' && (
+                  <div className="space-y-2 bg-amber-50/80 border border-amber-200 rounded-xl p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-amber-950 uppercase tracking-tight flex items-center gap-1.5">
+                        <UtensilsCrossed size={13} className="text-amber-700" />
+                        <span>{t('Keukentaken (meerdere mogelijk)', 'Kitchen Tasks (multi-select)')}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[9px] font-black px-2 py-0.5 rounded-md bg-slate-800 text-white">
+                        <EyeOff size={10} />
+                        <span>{t('Verborgen voor personeel', 'Hidden from staff')}</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {KITCHEN_TASK_OPTIONS.map(opt => {
+                        const checked = newEmp.kitchenTasks.includes(opt.value);
+                        return (
+                          <label
+                            key={opt.value}
+                            className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-xs font-black cursor-pointer transition select-none ${
+                              checked
+                                ? opt.selectedClass
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setNewEmp(prev => ({
+                                  ...prev,
+                                  kitchenTasks: toggleKitchenTaskInList(prev.kitchenTasks, opt.value)
+                                }))
+                              }
+                              className="w-3.5 h-3.5 accent-amber-600 rounded cursor-pointer"
+                            />
+                            <span>{opt.emoji}</span>
+                            <span>{lang === 'en' ? opt.labelEn : opt.labelNl}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">

@@ -1,6 +1,7 @@
 import { Employee, EmployeeAvailability, DayAvailability, Shift } from '../types';
 import { getEffectiveEmployeeAvailability } from './weekUtils';
 import { isMinorStudent, isShiftEndingAfter23 } from './employeeAgeUtils';
+import { sanitizeKitchenTasks } from './i18n';
 
 /**
  * Normaliseert invoer voor een Facebook-profiel naar een volwaardige werkende Facebook URL.
@@ -126,6 +127,15 @@ function mergeEmployeeRecords<T extends { id: string; name?: string }>(canonical
     active: c.active !== false && d.active !== false,
     firstLoginComplete: c.firstLoginComplete || d.firstLoginComplete || false
   };
+
+  const cTasks = sanitizeKitchenTasks(c.kitchenTasks);
+  const dTasks = sanitizeKitchenTasks(d.kitchenTasks);
+  const resolvedTasks = cTasks.length > 0 ? cTasks : dTasks;
+  if (resolvedTasks.length > 0 && merged.department === 'keuken') {
+    merged.kitchenTasks = resolvedTasks;
+  } else {
+    delete merged.kitchenTasks;
+  }
 
   return merged as T;
 }

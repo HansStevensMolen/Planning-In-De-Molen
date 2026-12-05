@@ -18,6 +18,7 @@ export interface EmployeeAvailability {
 }
 
 export type Department = 'zaal' | 'keuken';
+export type KitchenTask = 'afwas' | 'koude kant' | 'passe' | 'warme kant';
 export type EmployeeStatuut = 'Student' | 'Flexi' | 'Vast' | 'Extra';
 export type ExperienceLevel = 'Beginner' | 'Gemiddeld' | 'Ervaren' | 'Verantwoordelijke';
 
@@ -60,6 +61,7 @@ export interface Employee {
   birthDate?: string; // Geboortedatum (YYYY-MM-DD), wettelijk verplicht voor studenten
   manualLastScheduledDate?: string; // Handmatig ingevulde datum (YYYY-MM-DD) wanneer medewerker laatst stond ingepland
   recurringAvailability?: RecurringAvailability; // Vaste shiften per week of om de 2 weken (Flexi, Student, Extra)
+  kitchenTasks?: KitchenTask[]; // Alleen zichtbaar voor beheerder (verborgen voor personeel): afwas, koude kant, passe, warme kant
 }
 
 export interface Shift {
