@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, User, Phone, Mail, Facebook, Check, Sparkles, Building2, Briefcase, AlertCircle, ExternalLink, KeyRound, Eye, EyeOff, UserPlus, Calendar, ShieldAlert } from 'lucide-react';
 import { Employee, Department, EmployeeStatuut, ExperienceLevel } from '../types';
 import { calculateAge } from '../utils/employeeAgeUtils';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface StaffProfileModalProps {
   isOpen: boolean;
@@ -11,6 +12,7 @@ interface StaffProfileModalProps {
   onAddEmployee?: (employeeData: Omit<Employee, 'id'>) => Employee | void;
   onSelectEmployeeId?: (id: string) => void;
   allEmployeesCount: number;
+  defaultDepartment?: Department;
 }
 
 export default function StaffProfileModal({
@@ -20,14 +22,17 @@ export default function StaffProfileModal({
   onSaveEmployee,
   onAddEmployee,
   onSelectEmployeeId,
-  allEmployeesCount
+  allEmployeesCount,
+  defaultDepartment
 }: StaffProfileModalProps) {
+  const { lang, t, appMode } = useLanguage();
   const isNew = !employee;
+  const fallbackDept: Department = defaultDepartment || appMode || 'zaal';
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [facebook, setFacebook] = useState('');
-  const [department, setDepartment] = useState<Department>('zaal');
+  const [department, setDepartment] = useState<Department>(fallbackDept);
   const [statuut, setStatuut] = useState<EmployeeStatuut>('Student');
   const [birthDate, setBirthDate] = useState('');
   const [experience, setExperience] = useState<ExperienceLevel>('Beginner');
@@ -44,7 +49,7 @@ export default function StaffProfileModal({
       setName(employee.name || '');
       setPhone(employee.phone || '');
       setFacebook(employee.facebookUrl || '');
-      setDepartment(employee.department || 'zaal');
+      setDepartment(employee.department || fallbackDept);
       setStatuut(employee.statuut || 'Student');
       setBirthDate(employee.birthDate || '');
       setExperience(employee.experience || 'Beginner');
@@ -54,7 +59,7 @@ export default function StaffProfileModal({
       setName('');
       setPhone('');
       setFacebook('');
-      setDepartment('zaal');
+      setDepartment(fallbackDept);
       setStatuut('Student');
       setBirthDate('');
       setExperience('Beginner');
@@ -62,7 +67,7 @@ export default function StaffProfileModal({
       setPin('1234');
     }
     setError(null);
-  }, [employee, isOpen]);
+  }, [employee, isOpen, fallbackDept]);
 
   if (!isOpen) return null;
 
@@ -89,23 +94,25 @@ export default function StaffProfileModal({
     const normalizedFacebook = normalizeFacebookUrl(facebook);
 
     if (!cleanName) {
-      setError('Vul a.u.b. je volledige naam in.');
+      setError(t('Vul a.u.b. je volledige naam in.', 'Please enter your full name.'));
       return;
     }
 
     if (!cleanPhone) {
-      setError('Vul a.u.b. een telefoonnummer (GSM) in zodat het team je kan bereiken.');
+      setError(t('Vul a.u.b. een telefoonnummer (GSM) in zodat het team je kan bereiken.', 'Please enter a mobile phone number so the team can reach you.'));
       return;
     }
 
-    // Mandatory Date of Birth check for students
     if (statuut === 'Student' && !cleanBirthDate) {
-      setError('Geboortedatum is wettelijk verplicht voor studenten om de arbeidsregels voor minderjarigen (-18 jaar: max 23u en max 8u/dag) te kunnen controleren.');
+      setError(t(
+        'Geboortedatum is wettelijk verplicht voor studenten om de arbeidsregels voor minderjarigen (-18 jaar: max 23u en max 8u/dag) te kunnen controleren.',
+        'Date of birth is legally required for students to verify minor labor rules (<18: max 23:00 and max 8h/day).'
+      ));
       return;
     }
 
     if (!/^[0-9]{4}$/.test(cleanPin)) {
-      setError('De pincode moet exact 4 cijfers bevatten (bijv. 1234).');
+      setError(t('De pincode moet exact 4 cijfers bevatten (bijv. 1234).', 'PIN code must be exactly 4 digits (e.g. 1234).'));
       return;
     }
 
@@ -188,7 +195,7 @@ export default function StaffProfileModal({
             type="button"
             onClick={onClose}
             className="absolute top-5 right-5 w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition active:scale-90 cursor-pointer"
-            title="Sluiten"
+            title={t('Sluiten', 'Close')}
           >
             <X size={18} />
           </button>
@@ -199,17 +206,23 @@ export default function StaffProfileModal({
             </div>
             <div>
               <span className="text-[10px] font-black uppercase tracking-widest text-orange-200">
-                {isNew ? 'Nieuwe medewerker toevoegen' : 'Jouw profiel bij In De Molen'}
+                {isNew ? t('Nieuwe medewerker toevoegen', 'Add new staff member') : t('Jouw profiel bij In De Molen', 'Your profile at In De Molen')}
               </span>
               <h3 className="text-xl font-black uppercase tracking-tight">
-                {isNew ? 'Jezelf Toevoegen Aan Het Team' : 'Mijn Gegevens Bewerken'}
+                {isNew ? t('Jezelf Toevoegen Aan Het Team', 'Join the Team') : t('Mijn Gegevens Bewerken', 'Edit My Details')}
               </h3>
             </div>
           </div>
           <p className="text-xs text-orange-100 font-medium mt-2 leading-relaxed">
             {isNew 
-              ? 'Vul je gegevens in om jezelf toe te voegen aan het personeelsportaal van Café In De Molen. Je wordt direct ingelogd zodat je jouw beschikbaarheden kunt doorgeven.' 
-              : 'Werk je contactgegevens en persoonlijke instellingen bij zodat collega\'s en de planner jou makkelijk kunnen bereiken.'}
+              ? t(
+                  'Vul je gegevens in om jezelf toe te voegen aan het personeelsportaal van Café In De Molen. Je wordt direct ingelogd zodat je jouw beschikbaarheden kunt doorgeven.',
+                  'Fill in your details to join the In De Molen staff portal. You will be signed in immediately so you can submit your availability.'
+                )
+              : t(
+                  'Werk je contactgegevens en persoonlijke instellingen bij zodat collega\'s en de planner jou makkelijk kunnen bereiken.',
+                  'Update your contact details and personal settings so colleagues and the manager can reach you easily.'
+                )}
           </p>
         </div>
 
@@ -227,14 +240,14 @@ export default function StaffProfileModal({
           <div className="space-y-1.5">
             <label htmlFor="staff-profile-name" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
               <User size={14} className="text-orange-600 stroke-[2.5]" />
-              <span>Volledige Naam <span className="text-rose-500">*</span></span>
+              <span>{t('Volledige Naam', 'Full Name')} <span className="text-rose-500">*</span></span>
             </label>
             <input
               id="staff-profile-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="bijv. Sophie De Smet"
+              placeholder={t('bijv. Sophie De Smet', 'e.g. Alex Peeters')}
               required
               className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-900 rounded-xl px-4 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 transition"
             />
@@ -244,19 +257,19 @@ export default function StaffProfileModal({
           <div className="space-y-1.5">
             <label htmlFor="staff-profile-phone" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
               <Phone size={14} className="text-orange-600 stroke-[2.5]" />
-              <span>Telefoonnummer (GSM voor WhatsApp) <span className="text-rose-500">*</span></span>
+              <span>{t('Telefoonnummer (GSM voor WhatsApp)', 'Mobile Phone (WhatsApp)')} <span className="text-rose-500">*</span></span>
             </label>
             <input
               id="staff-profile-phone"
               type="tel"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="bijv. 0470 12 34 56"
+              placeholder={t('bijv. 0470 12 34 56', 'e.g. +32 470 12 34 56')}
               required
               className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-900 rounded-xl px-4 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 transition"
             />
             <p className="text-[10px] text-slate-500 font-medium">
-              Nodig voor de WhatsApp-planning en oproepen bij collegaruil.
+              {t('Nodig voor de WhatsApp-planning en oproepen bij collegaruil.', 'Required for WhatsApp schedule updates and shift swap requests.')}
             </p>
           </div>
 
@@ -265,16 +278,16 @@ export default function StaffProfileModal({
             <label htmlFor="staff-profile-email" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Mail size={14} className="text-orange-600 stroke-[2.5]" />
-                <span>E-mailadres</span>
+                <span>{t('E-mailadres', 'Email Address')}</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-bold lowercase">(voor agenda & updates)</span>
+              <span className="text-[10px] text-slate-400 font-bold lowercase">{t('(voor agenda & updates)', '(for calendar & updates)')}</span>
             </label>
             <input
               id="staff-profile-email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="bijv. sophie.desmet@gmail.com"
+              placeholder={t('bijv. sophie.desmet@gmail.com', 'e.g. alex@gmail.com')}
               className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-900 rounded-xl px-4 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 transition"
             />
           </div>
@@ -284,9 +297,9 @@ export default function StaffProfileModal({
             <label htmlFor="staff-profile-facebook" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Facebook size={14} className="text-blue-600 stroke-[2.5]" />
-                <span>Facebook Profiel</span>
+                <span>{t('Facebook Profiel', 'Facebook Profile')}</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-bold lowercase">link of naam (optioneel)</span>
+              <span className="text-[10px] text-slate-400 font-bold lowercase">{t('link of naam (optioneel)', 'link or handle (optional)')}</span>
             </label>
             <div className="relative">
               <input
@@ -294,7 +307,7 @@ export default function StaffProfileModal({
                 type="text"
                 value={facebook}
                 onChange={(e) => setFacebook(e.target.value)}
-                placeholder="bijv. facebook.com/sophie.desmet of @sophie.desmet"
+                placeholder={t('bijv. facebook.com/sophie.desmet of @sophie.desmet', 'e.g. facebook.com/username or @handle')}
                 className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-900 rounded-xl px-4 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 transition pr-8"
               />
               {facebook.trim() && (
@@ -303,7 +316,7 @@ export default function StaffProfileModal({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-blue-600 hover:text-blue-800 p-1"
-                  title="Test link"
+                  title={t('Test link', 'Test link')}
                 >
                   <ExternalLink size={14} />
                 </a>
@@ -316,7 +329,7 @@ export default function StaffProfileModal({
             <div className="space-y-1.5">
               <label htmlFor="staff-profile-dept" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
                 <Building2 size={13} className="text-orange-500" />
-                <span>Afdeling</span>
+                <span>{t('Afdeling', 'Department')}</span>
               </label>
               <select
                 id="staff-profile-dept"
@@ -324,15 +337,15 @@ export default function StaffProfileModal({
                 onChange={(e) => setDepartment(e.target.value as Department)}
                 className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
               >
-                <option value="zaal">🍽️ Zaal</option>
-                <option value="keuken">🍳 Keuken</option>
+                <option value="zaal">🍽️ {t('Zaal', 'Front of House')}</option>
+                <option value="keuken">🍳 {t('Keuken', 'Kitchen')}</option>
               </select>
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="staff-profile-statuut" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
                 <Briefcase size={13} className="text-orange-500" />
-                <span>Statuut</span>
+                <span>{t('Statuut', 'Contract Type')}</span>
               </label>
               <select
                 id="staff-profile-statuut"
@@ -342,7 +355,7 @@ export default function StaffProfileModal({
               >
                 <option value="Student">Student</option>
                 <option value="Flexi">Flexi-job</option>
-                <option value="Vast">Vaste medewerker</option>
+                <option value="Vast">{t('Vaste medewerker', 'Permanent')}</option>
                 <option value="Extra">Extra</option>
               </select>
             </div>
@@ -350,7 +363,7 @@ export default function StaffProfileModal({
             <div className="space-y-1.5">
               <label htmlFor="staff-profile-experience" className="text-xs font-black uppercase text-slate-700 tracking-tight flex items-center gap-1.5">
                 <Sparkles size={13} className="text-orange-500" />
-                <span>Ervaring</span>
+                <span>{t('Ervaring', 'Experience')}</span>
               </label>
               <select
                 id="staff-profile-experience"
@@ -359,14 +372,14 @@ export default function StaffProfileModal({
                 className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
               >
                 <option value="Beginner">Beginner</option>
-                <option value="Gemiddeld">Gemiddeld</option>
-                <option value="Ervaren">Ervaren</option>
-                <option value="Verantwoordelijke">Verantwoordelijke</option>
+                <option value="Gemiddeld">{t('Gemiddeld', 'Intermediate')}</option>
+                <option value="Ervaren">{t('Ervaren', 'Experienced')}</option>
+                <option value="Verantwoordelijke">{t('Verantwoordelijke', 'Supervisor')}</option>
               </select>
             </div>
           </div>
 
-          {/* 5b. Geboortedatum & Leeftijdscontrole (Wettelijk verplicht voor studenten) */}
+          {/* 5b. Geboortedatum */}
           <div className={`p-3.5 rounded-2xl border transition-all ${
             statuut === 'Student' 
               ? 'bg-amber-50/70 border-amber-300 shadow-xs' 
@@ -375,13 +388,13 @@ export default function StaffProfileModal({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 mb-2">
               <label htmlFor="staff-profile-birthdate" className="text-xs font-black uppercase text-slate-800 tracking-tight flex items-center gap-1.5">
                 <Calendar size={14} className={statuut === 'Student' ? 'text-amber-600' : 'text-slate-500'} />
-                <span>Geboortedatum</span>
+                <span>{t('Geboortedatum', 'Date of Birth')}</span>
                 {statuut === 'Student' ? (
                   <span className="text-[10px] font-black text-amber-900 bg-amber-200/90 border border-amber-300 px-2 py-0.5 rounded-full">
-                    Verplicht voor studenten *
+                    {t('Verplicht voor studenten *', 'Required for students *')}
                   </span>
                 ) : (
-                  <span className="text-[10px] text-slate-400 font-medium lowercase">(optioneel)</span>
+                  <span className="text-[10px] text-slate-400 font-medium lowercase">{t('(optioneel)', '(optional)')}</span>
                 )}
               </label>
 
@@ -390,11 +403,11 @@ export default function StaffProfileModal({
                   {isMinor ? (
                     <span className="text-[11px] font-black text-rose-800 bg-rose-100 border border-rose-300 px-2 py-0.5 rounded-lg flex items-center gap-1">
                       <ShieldAlert size={12} className="text-rose-600" />
-                      <span>{calculatedAge} jaar • Minderjarig (-18)</span>
+                      <span>{calculatedAge} {t('jaar • Minderjarig (-18)', 'y/o • Minor (<18)')}</span>
                     </span>
                   ) : (
                     <span className="text-[11px] font-black text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-lg">
-                      ✓ {calculatedAge} jaar • Meerderjarig (18+)
+                      ✓ {calculatedAge} {t('jaar • Meerderjarig (18+)', 'y/o • Adult (18+)')}
                     </span>
                   )}
                 </div>
@@ -416,16 +429,23 @@ export default function StaffProfileModal({
                   <div className="text-rose-900 bg-rose-50 border border-rose-200 p-2 rounded-xl flex items-start gap-1.5">
                     <ShieldAlert size={15} className="text-rose-600 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Belgische wetgeving studenten &lt; 18 jaar:</strong> Mag <u>niet na 23u00</u> werken en <u>maximaal 8 uur per dag</u>. Het systeem blokkeert automatisch overtredingen bij de roosterplanning.
+                      {lang === 'en' ? (
+                        <><strong>Belgian law for students &lt; 18:</strong> May <u>not work past 23:00</u> and <u>max 8 hours/day</u>. The system prevents violations automatically.</>
+                      ) : (
+                        <><strong>Belgische wetgeving studenten &lt; 18 jaar:</strong> Mag <u>niet na 23u00</u> werken en <u>maximaal 8 uur per dag</u>. Het systeem blokkeert automatisch overtredingen bij de roosterplanning.</>
+                      )}
                     </span>
                   </div>
                 ) : calculatedAge !== null ? (
                   <p className="text-emerald-800">
-                    ✓ Meerderjarig: mag na 23u00 werken en sluitdiensten draaien.
+                    {t('✓ Meerderjarig: mag na 23u00 werken en sluitdiensten draaien.', '✓ Adult (18+): eligible for closing shifts and work after 23:00.')}
                   </p>
                 ) : (
                   <p className="text-amber-800">
-                    ℹ️ Vul je geboortedatum in zodat we weten of de regels voor -18 jaar (verbod op werk na 23u00 & max 8u/dag) van toepassing zijn.
+                    {t(
+                      'ℹ️ Vul je geboortedatum in zodat we weten of de regels voor -18 jaar (verbod op werk na 23u00 & max 8u/dag) van toepassing zijn.',
+                      'ℹ️ Enter your date of birth to check if <18 student rules (no work after 23:00 & max 8h/day) apply.'
+                    )}
                   </p>
                 )}
               </div>
@@ -437,7 +457,7 @@ export default function StaffProfileModal({
             <div className="flex justify-between items-center">
               <label htmlFor="staff-profile-pin" className="text-xs font-black uppercase text-slate-800 tracking-tight flex items-center gap-1.5">
                 <KeyRound size={14} className="text-orange-600" />
-                <span>Persoonlijke Pincode (4 cijfers)</span>
+                <span>{t('Persoonlijke Pincode (4 cijfers)', 'Personal PIN Code (4 digits)')}</span>
               </label>
               <button
                 type="button"
@@ -445,7 +465,7 @@ export default function StaffProfileModal({
                 className="text-[11px] font-bold text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer"
               >
                 {showPin ? <EyeOff size={13} /> : <Eye size={13} />}
-                <span>{showPin ? 'Verberg' : 'Toon'}</span>
+                <span>{showPin ? t('Verberg', 'Hide') : t('Toon', 'Show')}</span>
               </button>
             </div>
             <input
@@ -460,7 +480,10 @@ export default function StaffProfileModal({
               className="w-full bg-white border border-orange-300 text-slate-900 rounded-xl px-3 py-2 text-sm font-black tracking-widest text-center focus:outline-none focus:ring-2 focus:ring-orange-500"
             />
             <p className="text-[10px] text-slate-600 font-medium leading-relaxed">
-              🔒 Met deze pincode log je veilig in. Kies gerust een eigen 4-cijferige pincode (standaard is 1234).
+              {t(
+                '🔒 Met deze pincode log je veilig in. Kies gerust een eigen 4-cijferige pincode (standaard is 1234).',
+                '🔒 Sign in securely using this PIN. Feel free to set your own 4-digit PIN (default is 1234).'
+              )}
             </p>
           </div>
 
@@ -472,7 +495,7 @@ export default function StaffProfileModal({
               onClick={onClose}
               className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs uppercase tracking-tight rounded-xl transition cursor-pointer"
             >
-              Annuleren
+              {t('Annuleren', 'Cancel')}
             </button>
             <button
               id="staff-profile-submit-btn"
@@ -480,7 +503,7 @@ export default function StaffProfileModal({
               className="flex-1 py-3 bg-orange-500 hover:bg-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
             >
               <Check size={16} className="stroke-[3]" />
-              <span>{isNew ? 'Jezelf Toevoegen & Starten' : 'Gegevens Opslaan'}</span>
+              <span>{isNew ? t('Jezelf Toevoegen & Starten', 'Add & Get Started') : t('Gegevens Opslaan', 'Save Details')}</span>
             </button>
           </div>
         </form>

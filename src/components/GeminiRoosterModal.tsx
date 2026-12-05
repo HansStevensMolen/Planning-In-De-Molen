@@ -28,6 +28,7 @@ interface GeminiRoosterModalProps {
   availabilities: EmployeeAvailability[];
   availableWeeks: WeekMeta[];
   defaultWeekNumber: number;
+  defaultDepartment?: 'all' | 'zaal' | 'keuken';
   onApplyProposal: (shifts: Shift[], publishImmediately: boolean, weekNumber: number, aiSummary?: string) => void;
 }
 
@@ -48,14 +49,22 @@ export const GeminiRoosterModal: React.FC<GeminiRoosterModalProps> = ({
   availabilities,
   availableWeeks,
   defaultWeekNumber,
+  defaultDepartment = 'all',
   onApplyProposal
 }) => {
   const [selectedWeek, setSelectedWeek] = useState<number>(defaultWeekNumber);
   const [customInstructions, setCustomInstructions] = useState<string>('');
-  const [departmentFocus, setDepartmentFocus] = useState<'all' | 'zaal' | 'keuken'>('all');
+  const [departmentFocus, setDepartmentFocus] = useState<'all' | 'zaal' | 'keuken'>(defaultDepartment);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [proposal, setProposal] = useState<GeminiRoosterProposalResponse | null>(null);
   const [activeDayTab, setActiveDayTab] = useState<number>(0);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setDepartmentFocus(defaultDepartment);
+      setSelectedWeek(defaultWeekNumber);
+    }
+  }, [isOpen, defaultDepartment, defaultWeekNumber]);
 
   if (!isOpen) return null;
 

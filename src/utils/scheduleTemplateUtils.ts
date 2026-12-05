@@ -14,7 +14,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
   {
     id: 'builtin_volle_bezetting_zaterdag',
     name: 'Volle bezetting zaterdag',
-    description: 'Complete weekend-topbezetting met lunch (zaal+keuken), avondploeg met sluitdienst (02:30), hulpsluit en keukenbrigade.',
+    description: 'Complete weekend-topbezetting met lunch (zaal+keuken), avondploeg met sluitdienst (02:00), hulpsluit en keukenbrigade.',
     category: 'day',
     targetDay: 5, // Zaterdag
     isBuiltIn: true,
@@ -22,7 +22,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
     shifts: [
       { day: 5, department: 'zaal', startTime: '11:30', endTime: '16:00', role: 'Zaal Lunch', notes: 'Lunchservice & terras' },
       { day: 5, department: 'keuken', startTime: '12:00', endTime: '15:30', role: 'Keuken Lunch', notes: 'Lunchbereiding' },
-      { day: 5, department: 'zaal', startTime: '16:00', endTime: '02:30', role: 'Zaal Sluit', notes: 'Shiftverantwoordelijke & sluitdienst' },
+      { day: 5, department: 'zaal', startTime: '16:00', endTime: '02:00', role: 'Zaal Sluit', notes: 'Shiftverantwoordelijke & sluitdienst' },
       { day: 5, department: 'zaal', startTime: '17:00', endTime: '00:00', role: 'Zaal Hulpsluit', notes: 'Hulpsluit (koffiemachine & kassa)' },
       { day: 5, department: 'zaal', startTime: '18:00', endTime: '23:30', role: 'Zaal Versterking', notes: 'Piekuren bediening' },
       { day: 5, department: 'keuken', startTime: '16:30', endTime: '22:30', role: 'Keuken Chef', notes: 'Warme & koude keuken' },
@@ -32,13 +32,13 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
   {
     id: 'builtin_vrijdagavond_topdrukte',
     name: 'Vrijdagavond Topdrukte',
-    description: 'Stevige avondbezetting voor de start van het weekend. Inclusief sluitdienst tot 02:30, hulpsluit en dubbele keukenkracht.',
+    description: 'Stevige avondbezetting voor de start van het weekend. Inclusief sluitdienst tot 02:00, hulpsluit en dubbele keukenkracht.',
     category: 'day',
     targetDay: 4, // Vrijdag
     isBuiltIn: true,
     createdAt: 1718000000000,
     shifts: [
-      { day: 4, department: 'zaal', startTime: '16:00', endTime: '02:30', role: 'Zaal Sluit', notes: 'Sluitdienst café' },
+      { day: 4, department: 'zaal', startTime: '16:00', endTime: '02:00', role: 'Zaal Sluit', notes: 'Sluitdienst café' },
       { day: 4, department: 'zaal', startTime: '17:00', endTime: '00:00', role: 'Zaal Hulpsluit', notes: 'Hulpsluit' },
       { day: 4, department: 'zaal', startTime: '18:00', endTime: '23:00', role: 'Zaal Bediening', notes: 'Tafelbediening & bar' },
       { day: 4, department: 'keuken', startTime: '16:30', endTime: '22:30', role: 'Keuken Chef', notes: 'Avondservice' },
@@ -48,7 +48,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
   {
     id: 'builtin_drukke_zondag_familiedag',
     name: 'Drukke Zondag (Familiedag)',
-    description: 'Vroege opening vanaf 10:00 uur voor wandelaars en gezinnen. Doorlopende bediening tot sluiting om 00:30.',
+    description: 'Vroege opening vanaf 10:00 uur voor wandelaars en gezinnen. Doorlopende bediening tot sluiting om 00:00.',
     category: 'day',
     targetDay: 6, // Zondag
     isBuiltIn: true,
@@ -56,7 +56,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
     shifts: [
       { day: 6, department: 'zaal', startTime: '10:00', endTime: '16:00', role: 'Zaal Ochtend/Middag', notes: 'Opening om 10u00' },
       { day: 6, department: 'keuken', startTime: '10:30', endTime: '15:30', role: 'Keuken Lunch', notes: 'Zondagse lunch' },
-      { day: 6, department: 'zaal', startTime: '16:00', endTime: '00:30', role: 'Zaal Sluit', notes: 'Zondagssluiting 00:30' },
+      { day: 6, department: 'zaal', startTime: '16:00', endTime: '00:00', role: 'Zaal Sluit', notes: 'Zondagssluiting 0u00' },
       { day: 6, department: 'zaal', startTime: '17:00', endTime: '23:00', role: 'Zaal Hulpsluit', notes: 'Afwas & bediening' },
       { day: 6, department: 'keuken', startTime: '16:30', endTime: '22:00', role: 'Keuken Avond', notes: 'Avondkaart' }
     ]
@@ -64,13 +64,13 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
   {
     id: 'builtin_standaard_weekdag',
     name: 'Standaard Weekdag (Ma - Do)',
-    description: 'Efficiënte bezetting voor een gewone openingsdag. Zaalsluit om 01:30 en keuken tot 22:00.',
+    description: 'Efficiënte bezetting voor een gewone openingsdag. Zaalsluit om 01:00 en keuken tot 22:00.',
     category: 'day',
     targetDay: 1, // Dinsdag / Weekdag
     isBuiltIn: true,
     createdAt: 1718000000000,
     shifts: [
-      { day: 1, department: 'zaal', startTime: '16:00', endTime: '01:30', role: 'Zaal Sluit', notes: 'Tap & sluitdienst' },
+      { day: 1, department: 'zaal', startTime: '16:00', endTime: '01:00', role: 'Zaal Sluit', notes: 'Tap & sluitdienst' },
       { day: 1, department: 'zaal', startTime: '17:30', endTime: '23:00', role: 'Zaal Bediening', notes: 'Tafelopvolging' },
       { day: 1, department: 'keuken', startTime: '16:30', endTime: '22:00', role: 'Keuken Chef', notes: 'Avondkeuken' }
     ]
@@ -84,7 +84,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
     createdAt: 1718000000000,
     shifts: [
       // Vrijdag (4)
-      { day: 4, department: 'zaal', startTime: '16:00', endTime: '02:30', role: 'Zaal Sluit', notes: 'Vr Sluit' },
+      { day: 4, department: 'zaal', startTime: '16:00', endTime: '02:00', role: 'Zaal Sluit', notes: 'Vr Sluit' },
       { day: 4, department: 'zaal', startTime: '17:00', endTime: '00:00', role: 'Zaal Hulpsluit', notes: 'Vr Hulpsluit' },
       { day: 4, department: 'zaal', startTime: '18:00', endTime: '23:00', role: 'Zaal Bediening', notes: 'Vr Bediening' },
       { day: 4, department: 'keuken', startTime: '16:30', endTime: '22:30', role: 'Keuken Chef', notes: 'Vr Keuken' },
@@ -92,7 +92,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
       // Zaterdag (5)
       { day: 5, department: 'zaal', startTime: '11:30', endTime: '16:00', role: 'Zaal Lunch', notes: 'Za Lunch' },
       { day: 5, department: 'keuken', startTime: '12:00', endTime: '15:30', role: 'Keuken Lunch', notes: 'Za Lunch' },
-      { day: 5, department: 'zaal', startTime: '16:00', endTime: '02:30', role: 'Zaal Sluit', notes: 'Za Sluit' },
+      { day: 5, department: 'zaal', startTime: '16:00', endTime: '02:00', role: 'Zaal Sluit', notes: 'Za Sluit' },
       { day: 5, department: 'zaal', startTime: '17:00', endTime: '00:00', role: 'Zaal Hulpsluit', notes: 'Za Hulpsluit' },
       { day: 5, department: 'zaal', startTime: '18:00', endTime: '23:30', role: 'Zaal Versterking', notes: 'Za Bediening' },
       { day: 5, department: 'keuken', startTime: '16:30', endTime: '22:30', role: 'Keuken Chef', notes: 'Za Keuken' },
@@ -100,7 +100,7 @@ export const BUILT_IN_TEMPLATES: ScheduleTemplate[] = [
       // Zondag (6)
       { day: 6, department: 'zaal', startTime: '10:00', endTime: '16:00', role: 'Zaal Ochtend', notes: 'Zo Ochtend' },
       { day: 6, department: 'keuken', startTime: '10:30', endTime: '15:30', role: 'Keuken Lunch', notes: 'Zo Lunch' },
-      { day: 6, department: 'zaal', startTime: '16:00', endTime: '00:30', role: 'Zaal Sluit', notes: 'Zo Sluit' },
+      { day: 6, department: 'zaal', startTime: '16:00', endTime: '00:00', role: 'Zaal Sluit', notes: 'Zo Sluit' },
       { day: 6, department: 'zaal', startTime: '17:00', endTime: '23:00', role: 'Zaal Hulp', notes: 'Zo Hulp' },
       { day: 6, department: 'keuken', startTime: '16:30', endTime: '22:00', role: 'Keuken Avond', notes: 'Zo Keuken' }
     ]

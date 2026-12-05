@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, X, Calendar, MessageSquare, ChevronRight, Sparkles } from 'lucide-react';
+import { Bell, X, Calendar, ChevronRight } from 'lucide-react';
 import { Notice } from '../types';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface InAppNotificationBannerProps {
   latestNotice: Notice | null;
@@ -17,6 +18,7 @@ export default function InAppNotificationBanner({
   onViewNotice,
   onViewSchedule
 }: InAppNotificationBannerProps) {
+  const { t } = useLanguage();
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [isVisible, setIsVisible] = useState(false);
 
@@ -32,13 +34,11 @@ export default function InAppNotificationBanner({
       return;
     }
 
-    // Never show a personal notice belonging to another employee
     if (latestNotice.targetEmployeeId && latestNotice.targetEmployeeId !== employeeId) {
       setIsVisible(false);
       return;
     }
 
-    // Check if dismissed in this session for this employee
     try {
       const storedDismissed = sessionStorage.getItem(storageKey);
       if (storedDismissed === latestNotice.id) {
@@ -92,14 +92,14 @@ export default function InAppNotificationBanner({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] font-black uppercase tracking-wider text-orange-400">
-                {isPlanning ? 'Rooster Update' : 'Nieuw Bericht'}
+                {isPlanning ? t('Rooster Update', 'Schedule Update') : t('Nieuw Bericht', 'New Notice')}
               </span>
               {employeeName && (
                 <span className="text-[10px] font-bold text-emerald-300 truncate">
-                  • Voor {employeeName}
+                  • {t('Voor', 'For')} {employeeName}
                 </span>
               )}
-              <span className="text-[9px] text-slate-400">• Zojuist</span>
+              <span className="text-[9px] text-slate-400">• {t('Zojuist', 'Just now')}</span>
             </div>
             <p className="text-xs font-bold text-white truncate group-hover:text-orange-200 transition">
               {latestNotice.title}
@@ -109,14 +109,14 @@ export default function InAppNotificationBanner({
 
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-[11px] font-bold text-orange-300 hidden sm:inline-flex items-center gap-0.5">
-            <span>Bekijken</span>
+            <span>{t('Bekijken', 'View')}</span>
             <ChevronRight size={13} />
           </span>
           <button
             type="button"
             onClick={handleDismiss}
             className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition"
-            aria-label="Sluiten"
+            aria-label={t('Sluiten', 'Close')}
           >
             <X size={15} />
           </button>

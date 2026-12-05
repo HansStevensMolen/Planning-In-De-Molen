@@ -105,6 +105,9 @@ import {
   findAvailableUnscheduledStaffForShift, 
   generateFreedShiftNotices 
 } from './utils/freedShiftNotificationUtils';
+import { useLanguage } from './contexts/LanguageContext';
+import { getDayName, getDeptLabel, getLocalizedDayDateInfo } from './utils/i18n';
+import { isKitchenRelatedNotice, resolveNoticeDepartment, pruneExpiredNotices } from './utils/noticeUtils';
 
 const DAYS_OF_WEEK = [
   'Maandag',
@@ -123,6 +126,8 @@ const SHARED_APP_URL = typeof window !== 'undefined'
   : 'https://ais-pre-ul5667s6js6jujr5uipqso-353178887524.europe-west2.run.app';
 
 export default function App() {
+  const { lang, setLang, t, appMode, setAppMode } = useLanguage();
+
   // Load state from localStorage or fallback to defaults (never resurrect deleted staff)
   const [employees, setEmployees] = useState<Employee[]>(() => {
     const tombstones = getDeletedEmployeeTombstones();
@@ -165,14 +170,14 @@ export default function App() {
     if (saved) {
       try {
         const parsed: Notice[] = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          return pruneExpiredNotices(parsed).activeNotices;
         }
       } catch (e) {
         // ignore
       }
     }
-    return INITIAL_NOTICES;
+    return pruneExpiredNotices(INITIAL_NOTICES).activeNotices;
   });
 
   const [swapRequests, setSwapRequests] = useState<SwapRequest[]>(() => {
@@ -272,7 +277,7 @@ export default function App() {
     const password = managerPasswordInput.trim();
 
     if (!password) {
-      setLoginError('Voer a.u.b. je pincode of wachtwoord in.');
+      setLoginError(t('Voer a.u.b. je pincode of wachtwoord in.', 'Please enter your PIN or password.'));
       return;
     }
 
@@ -289,7 +294,7 @@ export default function App() {
     const isPersonalPinValid = matchedManager && matchedManager.pin && matchedManager.pin === password;
 
     if (!isMasterPassword && !isPersonalPinValid) {
-      setLoginError('Ongeldige pincode/wachtwoord. Gebruik je persoonlijke pincode of de beheerders-PIN "1234".');
+      setLoginError(t('Ongeldige pincode/wachtwoord. Gebruik je persoonlijke pincode of de beheerders-PIN "1234".', 'Invalid PIN/password. Use your personal PIN or the manager PIN "1234".'));
       return;
     }
 
@@ -327,7 +332,10 @@ export default function App() {
       setLogs(prev => [newLog, ...prev]);
     } else {
       const activeManagers = employees.filter(e => e.role === 'beheerder').map(e => `${e.name}${e.email ? ` (${e.email})` : ''}`).join(', ');
-      setLoginError(`E-mail of naam niet herkend als beheerder. Actieve beheerders: ${activeManagers || 'Hans Stevens'}.`);
+      setLoginError(t(
+        `E-mail of naam niet herkend als beheerder. Actieve beheerders: ${activeManagers || 'Hans Stevens'}.`,
+        `Email or name not recognized as manager. Active managers: ${activeManagers || 'Hans Stevens'}.`
+      ));
     }
   };
 
@@ -363,7 +371,10 @@ export default function App() {
     const configInfo = getActiveFirebaseConfigInfo();
     setDbTestResult({
       status: 'testing',
-      message: `Verbinding testen met Firebase-project "${configInfo.projectId}"...`
+      message: t(
+        `Verbinding testen met Firebase-project "${configInfo.projectId}"...`,
+        `Testing connection to Firebase project "${configInfo.projectId}"...`
+      )
     });
     const startedAt = Date.now();
     try {
@@ -374,7 +385,10 @@ export default function App() {
       if (fetchError) {
         setDbTestResult({
           status: 'error',
-          message: `Verbinding met Firebase mislukt (${elapsedMs} ms): ${fetchError}`,
+          message: t(
+            `Verbinding met Firebase mislukt (${elapsedMs} ms): ${fetchError}`,
+            `Firebase connection failed (${elapsedMs} ms): ${fetchError}`
+          ),
           details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
         });
         addLog('Database Test Mislukt', `Fout bij testen van Firestore (${configInfo.projectId}): ${fetchError}`);
@@ -384,14 +398,20 @@ export default function App() {
       if (Array.isArray(fetchedEmployees) && fetchedEmployees.length > 0) {
         setDbTestResult({
           status: 'success',
-          message: `Firebase-verbinding actief! ${fetchedEmployees.length} personeelsleden succesvol opgehaald uit de database (${elapsedMs} ms).`,
+          message: t(
+            `Firebase-verbinding actief! ${fetchedEmployees.length} personeelsleden succesvol opgehaald uit de database (${elapsedMs} ms).`,
+            `Firebase connected! ${fetchedEmployees.length} staff members loaded successfully (${elapsedMs} ms).`
+          ),
           details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
         });
         addLog('Database Connectie Getest', `Succesvol verbonden met ${configInfo.projectId} (${fetchedEmployees.length} medewerkers gelezen in ${elapsedMs} ms)`);
       } else {
         setDbTestResult({
           status: 'success',
-          message: `Firebase-verbinding geslaagd (${elapsedMs} ms), maar er staan nog geen personeelsleden in deze database. Gebruik "Cloud Live → Synchroniseren naar Cloud" om de huidige gegevens op te slaan.`,
+          message: t(
+            `Firebase-verbinding geslaagd (${elapsedMs} ms), maar er staan nog geen personeelsleden in deze database. Gebruik "Cloud Live → Synchroniseren naar Cloud" om de huidige gegevens op te slaan.`,
+            `Firebase connected (${elapsedMs} ms), but no staff records exist in the database yet.`
+          ),
           details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
         });
         addLog('Database Connectie Getest', `Succesvol verbonden met ${configInfo.projectId} (database is nog leeg, ${elapsedMs} ms)`);
@@ -401,7 +421,10 @@ export default function App() {
       const errMsg = err?.message || String(err);
       setDbTestResult({
         status: 'error',
-        message: `Fout bij verbinden met Firebase (${elapsedMs} ms): ${errMsg}`,
+        message: t(
+          `Fout bij verbinden met Firebase (${elapsedMs} ms): ${errMsg}`,
+          `Error connecting to Firebase (${elapsedMs} ms): ${errMsg}`
+        ),
         details: `Project: ${configInfo.projectId} • Database: ${configInfo.firestoreDatabaseId}`
       });
       addLog('Database Test Mislukt', `Onverwachte fout bij testen van Firestore (${configInfo.projectId}): ${errMsg}`);
@@ -410,7 +433,10 @@ export default function App() {
 
   const handleRestoreFullCloudArchive = async () => {
     setIsRestoringArchive(true);
-    setRestoreNoticeMessage('⏳ Bezig met herstellen van personeel en beschikbaarheden uit Google Cloud...');
+    setRestoreNoticeMessage(t(
+      '⏳ Bezig met herstellen van personeel en beschikbaarheden uit Google Cloud...',
+      '⏳ Restoring staff and availabilities from Google Cloud...'
+    ));
     try {
       const res = await restoreFullTeamAndAvailabilitiesFromCloudArchive();
       const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(res.employees);
@@ -418,12 +444,18 @@ export default function App() {
       const cleanAvails = remapAvailabilitiesEmployeeIds(res.availabilities, idRemap);
       setEmployees(sorted);
       setAvailabilities(cleanAvails);
-      setRestoreNoticeMessage(`✅ Succesvol hersteld: alle ${sorted.length} personeelsleden en ${cleanAvails.length} beschikbaarheden staan weer live!`);
+      setRestoreNoticeMessage(t(
+        `✅ Succesvol hersteld: alle ${sorted.length} personeelsleden en ${cleanAvails.length} beschikbaarheden staan weer live!`,
+        `✅ Successfully restored: all ${sorted.length} staff members and ${cleanAvails.length} availabilities are live again!`
+      ));
       addLog('Cloud Archief Hersteld', `${res.employeeCount} medewerkers en ${res.availabilityCount} ingevulde beschikbaarheden hersteld uit het archief`);
       setTimeout(() => setRestoreNoticeMessage(null), 8000);
     } catch (err) {
       console.error('Error during full archive restore:', err);
-      setRestoreNoticeMessage('⚠️ Fout bij het herstellen van het archief. Probeer het opnieuw.');
+      setRestoreNoticeMessage(t(
+        '⚠️ Fout bij het herstellen van het archief. Probeer het opnieuw.',
+        '⚠️ Error restoring archive. Please try again.'
+      ));
       setTimeout(() => setRestoreNoticeMessage(null), 6000);
     } finally {
       setIsRestoringArchive(false);
@@ -572,6 +604,22 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('cafe_notices', JSON.stringify(notices));
   }, [notices]);
+
+  // 🧹 Automatisch berichten van 2 weken (14 dagen) of ouder opschonen terwijl de app openstaat
+  useEffect(() => {
+    const runNoticeCleanup = () => {
+      setNotices(prev => {
+        const { activeNotices, removedCount } = pruneExpiredNotices(prev);
+        if (removedCount > 0) {
+          saveNoticesToCloud(activeNotices);
+          return activeNotices;
+        }
+        return prev;
+      });
+    };
+    const intervalId = window.setInterval(runNoticeCleanup, 60 * 60 * 1000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('cafe_swap_requests', JSON.stringify(swapRequests));
@@ -787,8 +835,23 @@ export default function App() {
           setAvailabilities(INITIAL_AVAILABILITIES);
         }
 
-        if (cloudNotices && cloudNotices.length > 0) {
-          setNotices(cloudNotices);
+        if (Array.isArray(cloudNotices)) {
+          const { activeNotices, removedCount } = pruneExpiredNotices(cloudNotices);
+          setNotices(activeNotices);
+          if (removedCount > 0) {
+            console.log(`[Notices Cleanup] ${removedCount} bericht(en) van >= 2 weken oud automatisch verwijderd.`);
+            saveNoticesToCloud(activeNotices);
+            setLogs(prev => [
+              {
+                id: `log_notice_prune_${Date.now()}`,
+                timestamp: Date.now(),
+                user: 'Systeem',
+                action: 'Oude berichten opgeschoond',
+                details: `${removedCount} bericht(en) van 2 weken of ouder automatisch verwijderd`
+              },
+              ...prev
+            ]);
+          }
         }
         if (cloudSwaps && cloudSwaps.length > 0) {
           setSwapRequests(cloudSwaps);
@@ -860,7 +923,27 @@ export default function App() {
         const tombstones = getDeletedEmployeeTombstones();
         const withoutDeleted = filterOutDeletedEmployees(updatedEmployees, tombstones.ids, tombstones.names);
         const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
-        setEmployees(sortEmployeesByFirstName(deduplicateEmployees(enriched)));
+        const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(enriched);
+        const sorted = sortEmployeesByFirstName(cleanEmployees);
+        setEmployees(sorted);
+        localStorage.setItem('cafe_employees', JSON.stringify(sorted));
+        if (idRemap.size > 0) {
+          console.log(`[Firestore Live] Succesvol ${idRemap.size} dubbele personeelsrecord(s) samengevoegd en gekoppeld.`);
+          setShifts(prevShifts => {
+            const hasAffected = prevShifts.some(s => s.employeeId && idRemap.has(s.employeeId));
+            if (!hasAffected) return prevShifts;
+            const remapped = remapShiftsEmployeeIds(prevShifts, idRemap);
+            saveShiftsToCloud(remapped);
+            return remapped;
+          });
+          setAvailabilities(prevAvails => {
+            const hasAffected = prevAvails.some(a => a.employeeId && idRemap.has(a.employeeId));
+            if (!hasAffected) return prevAvails;
+            const remapped = remapAvailabilitiesEmployeeIds(prevAvails, idRemap);
+            saveAllAvailabilitiesToCloud(remapped);
+            return remapped;
+          });
+        }
         setLastCloudSyncTime(formatDutchDateTime());
       }
     });
@@ -874,7 +957,7 @@ export default function App() {
 
     const unsubNotices = subscribeToCloudNotices((updatedNotices) => {
       if (isMounted && updatedNotices) {
-        setNotices(updatedNotices);
+        setNotices(pruneExpiredNotices(updatedNotices).activeNotices);
       }
     });
 
@@ -1037,6 +1120,7 @@ export default function App() {
           content: `Beste ${empName}, je dienst in ${weekLabel} is gewijzigd door beheerder Hans Stevens naar ${newDayName}${dateStrPart} van ${finalShift.startTime} tot ${finalShift.endTime} (${deptLabel}). Gelieve dit te controleren in je personeelsrooster en opnieuw te bevestigen als 'Gezien'.`,
           date: new Date().toISOString().split('T')[0],
           category: 'wijziging',
+          department: finalShift.department || empObj?.department || 'zaal',
           author: 'Hans Stevens (Beheerder)',
           targetEmployeeId: finalShift.employeeId,
           shiftId: finalShift.id,
@@ -1059,6 +1143,7 @@ export default function App() {
           content: `Beste ${prevEmpName}, je eerdere dienst op ${prevDayName} (${prevShift.startTime} - ${prevShift.endTime}) in ${prevWeekLabel} is door de beheerder ${finalShift.employeeId === 'open_shift' ? 'opengesteld als open dienst' : `overgedragen aan ${empName}`}. Je bent hiervoor niet meer ingeroosterd.`,
           date: new Date().toISOString().split('T')[0],
           category: 'wijziging',
+          department: prevShift.department || prevEmpObj?.department || 'zaal',
           author: 'Hans Stevens (Beheerder)',
           targetEmployeeId: prevShift.employeeId,
           readBy: [],
@@ -1089,18 +1174,22 @@ export default function App() {
             shiftId: finalShift.id,
             targetName: prevEmp.name,
             targetPhone: prevEmp.phone,
-            title: `WhatsApp naar ${prevEmp.name}: Bevestigde shift gewijzigd`,
-            subtitle: `De bevestigde dienst van ${prevEmp.name} is ${reasonNote}. Stuur dit persoonlijke WhatsApp-bericht direct naar ${prevEmp.name}:`,
+            title: t(`WhatsApp naar ${prevEmp.name}: Bevestigde shift gewijzigd`, `WhatsApp to ${prevEmp.name}: Confirmed shift changed`),
+            subtitle: t(
+              `De bevestigde dienst van ${prevEmp.name} is ${reasonNote}. Stuur dit persoonlijke WhatsApp-bericht direct naar ${prevEmp.name}:`,
+              `${prevEmp.name}'s confirmed shift was updated. Send this personal WhatsApp message directly to ${prevEmp.name}:`
+            ),
             defaultMessage: generateShiftModificationWhatsAppText({
               employeeName: prevEmp.name,
               dayName: prevDayName,
               dateStr: prevDayInfo.shortDate,
               startTime: prevShift.startTime,
               endTime: prevShift.endTime,
-              department: prevDeptLabel,
+              department: getDeptLabel(prevShift.department || prevEmp.department || 'zaal', lang, true),
               weekNumber: prevWeekNum,
               changeType: 'verwijderd',
-              reasonNote
+              reasonNote,
+              lang
             })
           });
           addLog(
@@ -1109,14 +1198,16 @@ export default function App() {
           );
         }
       } else if (finalShift.employeeId && finalShift.employeeId !== 'open_shift' && empObj) {
-        const prevDayInfo = prevShift ? getDayDateInfo(prevWeekNum, prevShift.day) : newDayInfo;
+        const prevDayInfo = prevShift ? getLocalizedDayDateInfo(prevWeekNum, prevShift.day, lang) : getLocalizedDayDateInfo(weekNum, finalShift.day, lang);
         const prevDayName = prevShift
-          ? (isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : DAYS_OF_WEEK[prevShift.day])
-          : newDayName;
+          ? (isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : getDayName(prevShift.day, lang))
+          : getDayName(finalShift.day, lang);
         const previousSummary = prevShift
           ? `${prevDayName}${isSpecialDaysWeek(prevWeekNum) ? '' : ` ${prevDayInfo.shortDate}`} (${prevShift.startTime} - ${prevShift.endTime})`
           : undefined;
-        const newDeptLabel = (finalShift.department || empObj.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+        const newDeptLabel = getDeptLabel(finalShift.department || empObj.department || 'zaal', lang, true);
+        const locNewDayInfo = getLocalizedDayDateInfo(weekNum, finalShift.day, lang);
+        const locNewDayName = isSpecialDaysWeek(weekNum) ? locNewDayInfo.formattedWithDay : getDayName(finalShift.day, lang);
 
         if (unpublishedConfirmed) {
           setAutoWhatsAppModalData({
@@ -1125,18 +1216,22 @@ export default function App() {
             shiftId: finalShift.id,
             targetName: empObj.name,
             targetPhone: empObj.phone,
-            title: `WhatsApp naar ${empObj.name}: Bevestigde shift ingetrokken`,
-            subtitle: `De bevestigde dienst van ${empObj.name} is teruggezet naar ontwerp/ingetrokken. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+            title: t(`WhatsApp naar ${empObj.name}: Bevestigde shift ingetrokken`, `WhatsApp to ${empObj.name}: Confirmed shift withdrawn`),
+            subtitle: t(
+              `De bevestigde dienst van ${empObj.name} is teruggezet naar ontwerp/ingetrokken. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+              `${empObj.name}'s confirmed shift was moved back to draft/withdrawn. Send this WhatsApp message directly to ${empObj.name}:`
+            ),
             defaultMessage: generateShiftModificationWhatsAppText({
               employeeName: empObj.name,
-              dayName: newDayName,
-              dateStr: newDayInfo.shortDate,
+              dayName: locNewDayName,
+              dateStr: locNewDayInfo.shortDate,
               startTime: finalShift.startTime,
               endTime: finalShift.endTime,
               department: newDeptLabel,
               weekNumber: weekNum,
               changeType: 'verwijderd',
-              reasonNote: 'tijdelijk ingetrokken / aangepast naar ontwerp'
+              reasonNote: t('tijdelijk ingetrokken / aangepast naar ontwerp', 'temporarily withdrawn / moved to draft'),
+              lang
             })
           });
         } else {
@@ -1146,18 +1241,22 @@ export default function App() {
             shiftId: finalShift.id,
             targetName: empObj.name,
             targetPhone: empObj.phone,
-            title: `WhatsApp naar ${empObj.name}: Bevestigde shift gewijzigd`,
-            subtitle: `De bevestigde dienst van ${empObj.name} is aangepast. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+            title: t(`WhatsApp naar ${empObj.name}: Bevestigde shift gewijzigd`, `WhatsApp to ${empObj.name}: Confirmed shift updated`),
+            subtitle: t(
+              `De bevestigde dienst van ${empObj.name} is aangepast. Stuur dit persoonlijke WhatsApp-bericht direct naar ${empObj.name}:`,
+              `${empObj.name}'s confirmed shift has been updated. Send this personal WhatsApp message directly to ${empObj.name}:`
+            ),
             defaultMessage: generateShiftModificationWhatsAppText({
               employeeName: empObj.name,
-              dayName: newDayName,
-              dateStr: newDayInfo.shortDate,
+              dayName: locNewDayName,
+              dateStr: locNewDayInfo.shortDate,
               startTime: finalShift.startTime,
               endTime: finalShift.endTime,
               department: newDeptLabel,
               weekNumber: weekNum,
               changeType: 'aangepast',
-              previousSummary
+              previousSummary,
+              lang
             })
           });
         }
@@ -1209,7 +1308,6 @@ export default function App() {
     addLog('Dienst verwijderd', `Dienst van ${empName} op ${dayName}${dateStrPart} gecancelled [${weekLabel}]`);
 
     // Stuur personeel een direct bericht/notificatie als hun shift geannuleerd werd
-    // BELANGRIJK: Alleen als de shift officieel GEPUBLICEERD was! Concept/ontwerp shiften waren immers nooit zichtbaar voor personeel
     if (target.status === 'published' && target.employeeId && target.employeeId !== 'open_shift') {
       const cancelNotice: Notice = {
         id: `notice_shift_cancel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1217,6 +1315,7 @@ export default function App() {
         content: `Beste ${empName}, je ingeplande dienst op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}, ${deptLabel}) voor ${weekLabel} is geannuleerd/verwijderd uit het rooster door de beheerder.`,
         date: new Date().toISOString().split('T')[0],
         category: 'wijziging',
+        department: target.department || targetEmp?.department || 'zaal',
         author: 'Hans Stevens (Beheerder)',
         targetEmployeeId: target.employeeId,
         readBy: [],
@@ -1229,23 +1328,30 @@ export default function App() {
 
     // Automatisch WhatsApp-bericht voorbereiden/sturen wanneer een BEVESTIGDE shift verwijderd wordt
     if (target.acknowledged && targetEmp && target.employeeId !== 'open_shift') {
+      const locDayInfo = getLocalizedDayDateInfo(weekNum, target.day, lang);
+      const locDayName = isSpecialDaysWeek(weekNum) ? locDayInfo.formattedWithDay : getDayName(target.day, lang);
+      const locDeptLabel = getDeptLabel(target.department || targetEmp.department || 'zaal', lang, true);
       setAutoWhatsAppModalData({
         isOpen: true,
         type: 'shift_change',
         shiftId: target.id,
         targetName: targetEmp.name,
         targetPhone: targetEmp.phone,
-        title: `WhatsApp naar ${targetEmp.name}: Bevestigde shift verwijderd`,
-        subtitle: `De bevestigde dienst van ${targetEmp.name} op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}) is verwijderd. Stuur dit persoonlijke WhatsApp-bericht direct naar ${targetEmp.name}:`,
+        title: t(`WhatsApp naar ${targetEmp.name}: Bevestigde shift verwijderd`, `WhatsApp to ${targetEmp.name}: Confirmed shift removed`),
+        subtitle: t(
+          `De bevestigde dienst van ${targetEmp.name} op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}) is verwijderd. Stuur dit persoonlijke WhatsApp-bericht direct naar ${targetEmp.name}:`,
+          `${targetEmp.name}'s confirmed shift on ${locDayName} (${target.startTime} - ${target.endTime}) was removed. Send this personal WhatsApp message directly to ${targetEmp.name}:`
+        ),
         defaultMessage: generateShiftModificationWhatsAppText({
           employeeName: targetEmp.name,
-          dayName,
-          dateStr: dayInfo.shortDate,
+          dayName: locDayName,
+          dateStr: locDayInfo.shortDate,
           startTime: target.startTime,
           endTime: target.endTime,
-          department: deptLabel,
+          department: locDeptLabel,
           weekNumber: weekNum,
-          changeType: 'verwijderd'
+          changeType: 'verwijderd',
+          lang
         })
       });
       addLog(
@@ -1258,14 +1364,21 @@ export default function App() {
   // Action: Publish schedule for a specific week (or all) & alert team
   const handlePublishAllDrafts = (targetWeek?: number) => {
     const targetW = targetWeek !== undefined ? targetWeek : CURRENT_WEEK_NUMBER;
-    const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetW);
+    const isKitchenScope = appMode === 'keuken';
+    const matchesScope = (s: Shift) => {
+      if (!isKitchenScope) return true;
+      const emp = employees.find(e => e.id === s.employeeId);
+      return (s.department || emp?.department || 'zaal') === 'keuken';
+    };
+
+    const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetW && matchesScope(s));
     
     if (weekShifts.length === 0 && targetWeek !== undefined) {
       return;
     }
 
     const publishedShifts = shifts.map(s => {
-      if (targetWeek === undefined || (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek) {
+      if ((targetWeek === undefined || (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek) && matchesScope(s)) {
         return { ...s, status: 'published' as const };
       }
       return s;
@@ -1273,21 +1386,27 @@ export default function App() {
     setShifts(publishedShifts);
     saveShiftsToCloud(publishedShifts);
     
-    const weekLabel = targetWeek ? `Week ${targetWeek}` : 'Alle Weken';
-    const publishedCount = targetWeek !== undefined ? weekShifts.length : shifts.length;
+    const weekLabel = targetWeek ? `Week ${targetWeek}` : t('Alle Weken', 'All Weeks');
+    const deptBadge = isKitchenScope ? t(' (Keuken)', ' (Kitchen)') : '';
+    const publishedCount = targetWeek !== undefined ? weekShifts.length : shifts.filter(matchesScope).length;
 
     // Add nice system log
-    addLog('Rooster Gepubliceerd', `Planning voor ${weekLabel} (${publishedCount} diensten) officieel geactiveerd en zichtbaar gemaakt voor het personeel`);
+    addLog('Rooster Gepubliceerd', `Planning voor ${weekLabel}${deptBadge} (${publishedCount} diensten) officieel geactiveerd en zichtbaar gemaakt voor het personeel`);
 
     // Insert automatic notice to the group notice board
     const wMeta = targetWeek ? getWeekMeta(targetWeek) : null;
     const dateRangeStr = wMeta?.dateRange ? ` (${wMeta.dateRange})` : '';
     const newNotice: Notice = {
       id: `notice_${Date.now()}`,
-      title: `📢 Planning ${weekLabel} is gepubliceerd!`,
-      content: `De officiële planning voor ${weekLabel}${dateRangeStr} staat nu live in het personeelsportaal! Bekijk direct jouw ingeplande diensten en bevestig deze als "Gezien".`,
+      title: isKitchenScope
+        ? `🍳 Kitchen Schedule ${weekLabel} published! / Keukenplanning ${weekLabel} gepubliceerd!`
+        : `📢 Planning ${weekLabel} is gepubliceerd!`,
+      content: isKitchenScope
+        ? `De keukenplanning voor ${weekLabel}${dateRangeStr} staat live! / The kitchen schedule for ${weekLabel}${dateRangeStr} is now live in the staff portal!`
+        : `De officiële planning voor ${weekLabel}${dateRangeStr} staat nu live in het personeelsportaal! Bekijk direct jouw ingeplande diensten en bevestig deze als "Gezien".`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
+      department: isKitchenScope ? 'keuken' : 'all',
       author: 'Hans Stevens (Beheerder)'
     };
     const nextNotices = [newNotice, ...notices];
@@ -1299,12 +1418,22 @@ export default function App() {
       setAutoWhatsAppModalData({
         isOpen: true,
         type: 'schedule_publish',
-        title: `Planning ${weekLabel} Gepubliceerd!`,
-        subtitle: `Het rooster staat direct live in het personeelsportaal en op het mededelingenbord. Deel dit direct in de WhatsApp teamgroep:`,
+        title: t(`Planning ${weekLabel}${deptBadge} Gepubliceerd!`, `Schedule ${weekLabel}${deptBadge} Published!`),
+        subtitle: t(
+          `Het rooster staat direct live in het personeelsportaal en op het mededelingenbord. Deel dit direct in de WhatsApp teamgroep:`,
+          `The schedule is live in the staff portal. Share it directly in the team WhatsApp group:`
+        ),
         defaultMessage: generateScheduleUpdateWhatsAppText({
           weekNumber: targetWeek || CURRENT_WEEK_NUMBER,
           shiftsCount: publishedCount,
-          notes: `De definitieve planning voor ${weekLabel} staat online in het personeelsportaal. Gelieve je diensten te bekijken en te bevestigen!`
+          shifts: publishedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === (targetWeek || CURRENT_WEEK_NUMBER)),
+          employees,
+          department: isKitchenScope ? 'keuken' : undefined,
+          notes: t(
+            `De definitieve planning voor ${weekLabel}${deptBadge} staat online in het personeelsportaal. Gelieve je diensten te bekijken en te bevestigen!`,
+            `The final schedule for ${weekLabel}${deptBadge} is online in the staff portal. Please check and confirm your shifts!`
+          ),
+          lang
         })
       });
     }
@@ -1316,7 +1445,7 @@ export default function App() {
       weekForBackup,
       finalizedWeekShifts,
       'Hans Stevens (Beheerder)',
-      `Definitieve Planning Week ${weekForBackup} (${finalizedWeekShifts.length} diensten)`,
+      `Definitieve Planning Week ${weekForBackup}${deptBadge} (${finalizedWeekShifts.length} diensten)`,
       `Automatische cloud snapshot bij publiceren van ${publishedCount} diensten`,
       true
     ).then(() => {
@@ -1328,11 +1457,17 @@ export default function App() {
 
   // Action: Unpublish / Hide schedule for a specific week (set back to draft / invisible for staff)
   const handleUnpublishWeek = (targetWeek: number) => {
-    const targetShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek);
+    const isKitchenScope = appMode === 'keuken';
+    const matchesScope = (s: Shift) => {
+      if (!isKitchenScope) return true;
+      const emp = employees.find(e => e.id === s.employeeId);
+      return (s.department || emp?.department || 'zaal') === 'keuken';
+    };
+    const targetShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && matchesScope(s));
     if (targetShifts.length === 0) return;
 
     const unpublishedShifts = shifts.map(s => {
-      if ((s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek) {
+      if ((s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && matchesScope(s)) {
         return { ...s, status: 'draft' as const, acknowledged: false };
       }
       return s;
@@ -1490,6 +1625,7 @@ export default function App() {
     const id = `notice_${Date.now()}`;
     const newNotice: Notice = {
       ...noticeData,
+      department: noticeData.department || (appMode === 'keuken' ? 'keuken' : 'all'),
       id,
       date: new Date().toISOString().split('T')[0]
     };
@@ -1503,26 +1639,44 @@ export default function App() {
       setAutoWhatsAppModalData({
         isOpen: true,
         type: 'notice_posted',
-        title: `Bericht geplaatst: "${newNotice.title}"`,
-        subtitle: `Het bericht staat direct live in het personeelsportaal en op het mededelingenbord. Deel dit direct via WhatsApp:`,
-        defaultMessage: generateNoticeWhatsAppText(newNotice)
+        title: t(`Bericht geplaatst: "${newNotice.title}"`, `Notice posted: "${newNotice.title}"`),
+        subtitle: t(
+          `Het bericht staat direct live in het personeelsportaal en op het mededelingenbord. Deel dit direct via WhatsApp:`,
+          `The notice is live in the staff portal. Share it directly via WhatsApp:`
+        ),
+        defaultMessage: generateNoticeWhatsAppText(newNotice, undefined, lang)
       });
     }
   };
 
   // Action: Manual trigger to share any schedule week via WhatsApp
   const handleShareWhatsAppSchedule = (targetWeek: number) => {
+    const isKitchenScope = appMode === 'keuken';
     const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && s.status === 'published');
+    const scopedShifts = isKitchenScope
+      ? weekShifts.filter(s => {
+          const emp = employees.find(e => e.id === s.employeeId);
+          return (s.department || emp?.department || 'zaal') === 'keuken';
+        })
+      : weekShifts;
     setAutoWhatsAppModalData({
       isOpen: true,
       type: 'schedule_update',
-      title: `Deel Rooster Week ${targetWeek}`,
-      subtitle: `Stuur de actuele weekplanning van Week ${targetWeek} direct via WhatsApp naar de teamgroep:`,
+      title: t(
+        `Deel ${isKitchenScope ? 'Keukenrooster' : 'Rooster'} Week ${targetWeek}`,
+        `Share ${isKitchenScope ? 'Kitchen Schedule' : 'Schedule'} Week ${targetWeek}`
+      ),
+      subtitle: t(
+        `Stuur de actuele weekplanning van Week ${targetWeek} direct via WhatsApp naar de teamgroep:`,
+        `Send the current Week ${targetWeek} schedule directly via WhatsApp to the team group:`
+      ),
       defaultMessage: generateScheduleUpdateWhatsAppText({
         weekNumber: targetWeek,
-        shiftsCount: weekShifts.length,
-        shifts: weekShifts,
-        employees: employees
+        shiftsCount: scopedShifts.length,
+        shifts: scopedShifts,
+        employees: employees,
+        department: isKitchenScope ? 'keuken' : undefined,
+        lang
       })
     });
   };
@@ -1532,9 +1686,12 @@ export default function App() {
     setAutoWhatsAppModalData({
       isOpen: true,
       type: 'notice_posted',
-      title: `Deel Bericht: "${notice.title}"`,
-      subtitle: `Stuur dit mededelingenbord-bericht direct via WhatsApp naar het team:`,
-      defaultMessage: generateNoticeWhatsAppText(notice)
+      title: t(`Deel Bericht: "${notice.title}"`, `Share Notice: "${notice.title}"`),
+      subtitle: t(
+        `Stuur dit mededelingenbord-bericht direct via WhatsApp naar het team:`,
+        `Send this notice directly via WhatsApp to the team:`
+      ),
+      defaultMessage: generateNoticeWhatsAppText(notice, undefined, lang)
     });
   };
 
@@ -1679,8 +1836,11 @@ export default function App() {
 
   // Action: Manager bulk-acknowledges all published shifts of a week
   const handleBulkAcknowledgeWeek = (targetWeek: number, confirmed: boolean = true) => {
+    const isKitchenScope = appMode === 'keuken';
     const nextShifts = shifts.map(s => {
-      if ((s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && s.status === 'published') {
+      const emp = employees.find(e => e.id === s.employeeId);
+      const matchesDept = !isKitchenScope || (s.department || emp?.department || 'zaal') === 'keuken';
+      if ((s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && s.status === 'published' && matchesDept) {
         return {
           ...s,
           acknowledged: confirmed,
@@ -1982,6 +2142,8 @@ export default function App() {
           : `De beheerder heeft ingestemd met de ruil. De dienst op ${DAYS_OF_WEEK[targetShift.day]} van ${targetShift.startTime} tot ${targetShift.endTime} is overgedragen van ${oldOwner?.name} naar ${newOwner?.name}.`,
         date: new Date().toISOString().split('T')[0],
         category: 'wijziging',
+        department: targetShift.department || newOwner?.department || oldOwner?.department || 'zaal',
+        shiftId: targetShift.id,
         author: 'Systeem'
       };
       const nextNotices = [updateNotice, ...notices];
@@ -2027,6 +2189,8 @@ export default function App() {
       content: `Er is een openstaande ${deptName}-dienst aangemeld op ${dayName} (${targetShift.startTime} - ${targetShift.endTime}). Geïnteresseerde medewerkers kunnen zich nu intekenen via het Ruilbord in hun portaal!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
+      department: targetShift.department || 'zaal',
+      shiftId: targetShift.id,
       author: 'Beheerder'
     };
 
@@ -2077,6 +2241,8 @@ export default function App() {
       content: `Er is een openstaande ${deptName}-dienst aangemaakt voor ${dayName} (${newShift.startTime} - ${newShift.endTime}) [Week ${newShift.weekNumber}]. Geïnteresseerde medewerkers kunnen zich nu direct intekenen via het Ruilbord in hun portaal!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
+      department: newShift.department || 'zaal',
+      shiftId: newShift.id,
       author: 'Beheerder'
     };
 
@@ -2173,6 +2339,8 @@ export default function App() {
       content: `${emp.name} heeft zich zojuist ingeschreven op de openstaande ${deptName}-dienst voor ${dayName} (${targetShift.startTime} - ${targetShift.endTime}). Bedankt voor het inspringen!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
+      department: targetShift.department || emp.department || 'zaal',
+      shiftId: targetShift.id,
       author: 'Systeem'
     };
     const nextNotices = [claimNotice, ...notices];
@@ -2200,55 +2368,148 @@ export default function App() {
     <div className="min-h-screen bg-orange-50 text-slate-800 flex flex-col antialiased font-sans">
       
       {/* Dynamic Header with cozy cafe vibe - Smartphone & Desktop optimized */}
-      <header className="bg-white border-b-2 border-orange-200 shrink-0 shadow-xs">
-        <div className="max-w-7xl mx-auto px-3 sm:px-8 py-2.5 sm:py-3.5 flex flex-col md:flex-row items-center justify-between gap-2.5 sm:gap-3">
-          <div className="flex items-center justify-between w-full md:w-auto gap-2">
+      <header className={`bg-white border-b-2 shrink-0 shadow-xs ${appMode === 'keuken' ? 'border-amber-300' : 'border-orange-200'}`}>
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 py-2.5 sm:py-3.5 flex flex-col lg:flex-row items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between w-full lg:w-auto gap-2">
             <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
               <div className="shrink-0 bg-white p-1 rounded-2xl border border-orange-200 shadow-2xs flex items-center justify-center">
                 <InDeMolenLogo className="w-16 h-9 sm:w-24 sm:h-12" />
               </div>
               <div className="min-w-0">
-                <h1 className="text-base sm:text-2xl font-black text-slate-800 uppercase tracking-tight leading-none mb-0.5 truncate">In De Molen</h1>
-                <p className="text-orange-600 font-bold text-[10px] sm:text-xs tracking-wide uppercase truncate">Personeelsplanning</p>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <h1 className="text-base sm:text-2xl font-black text-slate-800 uppercase tracking-tight leading-none mb-0.5 truncate">In De Molen</h1>
+                  {appMode === 'keuken' && (
+                    <span className="px-2 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 text-[10px] sm:text-xs font-black uppercase tracking-tight">
+                      🍳 {t('Keuken', 'Kitchen')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-orange-600 font-bold text-[10px] sm:text-xs tracking-wide uppercase truncate">
+                  {appMode === 'keuken'
+                    ? t('Keukenpersoneel • NL / EN', 'Kitchen Staff • NL / EN')
+                    : t('Personeelsplanning', 'Staff Scheduling')}
+                </p>
               </div>
             </div>
 
-            {/* Compact PWA button directly on right side of brand row on mobile */}
-            <div className="md:hidden shrink-0">
-              <PWAInstallButton variant="header" sharedUrl={SHARED_APP_URL} />
+            {/* Compact Language + PWA on mobile */}
+            <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+              <div className="bg-slate-100 p-0.5 rounded-xl border border-slate-200 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setLang('nl')}
+                  className={`px-2 py-1.5 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
+                    lang === 'nl' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                  title="Nederlands"
+                >
+                  🇳🇱 NL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  className={`px-2 py-1.5 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
+                    lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                  title="English"
+                >
+                  🇬🇧 EN
+                </button>
+              </div>
+              <PWAInstallButton
+                variant="header"
+                sharedUrl={appMode === 'keuken' ? `${SHARED_APP_URL}/?app=keuken&lang=${lang}` : `${SHARED_APP_URL}/?lang=${lang}`}
+              />
             </div>
           </div>
 
-          <div className="flex items-center justify-between sm:justify-center w-full md:w-auto gap-2">
+          <div className="flex flex-wrap items-center justify-between sm:justify-center w-full lg:w-auto gap-2">
+            {/* Zaal vs Keuken Portal Switcher */}
+            <div className="bg-amber-50 p-1 rounded-2xl border border-amber-200 flex items-center">
+              <button
+                type="button"
+                id="btn-mode-zaal"
+                onClick={() => setAppMode('zaal')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap cursor-pointer ${
+                  appMode === 'zaal'
+                    ? 'bg-white text-orange-700 shadow-xs border border-orange-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🍽️ {t('Zaal', 'Floor')}
+              </button>
+              <button
+                type="button"
+                id="btn-mode-keuken"
+                onClick={() => setAppMode('keuken')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap cursor-pointer ${
+                  appMode === 'keuken'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🍳 {t('Keuken', 'Kitchen')}
+              </button>
+            </div>
+
             {/* View Switching tabs */}
-            <div className="bg-slate-100 p-1 rounded-2xl border border-slate-200 flex flex-1 md:flex-initial">
+            <div className="bg-slate-100 p-1 rounded-2xl border border-slate-200 flex flex-1 sm:flex-initial">
               <button
                 onClick={() => setActiveTab('personeel')}
                 id="btn-personeel-tab"
-                className={`flex-1 md:flex-initial px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 sm:px-4 py-2 min-h-[38px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
                   activeTab === 'personeel' 
                     ? 'bg-orange-500 text-white shadow-sm' 
                     : 'text-slate-600 hover:text-slate-900 hover:bg-orange-50/50'
                 }`}
               >
-                Personeel
+                {t('Personeel', 'Staff')}
               </button>
               <button
                 onClick={() => setActiveTab('beheerder')}
                 id="btn-beheer-tab"
-                className={`flex-1 md:flex-initial px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-3 sm:px-4 py-2 min-h-[38px] sm:min-h-0 rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 whitespace-nowrap cursor-pointer ${
                   activeTab === 'beheerder' 
                     ? 'bg-orange-500 text-white shadow-sm' 
                     : 'text-slate-600 hover:text-slate-900 hover:bg-orange-50/50'
                 }`}
               >
-                Beheerder
+                {t('Beheerder', 'Manager')}
+              </button>
+            </div>
+
+            {/* Desktop NL / EN Language Toggle */}
+            <div className="hidden lg:flex bg-slate-100 p-1 rounded-2xl border border-slate-200 items-center">
+              <button
+                type="button"
+                id="btn-lang-nl"
+                onClick={() => setLang('nl')}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black uppercase transition cursor-pointer ${
+                  lang === 'nl' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title="Nederlands"
+              >
+                🇳🇱 NL
+              </button>
+              <button
+                type="button"
+                id="btn-lang-en"
+                onClick={() => setLang('en')}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black uppercase transition cursor-pointer ${
+                  lang === 'en' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+                title="English"
+              >
+                🇬🇧 EN
               </button>
             </div>
 
             {/* PWA Smartphone Install Button (Desktop / Tablet) */}
-            <div className="hidden md:block">
-              <PWAInstallButton variant="header" sharedUrl={SHARED_APP_URL} />
+            <div className="hidden lg:block">
+              <PWAInstallButton
+                variant="header"
+                sharedUrl={appMode === 'keuken' ? `${SHARED_APP_URL}/?app=keuken&lang=${lang}` : `${SHARED_APP_URL}/?lang=${lang}`}
+              />
             </div>
 
             {/* Manager-only quick actions in global header */}
@@ -2257,17 +2518,17 @@ export default function App() {
                 <button
                   onClick={() => setShowShareModal(true)}
                   id="btn-header-share-team"
-                  className="px-3 sm:px-3.5 py-2 min-h-[40px] sm:min-h-0 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer"
-                  title="Deel de personeelsplanning met het team"
+                  className="px-3 sm:px-3.5 py-2 min-h-[38px] sm:min-h-0 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-black uppercase transition-all tracking-tight active:scale-95 flex items-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer"
+                  title={t('Deel de personeelsplanning met het team', 'Share schedule with the team')}
                 >
                   <Share2 size={14} />
-                  <span className="hidden sm:inline">Delen</span>
+                  <span className="hidden sm:inline">{t('Delen', 'Share')}</span>
                 </button>
 
                 <button
                   onClick={() => setShowLogsPanel(!showLogsPanel)}
-                  className="p-2 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center bg-white hover:bg-orange-50 border border-orange-200 rounded-xl text-slate-600 hover:text-orange-600 transition shadow-2xs cursor-pointer"
-                  title="Activiteiten Logboek"
+                  className="p-2 min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0 flex items-center justify-center bg-white hover:bg-orange-50 border border-orange-200 rounded-xl text-slate-600 hover:text-orange-600 transition shadow-2xs cursor-pointer"
+                  title={t('Activiteiten Logboek', 'Activity Log')}
                 >
                   <History size={16} />
                 </button>
@@ -2302,13 +2563,15 @@ export default function App() {
             <div className="flex justify-between items-center border-b pb-3 border-orange-50">
               <div className="flex items-center space-x-2">
                 <History size={18} className="text-orange-500" />
-                <h4 className="font-extrabold text-sm text-slate-800 uppercase tracking-tight">Systeemactiviteiten & Audit Logboek (Live)</h4>
+                <h4 className="font-extrabold text-sm text-slate-800 uppercase tracking-tight">
+                  {t('Systeemactiviteiten & Audit Logboek (Live)', 'System Activity & Audit Log (Live)')}
+                </h4>
               </div>
               <button 
                 onClick={() => setShowLogsPanel(false)}
                 className="text-orange-400 hover:text-orange-600 font-bold text-xs uppercase"
               >
-                Sluiten
+                {t('Sluiten', 'Close')}
               </button>
             </div>
 
@@ -2341,11 +2604,16 @@ export default function App() {
 
               <div className="space-y-2">
                 <div className="inline-flex px-3 py-1 rounded-full text-[10px] font-black uppercase bg-orange-100 text-orange-850 border border-orange-200 tracking-wider">
-                  🔒 Beveiligd Beheerder-Portaal
+                  🔒 {t('Beveiligd Beheerder-Portaal', 'Secure Manager Portal')} {appMode === 'keuken' ? `• 🍳 ${t('Keuken', 'Kitchen')}` : ''}
                 </div>
-                <h2 className="text-xl font-black text-slate-800 uppercase tracking-tight">Manager Inloggen ☕</h2>
+                <h2 className="text-xl font-black text-slate-800 uppercase tracking-tight">
+                  {t('Manager Inloggen ☕', 'Manager Sign In ☕')}
+                </h2>
                 <p className="text-xs text-slate-500 font-bold leading-relaxed">
-                  Log in met je beheerderaccount om de personeelsplanning, mededelingen, en ruilverzoeken te beheren en medewerkers te kunnen verwijderen.
+                  {t(
+                    'Log in met je beheerderaccount om de personeelsplanning, mededelingen, en ruilverzoeken te beheren en medewerkers te kunnen verwijderen.',
+                    'Sign in with your manager account to manage schedules, announcements, shift swaps, and staff profiles.'
+                  )}
                 </p>
               </div>
 
@@ -2359,7 +2627,7 @@ export default function App() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-black uppercase text-slate-600 tracking-tight flex items-center gap-1.5">
                     <Mail size={13} className="text-orange-500 stroke-[2.5]" />
-                    <span>Beheerder E-mail of Naam</span>
+                    <span>{t('Beheerder E-mail of Naam', 'Manager Email or Name')}</span>
                   </label>
                   <input
                     required
@@ -2369,7 +2637,7 @@ export default function App() {
                       setManagerEmailInput(e.target.value);
                       setLoginError(null);
                     }}
-                    placeholder="Bijv: hans.stevens2@gmail.com of naam beheerder"
+                    placeholder={t('Bijv: hans.stevens2@gmail.com of naam beheerder', 'E.g. hans.stevens2@gmail.com or manager name')}
                     className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-4 py-3 text-xs font-bold tracking-normal focus:outline-none focus:ring-2 focus:ring-orange-500 font-sans"
                   />
                 </div>
@@ -2377,7 +2645,7 @@ export default function App() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-black uppercase text-slate-600 tracking-tight flex items-center gap-1.5">
                     <Phone size={13} className="text-orange-400 stroke-[2.5]" />
-                    <span>Wachtwoord PIN</span>
+                    <span>{t('Wachtwoord PIN', 'Password / PIN')}</span>
                   </label>
                   <input
                     required
@@ -2387,16 +2655,18 @@ export default function App() {
                       setManagerPasswordInput(e.target.value);
                       setLoginError(null);
                     }}
-                    placeholder="Persoonlijke PIN of beheer-PIN 1234"
+                    placeholder={t('Persoonlijke PIN of beheer-PIN 1234', 'Personal PIN or manager PIN 1234')}
                     className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-4 py-3 text-xs font-bold tracking-normal focus:outline-none focus:ring-2 focus:ring-orange-500"
                   />
                 </div>
 
                 <div className="bg-slate-50 border-2 border-slate-200 rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <p className="text-[10px] font-black uppercase text-slate-600">Geregistreerde beheerders met toegang:</p>
+                    <p className="text-[10px] font-black uppercase text-slate-600">
+                      {t('Geregistreerde beheerders met toegang:', 'Registered managers with access:')}
+                    </p>
                     <span className="text-[9px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full">
-                      👑 {employees.filter(e => e.role === 'beheerder').length} beheerder(s)
+                      👑 {employees.filter(e => e.role === 'beheerder').length} {t('beheerder(s)', 'manager(s)')}
                     </span>
                   </div>
                   <div className="space-y-1">
@@ -2414,7 +2684,10 @@ export default function App() {
                     ))}
                   </div>
                   <p className="text-[10px] text-slate-500 pt-0.5 leading-tight">
-                    Inloggen kan met het e-mailadres of de naam van een beheerder + persoonlijke pincode of de algemene beheer-PIN <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">1234</code>.
+                    {t(
+                      'Inloggen kan met het e-mailadres of de naam van een beheerder + persoonlijke pincode of de algemene beheer-PIN',
+                      'Sign in using a manager email/name + personal PIN or general manager PIN'
+                    )} <code className="bg-slate-200 px-1 py-0.5 rounded font-mono text-[10px]">1234</code>.
                   </p>
                 </div>
 
@@ -2422,7 +2695,7 @@ export default function App() {
                   type="submit"
                   className="w-full py-3.5 bg-orange-500 hover:bg-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-lg transition duration-150 active:scale-95 cursor-pointer mt-2 text-center"
                 >
-                  Beheerder Inloggen →
+                  {t('Beheerder Inloggen →', 'Sign In as Manager →')}
                 </button>
               </form>
             </div>
@@ -2432,15 +2705,20 @@ export default function App() {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-xs font-bold tracking-tight">
-                      🔑 Ingelogd als <strong className="text-orange-700">{employees.find(e => e.role === 'beheerder')?.name || 'Hans Stevens'}</strong>
+                      🔑 {t('Ingelogd als', 'Signed in as')} <strong className="text-orange-700">{employees.find(e => e.role === 'beheerder')?.name || 'Hans Stevens'}</strong>
+                      {appMode === 'keuken' && (
+                        <span className="ml-2 px-2 py-0.5 bg-amber-600 text-white rounded-lg text-[10px] font-black uppercase">
+                          🍳 {t('Keukenbeheer', 'Kitchen Manager')}
+                        </span>
+                      )}
                     </span>
                     <span
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-orange-300 text-[11px] font-black text-orange-900 shadow-2xs whitespace-nowrap"
-                      title="Actieve beheerderstijd vandaag"
+                      title={t('Actieve beheerderstijd vandaag', 'Active manager time today')}
                     >
                       <Clock size={12} className="text-orange-600 shrink-0" />
                       <span className="tabular-nums">
-                        App-tijd vandaag:{' '}
+                        {t('App-tijd vandaag:', 'App time today:')}{' '}
                         {formatDurationCompact(
                           managerWorkLogs.find(l => l.date === getLocalDateStr())?.totalSeconds || 0
                         )}
@@ -2452,7 +2730,11 @@ export default function App() {
                           ? 'bg-emerald-100 text-emerald-800'
                           : 'bg-amber-100 text-amber-800'
                       }`}>
-                        {isManagerTimerPaused ? 'Pauze' : isManagerActivelyTracking ? 'Actief' : 'Stand-by'}
+                        {isManagerTimerPaused
+                          ? t('Pauze', 'Paused')
+                          : isManagerActivelyTracking
+                          ? t('Actief', 'Active')
+                          : t('Stand-by', 'Standby')}
                       </span>
                     </span>
                   </div>
@@ -2465,8 +2747,8 @@ export default function App() {
                       className="flex-1 sm:flex-none px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-sm transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <Database size={14} className={dbTestResult.status === 'testing' ? 'animate-pulse' : ''} />
-                      <span className="hidden sm:inline">{dbTestResult.status === 'testing' ? 'Verbinding testen...' : 'Test Database Connectie'}</span>
-                      <span className="sm:hidden">{dbTestResult.status === 'testing' ? 'Testen...' : 'DB Test'}</span>
+                      <span className="hidden sm:inline">{dbTestResult.status === 'testing' ? t('Verbinding testen...', 'Testing connection...') : t('Test Database Connectie', 'Test Database Connection')}</span>
+                      <span className="sm:hidden">{dbTestResult.status === 'testing' ? t('Testen...', 'Testing...') : t('DB Test', 'DB Test')}</span>
                     </button>
                     <button 
                       onClick={() => {
@@ -2475,7 +2757,7 @@ export default function App() {
                       }}
                       className="px-3 sm:px-4 py-2 min-h-[40px] sm:min-h-0 bg-slate-700 hover:bg-slate-800 text-white font-black rounded-xl text-xs uppercase tracking-tight shadow-sm transition shrink-0 cursor-pointer whitespace-nowrap"
                     >
-                      Uitloggen
+                      {t('Uitloggen', 'Log out')}
                     </button>
                   </div>
                 </div>
@@ -2510,7 +2792,7 @@ export default function App() {
                         type="button"
                         onClick={() => setDbTestResult({ status: 'idle', message: '' })}
                         className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
-                        aria-label="Sluit melding"
+                        aria-label={t('Sluit melding', 'Close message')}
                       >
                         <X size={14} />
                       </button>
@@ -2520,6 +2802,7 @@ export default function App() {
               </div>
 
               <ManagerDashboard
+                appMode={appMode}
                 employees={employees}
                 shifts={shifts}
                 notices={notices}
@@ -2575,6 +2858,7 @@ export default function App() {
         ) : (
           <div className="bg-transparent border-0 rounded-none shadow-none space-y-6">
             <StaffPortal
+              appMode={appMode}
               employees={employees}
               shifts={shifts}
               notices={notices}
@@ -2607,7 +2891,11 @@ export default function App() {
       {/* Clean Footer */}
       <footer className="bg-slate-800 text-slate-300 px-4 sm:px-8 py-4 pb-24 md:pb-4 flex flex-col sm:flex-row justify-between items-center gap-2 border-t-4 border-slate-900 shrink-0 mt-12 w-full text-xs">
         <span className="font-bold text-slate-200">Eet-staminée In De Molen • Bierbeek</span>
-        <span className="text-slate-400 font-medium">Personeelsplanning &amp; Teamportaal</span>
+        <span className="text-slate-400 font-medium">
+          {appMode === 'keuken'
+            ? t('Keukenpersoneel Planning & Portaal (NL / EN)', 'Kitchen Staff Scheduling & Portal (NL / EN)')
+            : t('Personeelsplanning & Teamportaal', 'Staff Scheduling & Team Portal')}
+        </span>
       </footer>
 
       {/* Custom Confirmation Modals for Sandboxed iFrame compatibility */}
@@ -2623,13 +2911,25 @@ export default function App() {
                 <AlertTriangle size={20} className="stroke-[2.5]" />
               </div>
               <div>
-                <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">Definitief Verwijderen</span>
-                <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Verwijder Medewerker</h3>
+                <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">
+                  {t('Definitief Verwijderen', 'Permanent Deletion')}
+                </span>
+                <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">
+                  {t('Verwijder Medewerker', 'Delete Staff Member')}
+                </h3>
               </div>
             </div>
 
             <p className="text-xs text-slate-650 leading-relaxed font-semibold mb-6">
-              Weet je zeker dat je medewerker <strong className="text-slate-800 font-extrabold">&quot;{employeeToDelete.name}&quot;</strong> definitief wilt verwijderen? Dit wist permanent het profiel in de cloud op alle toestellen, inclusief geplande shifts, beschikbaarheden en ruilverzoeken.
+              {lang === 'en' ? (
+                <>
+                  Are you sure you want to permanently delete <strong className="text-slate-800 font-extrabold">&quot;{employeeToDelete.name}&quot;</strong>? This permanently removes their profile, scheduled shifts, availabilities, and swap requests from the cloud across all devices.
+                </>
+              ) : (
+                <>
+                  Weet je zeker dat je medewerker <strong className="text-slate-800 font-extrabold">&quot;{employeeToDelete.name}&quot;</strong> definitief wilt verwijderen? Dit wist permanent het profiel in de cloud op alle toestellen, inclusief geplande shifts, beschikbaarheden en ruilverzoeken.
+                </>
+              )}
             </p>
 
             <div className="flex space-x-3 pb-safe">
@@ -2637,13 +2937,13 @@ export default function App() {
                 onClick={() => setEmployeeToDelete(null)}
                 className="flex-1 min-h-[44px] py-3 border-2 border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-black uppercase tracking-tight rounded-xl transition cursor-pointer"
               >
-                Annuleren
+                {t('Annuleren', 'Cancel')}
               </button>
               <button
                 onClick={() => confirmDeleteEmployee(employeeToDelete.id)}
                 className="flex-1 min-h-[44px] py-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg shadow-rose-100 transition cursor-pointer text-center"
               >
-                Definitief Verwijderen
+                {t('Definitief Verwijderen', 'Delete Permanently')}
               </button>
             </div>
           </div>
@@ -2656,8 +2956,9 @@ export default function App() {
           isOpen={showShareModal}
           onClose={() => setShowShareModal(false)}
           sharedUrl={SHARED_APP_URL}
-          employeesCount={employees.length}
-          shiftsCount={shifts.length}
+          appMode={appMode}
+          employeesCount={appMode === 'keuken' ? employees.filter(e => e.department === 'keuken' && e.id !== 'emp1').length : employees.length}
+          shiftsCount={appMode === 'keuken' ? shifts.filter(s => s.department === 'keuken').length : shifts.length}
           cloudSyncStatus={cloudSyncStatus}
           lastSyncTime={lastCloudSyncTime}
           onForceCloudSync={handleForceCloudSync}
@@ -2670,19 +2971,24 @@ export default function App() {
           ? employees.find(e => e.id === activeStaffEmployeeId) || null
           : null;
 
+        const scopedBannerPool = appMode === 'keuken'
+          ? notices.filter(n => isKitchenRelatedNotice(n, shifts, employees))
+          : notices;
+
         let bannerNotice: Notice | null = null;
         if (activeTab === 'personeel') {
           if (activeStaffEmployee) {
-            const visibleForStaff = notices.filter(n => {
+            const visibleForStaff = scopedBannerPool.filter(n => {
               if (n.targetEmployeeId && n.targetEmployeeId !== activeStaffEmployee.id) return false;
               if (n.readBy?.includes(activeStaffEmployee.id) || n.dismissedBy?.includes(activeStaffEmployee.id)) return false;
+              if (activeStaffEmployee.department === 'keuken' && resolveNoticeDepartment(n, shifts, employees) === 'zaal') return false;
               return true;
             });
             const personalFirst = visibleForStaff.find(n => n.targetEmployeeId === activeStaffEmployee.id);
             bannerNotice = personalFirst || visibleForStaff[0] || null;
           }
         } else {
-          const generalNotices = notices.filter(n => !n.targetEmployeeId && n.category !== 'wijziging');
+          const generalNotices = scopedBannerPool.filter(n => !n.targetEmployeeId && n.category !== 'wijziging');
           bannerNotice = generalNotices.length > 0 ? generalNotices[0] : null;
         }
 

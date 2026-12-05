@@ -76,8 +76,8 @@ export const CAFE_OPENING_HOURS: Record<number, CafeDayHours> = {
     openTime: '10:00',
     closeTime: '00:00',
     displayOpen: '10u00',
-    displayClose: '00u00',
-    displayFull: '10u00 - 00u00'
+    displayClose: '0u00',
+    displayFull: '10u00 - 0u00'
   }
 };
 
@@ -86,4 +86,9 @@ export const getCafeHoursForDay = (day: number): CafeDayHours => {
 };
 
 export const CAFE_SUMMARY_OPENING_HOURS =
-  'Elke dag open van 11u30 tot 01u00 • Vrijdag & Zaterdag tot 02u00 • Zondag van 10u00 tot 00u00';
+  'Weekdagen 11u30 - 01u00 • Vrijdag & Zaterdag 11u30 - 02u00 • Zon- & Feestdagen 10u00 - 0u00';
+
+export const getCafeSummaryOpeningHours = (lang: 'nl' | 'en' = 'nl'): string =>
+  lang === 'en'
+    ? 'Weekdays 11:30 - 01:00 • Fri & Sat 11:30 - 02:00 • Sun & Holidays 10:00 - 00:00'
+    : CAFE_SUMMARY_OPENING_HOURS;

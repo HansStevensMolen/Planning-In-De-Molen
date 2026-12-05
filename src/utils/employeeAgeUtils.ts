@@ -1,4 +1,5 @@
 import { Employee, Shift } from '../types';
+import { SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
 
 /**
  * Calculates exact age in full years based on ISO birthDate (YYYY-MM-DD or parseable date string).
@@ -64,50 +65,53 @@ export function isMinorStudent(
  * Resolves 'Open', 'Sluit', 'Hulpsluit' into realistic hours.
  *
  * Bedrijfsnormen Café In De Molen:
- * - Officiële sluitingsuren: Ma-Do om 01u00, Vr-Za om 02u00, Zo om 00u00.
- * - Hulpsluit: stopt meestal om 00u00 (24.0).
- * - Sluit: degene die sluit is meestal nog een half uur na sluitingstijd aan het werk (+30 min):
- *   - Ma t/m Do: 01u00 + 30m = 01u30 (25.5)
- *   - Vr en Za: 02u00 + 30m = 02u30 (26.5)
- *   - Zo: 00u00 + 30m = 00u30 (24.5)
+ * - Sluitingsuren:
+ *   - Maandag t/m Donderdag (weekdagen): tot 01u00 (25.0)
+ *   - Vrijdag en Zaterdag: tot 02u00 (26.0)
+ *   - Zondag en Feestdagen: tot 0u00 (24.0)
+ * - Hulpsluit: stopt meestal om 0u00 (24.0).
  */
 export function timeStringToDecimalHours(
   timeStr: string,
   isEnd = false,
   day = 0,
-  notes?: string
+  notes?: string,
+  weekNumber?: number
 ): number {
   if (!timeStr) return isEnd ? 23.0 : 11.5;
   const lower = timeStr.trim().toLowerCase();
   const notesLower = (notes || '').trim().toLowerCase();
 
-  // Special named tags
+  // Special named tags (e.g. 'Open', 'Open (11u30)', 'Open (10u00)')
   if (lower.startsWith('open')) {
+    if (lower.includes('10u00') || lower.includes('10:00')) return 10.0;
+    if (lower.includes('11u30') || lower.includes('11:30')) return 11.5;
+    if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
+      return day === 6 ? 11.5 : 10.0;
+    }
     // Sunday opens at 10:00, other days at 11:30
     return day === 6 ? 10.0 : 11.5;
   }
 
-  // Hulpsluit: stopt meestal om 00u00 (24.0)
+  // Hulpsluit: stopt meestal om 0u00 (24.0)
   const isHulpsluit = lower === 'hulpsluit' || lower.startsWith('hulp') || (isEnd && notesLower.includes('hulpsluit'));
   if (isHulpsluit) {
     return 24.0;
   }
 
-  // Sluit: degene die sluit is meestal nog een half uur na sluitingstijd aan het werk (+30m):
-  // Maandag t/m Donderdag (0..3): sluiting 01u00 + 30m = 01u30 (25.5u)
-  // Vrijdag & Zaterdag (4..5): sluiting 02u00 + 30m = 02u30 (26.5u)
-  // Zondag (6): sluiting 00u00 + 30m = 00u30 (24.5u)
-  const isSluit = lower === 'sluit' || (isEnd && !isHulpsluit && notesLower.includes('sluit'));
+  // Sluit: weekdagen tot 01u00, vr/za tot 02u00, zon- en feestdagen tot 0u00
+  const isSluit =
+    lower === 'sluit' ||
+    lower.startsWith('sluit') ||
+    (isEnd && !isHulpsluit && notesLower.includes('sluit'));
   if (isSluit) {
-    if (day === 4 || day === 5) return 26.5; // Vr, Za: 02:30
-    if (day === 6) return 24.5;              // Zo: 00:30
-    return 25.5;                             // Ma-Do: 01:30
+    return getSluitActualEndTime(day, weekNumber).decimalHours;
   }
 
-  // Parse strings like "11:30", "11u30", "16:00", "16u00", "01:00", "01u00", "23u00"
+  // Parse strings like "9u30", "11:00", "11:30", "11u30", "16:00", "01:00", "0u00", "23u00"
   const match = lower.match(/^(\d{1,2})[:u\.]?(\d{2})?/);
   if (match) {
-    let hours = parseInt(match[1], 10);
+    const hours = parseInt(match[1], 10);
     const minutes = match[2] ? parseInt(match[2], 10) : 0;
     const decimal = hours + minutes / 60;
 
@@ -122,46 +126,63 @@ export function timeStringToDecimalHours(
 }
 
 /**
- * Officiële sluitingstijden Café In De Molen:
- * - Maandag t/m Donderdag (0..3): 01u00
+ * Sluitingstijden Café In De Molen:
+ * - Weekdagen (Maandag t/m Donderdag, 0..3): 01u00
  * - Vrijdag en Zaterdag (4..5): 02u00
- * - Zondag (6): 00u00
+ * - Zondag (6) en Feestdagen: 0u00 (uitgezonderd Kerstavond/Oudejaarsavond 17u00)
  */
-export function getOfficialClosingTime(day = 0): { timeStr: string; decimalHours: number } {
+export function getOfficialClosingTime(
+  day = 0,
+  weekNumber?: number
+): { timeStr: string; decimalHours: number } {
+  if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
+    if (day === 2 || day === 4) {
+      return { timeStr: '17u00', decimalHours: 17.0 };
+    }
+    if (day === 6) {
+      return { timeStr: '02u00', decimalHours: 26.0 };
+    }
+    return { timeStr: '0u00', decimalHours: 24.0 };
+  }
   if (day === 4 || day === 5) return { timeStr: '02u00', decimalHours: 26.0 };
-  if (day === 6) return { timeStr: '00u00', decimalHours: 24.0 };
+  if (day === 6) return { timeStr: '0u00', decimalHours: 24.0 };
   return { timeStr: '01u00', decimalHours: 25.0 };
 }
 
 /**
- * Berekende werkelijke eindtijd voor de Sluit-rol (inclusief 30 min nawerk na sluitingstijd):
- * - Ma t/m Do: 01u30 (25.5)
- * - Vr en Za: 02u30 (26.5)
- * - Zo: 00u30 (24.5)
+ * Berekende eindtijd voor de Sluit-rol:
+ * - Weekdagen (Ma t/m Do): 01u00 (25.0)
+ * - Vrijdag en Zaterdag: 02u00 (26.0)
+ * - Zondag en Feestdagen: 0u00 (24.0)
  */
-export function getSluitActualEndTime(day = 0): { timeStr: string; decimalHours: number } {
-  if (day === 4 || day === 5) return { timeStr: '02u30', decimalHours: 26.5 };
-  if (day === 6) return { timeStr: '00u30', decimalHours: 24.5 };
-  return { timeStr: '01u30', decimalHours: 25.5 };
+export function getSluitActualEndTime(
+  day = 0,
+  weekNumber?: number
+): { timeStr: string; decimalHours: number } {
+  return getOfficialClosingTime(day, weekNumber);
 }
 
 /**
- * Berekende werkelijke eindtijd voor de Hulpsluit-rol:
- * Hulpsluit stopt meestal om 00u00 (24.0)
+ * Berekende eindtijd voor de Hulpsluit-rol:
+ * Hulpsluit stopt meestal om 0u00 (24.0)
  */
 export function getHulpsluitActualEndTime(_day = 0): { timeStr: string; decimalHours: number } {
-  return { timeStr: '00u00', decimalHours: 24.0 };
+  return { timeStr: '0u00', decimalHours: 24.0 };
 }
 
 /**
  * Geeft gedetailleerde toelichting op de urenberekening voor een shift
  */
-export function getShiftTimingDetails(shift: {
-  startTime: string;
-  endTime: string;
-  day?: number;
-  notes?: string;
-}): {
+export function getShiftTimingDetails(
+  shift: {
+    startTime: string;
+    endTime: string;
+    day?: number;
+    notes?: string;
+    weekNumber?: number;
+  },
+  lang: 'nl' | 'en' = 'nl'
+): {
   isSluit: boolean;
   isHulpsluit: boolean;
   calculatedEndTimeStr: string;
@@ -174,31 +195,31 @@ export function getShiftTimingDetails(shift: {
   const notesLower = (shift.notes || '').trim().toLowerCase();
 
   const isHulpsluit = lowerEnd === 'hulpsluit' || lowerEnd.startsWith('hulp') || notesLower.includes('hulpsluit');
-  const isSluit = !isHulpsluit && (lowerEnd === 'sluit' || notesLower.includes('sluit'));
+  const isSluit = !isHulpsluit && (lowerEnd === 'sluit' || lowerEnd.startsWith('sluit') || notesLower.includes('sluit'));
 
-  const durationHours = calculateShiftDurationHours(shift.startTime, shift.endTime, day, shift.notes);
+  const durationHours = calculateShiftDurationHours(shift.startTime, shift.endTime, day, shift.notes, shift.weekNumber);
 
   if (isHulpsluit) {
     return {
       isSluit: false,
       isHulpsluit: true,
-      calculatedEndTimeStr: '00u00',
+      calculatedEndTimeStr: lang === 'en' ? '00:00' : '0u00',
       durationHours,
-      badgeLabel: 'Hulpsluit (tot 00u00)',
-      explanation: 'Hulpsluit stopt meestal om 00u00'
+      badgeLabel: lang === 'en' ? 'Pre-close (until 00:00)' : 'Hulpsluit (tot 0u00)',
+      explanation: lang === 'en' ? 'Pre-close finishes at 00:00' : 'Hulpsluit stopt om 0u00'
     };
   }
 
   if (isSluit) {
-    const sluitInfo = getSluitActualEndTime(day);
-    const officialClosing = getOfficialClosingTime(day);
+    const sluitInfo = getSluitActualEndTime(day, shift.weekNumber);
+    const displayEnd = lang === 'en' ? sluitInfo.timeStr.replace(/(\d+)u(\d{2})/, (_, h, m) => `${String(h).padStart(2, '0')}:${m}`) : sluitInfo.timeStr;
     return {
       isSluit: true,
       isHulpsluit: false,
-      calculatedEndTimeStr: sluitInfo.timeStr,
+      calculatedEndTimeStr: displayEnd,
       durationHours,
-      badgeLabel: `Sluit (+30m = ${sluitInfo.timeStr})`,
-      explanation: `Sluitdienst: café sluit om ${officialClosing.timeStr} + 30 min nawerk = berekend tot ${sluitInfo.timeStr}`
+      badgeLabel: lang === 'en' ? `Close (${displayEnd})` : `Sluit (${sluitInfo.timeStr})`,
+      explanation: lang === 'en' ? `Closing shift: closes at ${displayEnd}` : `Sluitdienst: café sluit om ${sluitInfo.timeStr}`
     };
   }
 
@@ -212,16 +233,16 @@ export function getShiftTimingDetails(shift: {
 
 /**
  * Calculates duration of a shift in hours.
- * Accurately accounts for Hulpsluit (stopping at 00:00) and Sluit (+30 min after closing time).
  */
 export function calculateShiftDurationHours(
   startTime: string,
   endTime: string,
   day = 0,
-  notes?: string
+  notes?: string,
+  weekNumber?: number
 ): number {
-  const start = timeStringToDecimalHours(startTime, false, day, notes);
-  let end = timeStringToDecimalHours(endTime, true, day, notes);
+  const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
+  let end = timeStringToDecimalHours(endTime, true, day, notes, weekNumber);
 
   if (end < start) {
     end += 24;
@@ -235,17 +256,23 @@ export function calculateShiftDurationHours(
  * Checks if a given end time extends past 23:00.
  * Belgian labor law for minors (<18): no work past 23:00.
  */
-export function isShiftEndingAfter23(endTime: string, day = 0, notes?: string): boolean {
+export function isShiftEndingAfter23(endTime: string, day = 0, notes?: string, weekNumber?: number): boolean {
   if (!endTime) return false;
   const lower = endTime.trim().toLowerCase();
   const notesLower = (notes || '').trim().toLowerCase();
 
   // 'Sluit' and 'Hulpsluit' are always past 23:00 in In De Molen (closing is 01:00, 02:00, or 00:00)
-  if (lower === 'sluit' || lower === 'hulpsluit' || notesLower.includes('sluit') || notesLower.includes('hulpsluit')) {
+  if (
+    lower === 'sluit' ||
+    lower.startsWith('sluit') ||
+    lower === 'hulpsluit' ||
+    notesLower.includes('sluit') ||
+    notesLower.includes('hulpsluit')
+  ) {
     return true;
   }
 
-  const dec = timeStringToDecimalHours(endTime, true, day, notes);
+  const dec = timeStringToDecimalHours(endTime, true, day, notes, weekNumber);
   // 23:00 is 23.0. Anything > 23.0 (e.g. 23:15, 23:30 = 23.5, 00:00 = 24.0, 01:00 = 25.0) is after 23:00!
   return dec > 23.0;
 }
@@ -266,14 +293,15 @@ export interface MinorShiftValidationResult {
  */
 export function validateMinorShift(
   employee?: Employee | null,
-  shift?: { startTime?: string; endTime?: string; day?: number; notes?: string },
+  shift?: { startTime?: string; endTime?: string; day?: number; notes?: string; weekNumber?: number },
   existingShiftsOnSameDay: Shift[] = [],
-  currentShiftId?: string
+  currentShiftId?: string,
+  lang: 'nl' | 'en' = 'nl'
 ): MinorShiftValidationResult {
   const startTime = shift?.startTime || '16u00';
   const endTime = shift?.endTime || '23u00';
   const day = shift?.day !== undefined ? shift.day : 0;
-  const shiftHours = calculateShiftDurationHours(startTime, endTime, day, shift?.notes);
+  const shiftHours = calculateShiftDurationHours(startTime, endTime, day, shift?.notes, shift?.weekNumber);
 
   if (!employee) {
     return { valid: true, isMinor: false, age: null, shiftHours };
@@ -291,7 +319,9 @@ export function validateMinorShift(
       isMinor: false,
       age: null,
       shiftHours,
-      warning: `⚠️ Let op: ${employee.name} is student maar heeft nog geen geboortedatum ingevuld. Voer de geboortedatum in om te controleren of de student minderjarig (<18) is.`
+      warning: lang === 'en'
+        ? `⚠️ Note: ${employee.name} is a student without a birth date entered yet. Add their birth date to verify minor (<18) rules.`
+        : `⚠️ Let op: ${employee.name} is student maar heeft nog geen geboortedatum ingevuld. Voer de geboortedatum in om te controleren of de student minderjarig (<18) is.`
     };
   }
 
@@ -303,13 +333,15 @@ export function validateMinorShift(
   // --- MINOR STUDENT RESTRICTIONS (Age < 18) ---
 
   // 1. Restriction: May not work after 23:00
-  if (isShiftEndingAfter23(endTime, day, shift?.notes)) {
+  if (isShiftEndingAfter23(endTime, day, shift?.notes, shift?.weekNumber)) {
     return {
       valid: false,
       isMinor: true,
       age,
       shiftHours,
-      error: `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag volgens het arbeidsrecht niet werken na 23u00 (gekozen eindtijd: ${endTime}).`
+      error: lang === 'en'
+        ? `Legal restriction: ${employee.name} is ${age} (< 18) and is not allowed to work after 23:00 (selected end time: ${endTime}).`
+        : `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag volgens het arbeidsrecht niet werken na 23u00 (gekozen eindtijd: ${endTime}).`
     };
   }
 
@@ -320,7 +352,9 @@ export function validateMinorShift(
       isMinor: true,
       age,
       shiftHours,
-      error: `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag maximaal 8 uur per dag werken (deze dienst duurt ${shiftHours}u).`
+      error: lang === 'en'
+        ? `Legal restriction: ${employee.name} is ${age} (< 18) and may work a maximum of 8 hours per day (this shift is ${shiftHours}h).`
+        : `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag maximaal 8 uur per dag werken (deze dienst duurt ${shiftHours}u).`
     };
   }
 
@@ -329,7 +363,7 @@ export function validateMinorShift(
     s => s.employeeId === employee.id && s.day === day && (!currentShiftId || s.id !== currentShiftId)
   );
   const otherHoursToday = otherShiftsToday.reduce(
-    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes),
+    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? shift?.weekNumber),
     0
   );
 
@@ -339,7 +373,9 @@ export function validateMinorShift(
       isMinor: true,
       age,
       shiftHours,
-      error: `Wettelijke overtreding: ${employee.name} heeft reeds ${otherHoursToday}u gepland op deze dag. Met deze dienst erbij (${shiftHours}u) wordt de wettelijke limiet van 8u/dag overschreden (${otherHoursToday + shiftHours}u).`
+      error: lang === 'en'
+        ? `Legal restriction: ${employee.name} already has ${otherHoursToday}h scheduled on this day. Adding ${shiftHours}h exceeds the 8h/day limit (${otherHoursToday + shiftHours}h).`
+        : `Wettelijke overtreding: ${employee.name} heeft reeds ${otherHoursToday}u gepland op deze dag. Met deze dienst erbij (${shiftHours}u) wordt de wettelijke limiet van 8u/dag overschreden (${otherHoursToday + shiftHours}u).`
     };
   }
 
@@ -369,7 +405,7 @@ export function calculateEmployeeWeeklyHours(
     s => s.employeeId === employeeId && (s.weekNumber || 26) === weekNumber
   );
   const total = empShifts.reduce(
-    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes),
+    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber),
     0
   );
   return Math.round(total * 10) / 10;
@@ -382,7 +418,8 @@ export function calculateEmployeeWeeklyHours(
  */
 export function checkWeeklyHoursCompliance(
   employee: Employee | null | undefined,
-  weeklyHours: number
+  weeklyHours: number,
+  lang: 'nl' | 'en' = 'nl'
 ): WeeklyHoursComplianceResult {
   const roundedHours = Math.round(weeklyHours * 10) / 10;
   const isOvertime = roundedHours > 45;
@@ -394,11 +431,17 @@ export function checkWeeklyHoursCompliance(
 
   let message: string | undefined;
   if (isOvertime) {
-    message = `Overwerk waarschuwing: ${employee?.name || 'Medewerker'} heeft al ${roundedHours}u ingepland in deze week (> 45u limiet om overwerk te voorkomen, +${excessHours}u te veel).`;
+    message = lang === 'en'
+      ? `Overtime warning: ${employee?.name || 'Staff member'} has ${roundedHours}h scheduled this week (> 45h limit, +${excessHours}h over).`
+      : `Overwerk waarschuwing: ${employee?.name || 'Medewerker'} heeft al ${roundedHours}u ingepland in deze week (> 45u limiet om overwerk te voorkomen, +${excessHours}u te veel).`;
   } else if (isVastUnderhours) {
-    message = `Contractnorm waarschuwing: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland en geraakt nog niet aan de contractnorm van 42u per week (tekort van ${shortageHours}u).`;
+    message = lang === 'en'
+      ? `Contract hours warning: ${employee?.name || 'Permanent staff'} has ${roundedHours}h scheduled and is below the 42h/week norm (${shortageHours}h short).`
+      : `Contractnorm waarschuwing: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland en geraakt nog niet aan de contractnorm van 42u per week (tekort van ${shortageHours}u).`;
   } else if (isVastOptimal) {
-    message = `${employee?.name || 'Vaste medewerker'} zit met ${roundedHours}u op de contractnorm van 42-45u per week.`;
+    message = lang === 'en'
+      ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (within the 42-45h/week norm).`
+      : `${employee?.name || 'Vaste medewerker'} zit met ${roundedHours}u op de contractnorm van 42-45u per week.`;
   }
 
   return {

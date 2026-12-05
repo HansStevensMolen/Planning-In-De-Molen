@@ -7,8 +7,9 @@ import {
   SPECIAL_DAYS_LIST,
   isSpecialDaysWeek
 } from './weekUtils';
-import { getShiftTimingDetails } from './employeeAgeUtils';
+import { getShiftTimingDetails, timeStringToDecimalHours } from './employeeAgeUtils';
 import { parseStartTimeToMinutes } from './employeeSortUtils';
+import { AppLanguage, formatShiftTimeDisplay, getDayName, getDeptLabel, getLocalizedDayDateInfo } from './i18n';
 
 const DAYS_OF_WEEK = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
 
@@ -61,12 +62,15 @@ export function getShiftStartAndEndDates(
 ): { startDate: Date; endDate: Date } {
   const shiftBaseDate = getDateForDayAndWeek(shift.day, weekNumber);
 
-  const startParts = parseTimeParts(shift.startTime || '16:00', 16, 0);
+  const effectiveWeek = shift.weekNumber ?? weekNumber;
+  const startDecimal = timeStringToDecimalHours(shift.startTime || '16:00', false, shift.day, shift.notes, effectiveWeek);
+  const startHours = Math.floor(startDecimal) % 24;
+  const startMinutes = Math.round((startDecimal - Math.floor(startDecimal)) * 60);
   const startDate = new Date(shiftBaseDate);
-  startDate.setHours(startParts.hours, startParts.minutes, 0, 0);
+  startDate.setHours(startHours, startMinutes, 0, 0);
 
   // Resolve end time string (handling 'Sluit', 'Hulpsluit', etc.)
-  const timing = getShiftTimingDetails(shift);
+  const timing = getShiftTimingDetails({ ...shift, weekNumber: effectiveWeek });
   const endParts = parseTimeParts(timing.calculatedEndTimeStr || shift.endTime || '23:00', 23, 0);
 
   const endDate = new Date(shiftBaseDate);
@@ -112,17 +116,19 @@ export function formatIcsDate(date: Date, timeStr: string): string {
 export function generateIcsCalendarContent(
   employee: Employee,
   shifts: Shift[],
-  weekNumber: number
+  weekNumber: number,
+  lang: AppLanguage = 'nl'
 ): string {
   const empShifts = shifts.filter(s => s.employeeId === employee.id && s.status === 'published');
+  const isEn = lang === 'en';
   
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//In De Molen//Personeelsplanning//NL',
+    `PRODID:-//In De Molen//${isEn ? 'StaffPlanning//EN' : 'Personeelsplanning//NL'}`,
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    `X-WR-CALNAME:Werkrooster In De Molen - ${employee.name}`
+    `X-WR-CALNAME:${isEn ? 'Work Schedule' : 'Werkrooster'} In De Molen - ${employee.name}`
   ];
 
   const nowStamp = formatIcsDateTimeUtc(new Date());
@@ -132,11 +138,18 @@ export function generateIcsCalendarContent(
     const startIso = formatIcsDateTimeUtc(startDate);
     const endIso = formatIcsDateTimeUtc(endDate);
 
-    const timing = getShiftTimingDetails(shift);
-    const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken' : 'Zaal';
-    const summary = `Shift In De Molen (${dept}) - ${shift.startTime} tot ${shift.endTime}`;
+    const timing = getShiftTimingDetails({ ...shift, weekNumber: shift.weekNumber ?? weekNumber }, lang);
+    const deptKey = (shift.department || employee.department || 'zaal') as Department;
+    const dept = getDeptLabel(deptKey, lang, false);
+    const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+    const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+    const summary = isEn
+      ? `Shift In De Molen (${dept}) - ${sTime} to ${eTime}`
+      : `Shift In De Molen (${dept}) - ${sTime} tot ${eTime}`;
     const timingNote = timing.badgeLabel ? ` [${timing.badgeLabel}]` : '';
-    const description = `Werkdienst bij Eet-staminée In De Molen\\nAfdeling: ${dept}\\nUren: ${shift.startTime} - ${shift.endTime}${timingNote}\\nOpmerkingen: ${shift.notes || 'Geen'}\\nGelieve 10 minuten vooraf aanwezig te zijn.`;
+    const description = isEn
+      ? `Work shift at Eet-staminée In De Molen\\nDepartment: ${dept}\\nHours: ${sTime} - ${eTime}${timingNote}\\nNotes: ${shift.notes || 'None'}\\nPlease arrive 10 minutes early.`
+      : `Werkdienst bij Eet-staminée In De Molen\\nAfdeling: ${dept}\\nUren: ${sTime} - ${eTime}${timingNote}\\nOpmerkingen: ${shift.notes || 'Geen'}\\nGelieve 10 minuten vooraf aanwezig te zijn.`;
 
     ics.push(
       'BEGIN:VEVENT',
@@ -151,7 +164,7 @@ export function generateIcsCalendarContent(
       'BEGIN:VALARM',
       'TRIGGER:-PT60M',
       'ACTION:DISPLAY',
-      'DESCRIPTION:Herinnering: Je werkdienst bij In De Molen begint over 1 uur!',
+      `DESCRIPTION:${isEn ? 'Reminder: Your shift at In De Molen starts in 1 hour!' : 'Herinnering: Je werkdienst bij In De Molen begint over 1 uur!'}`,
       'END:VALARM',
       'END:VEVENT'
     );
@@ -241,38 +254,37 @@ export async function downloadIcsFile(filename: string, content: string): Promis
 /**
  * Generate direct Google Calendar link for adding a single shift (opens in browser)
  */
-export function generateGoogleCalendarUrl(employee: Employee, shift: Shift, weekNumber: number): string {
+export function generateGoogleCalendarUrl(employee: Employee, shift: Shift, weekNumber: number, lang: AppLanguage = 'nl'): string {
   const { startDate, endDate } = getShiftStartAndEndDates(shift, weekNumber);
   const startIso = formatIcsDateTimeUtc(startDate);
   const endIso = formatIcsDateTimeUtc(endDate);
+  const isEn = lang === 'en';
 
-  const timing = getShiftTimingDetails(shift);
-  const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken' : 'Zaal';
-  const text = encodeURIComponent(`Werkdienst In De Molen (${dept}) ${shift.startTime}-${shift.endTime}`);
+  const timing = getShiftTimingDetails({ ...shift, weekNumber: shift.weekNumber ?? weekNumber }, lang);
+  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, false);
+  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const text = encodeURIComponent(`${isEn ? 'Shift' : 'Werkdienst'} In De Molen (${dept}) ${sTime}-${eTime}`);
   const timingNote = timing.badgeLabel ? `\n• Details: ${timing.badgeLabel}` : '';
   const details = encodeURIComponent(
-    `Beste ${employee.name},\n\n` +
-    `Je bent ingepland voor een shift bij Eet-staminée In De Molen:\n` +
-    `• Afdeling: ${dept}\n` +
-    `• Uren: ${shift.startTime} tot ${shift.endTime}` +
-    timingNote + '\n' +
-    (shift.notes ? `• Opmerking: ${shift.notes}\n` : '') +
-    `\nGelieve 10 minuten vooraf aanwezig te zijn.`
+    isEn
+      ? `Hi ${employee.name},\n\nYou are scheduled for a shift at Eet-staminée In De Molen:\n• Department: ${dept}\n• Hours: ${sTime} to ${eTime}${timingNote}\n${shift.notes ? `• Notes: ${shift.notes}\n` : ''}\nPlease arrive 10 minutes early.`
+      : `Beste ${employee.name},\n\nJe bent ingepland voor een shift bij Eet-staminée In De Molen:\n• Afdeling: ${dept}\n• Uren: ${sTime} tot ${eTime}${timingNote}\n${shift.notes ? `• Opmerking: ${shift.notes}\n` : ''}\nGelieve 10 minuten vooraf aanwezig te zijn.`
   );
   const location = encodeURIComponent('Eet-staminée In De Molen');
 
   return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${text}&dates=${startIso}/${endIso}&details=${details}&location=${location}`;
 }
 
-export function openGoogleCalendarForShift(employee: Employee, shift: Shift, weekNumber: number): void {
-  const url = generateGoogleCalendarUrl(employee, shift, weekNumber);
+export function openGoogleCalendarForShift(employee: Employee, shift: Shift, weekNumber: number, lang: AppLanguage = 'nl'): void {
+  const url = generateGoogleCalendarUrl(employee, shift, weekNumber, lang);
   window.open(url, '_blank');
 }
 
 /**
  * Generate direct Outlook Web Calendar link for adding a shift
  */
-export function generateOutlookWebUrl(employee: Employee, shift: Shift, weekNumber: number): string {
+export function generateOutlookWebUrl(employee: Employee, shift: Shift, weekNumber: number, lang: AppLanguage = 'nl'): string {
   const { startDate, endDate } = getShiftStartAndEndDates(shift, weekNumber);
   const pad = (n: number) => (n < 10 ? '0' + n : '' + n);
   const formatIsoNoZ = (d: Date) => 
@@ -280,10 +292,17 @@ export function generateOutlookWebUrl(employee: Employee, shift: Shift, weekNumb
 
   const startDt = formatIsoNoZ(startDate);
   const endDt = formatIsoNoZ(endDate);
+  const isEn = lang === 'en';
 
-  const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken' : 'Zaal';
-  const subject = encodeURIComponent(`Werkdienst In De Molen (${dept})`);
-  const body = encodeURIComponent(`Beste ${employee.name},\nJe bent ingepland voor de dienst ${shift.startTime} - ${shift.endTime} (${dept}) bij Eet-staminée In De Molen.\n${shift.notes ? 'Opmerking: ' + shift.notes : ''}\n\nMet vriendelijke groeten,\nHans`);
+  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, false);
+  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const subject = encodeURIComponent(`${isEn ? 'Shift' : 'Werkdienst'} In De Molen (${dept})`);
+  const body = encodeURIComponent(
+    isEn
+      ? `Hi ${employee.name},\nYou are scheduled for the shift ${sTime} - ${eTime} (${dept}) at Eet-staminée In De Molen.\n${shift.notes ? 'Notes: ' + shift.notes : ''}\n\nKind regards,\nHans`
+      : `Beste ${employee.name},\nJe bent ingepland voor de dienst ${sTime} - ${eTime} (${dept}) bij Eet-staminée In De Molen.\n${shift.notes ? 'Opmerking: ' + shift.notes : ''}\n\nMet vriendelijke groeten,\nHans`
+  );
   const location = encodeURIComponent('Eet-staminée In De Molen');
 
   return `https://outlook.live.com/calendar/0/deeplink/compose?subject=${subject}&body=${body}&location=${location}&startdt=${startDt}&enddt=${endDt}`;
@@ -324,9 +343,10 @@ export function generateWhatsAppMessageText(
   employee: Employee,
   shifts: Shift[],
   weekNumber: number,
-  appUrl?: string
+  appUrl?: string,
+  lang: AppLanguage = 'nl'
 ): string {
-  // Sorteer shiften altijd chronologisch op dag (0=Maandag -> 6=Zondag) en vervolgens op starttijd
+  const isEn = lang === 'en';
   const empShifts = shifts
     .filter(s => s.employeeId === employee.id && s.status === 'published')
     .sort((a, b) => {
@@ -335,34 +355,49 @@ export function generateWhatsAppMessageText(
       if (dayA !== dayB) return dayA - dayB;
       return parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
     });
-  const dept = employee.department === 'keuken' ? 'Keuken' : 'Zaal';
+  const dept = getDeptLabel((employee.department || 'zaal') as Department, lang, false);
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
-  const weekLabel = isSpecialDaysWeek(weekNumber) ? 'Speciale dagen' : `Week ${weekNumber}`;
+  const weekLabel = isSpecialDaysWeek(weekNumber)
+    ? (isEn ? 'Special Days' : 'Speciale dagen')
+    : `Week ${weekNumber}`;
 
-  let message = `*Hallo ${employee.name}!*\n\n`;
-  message += `Hier is jouw werkrooster voor *${weekLabel}*${dateRangeStr} (${dept}):\n\n`;
+  let message = isEn
+    ? `*Hello ${employee.name}!*\n\nHere is your work schedule for *${weekLabel}*${dateRangeStr} (${dept}):\n\n`
+    : `*Hallo ${employee.name}!*\n\nHier is jouw werkrooster voor *${weekLabel}*${dateRangeStr} (${dept}):\n\n`;
 
   if (empShifts.length === 0) {
-    message += `_Je hebt deze week geen geplande diensten._\n\n`;
+    message += isEn
+      ? `_You have no scheduled shifts this week._\n\n`
+      : `_Je hebt deze week geen geplande diensten._\n\n`;
   } else {
-    // Dagen altijd in chronologische volgorde: Maandag t/m Zondag
     empShifts.forEach(s => {
       const dayIdx = Number(s.day);
-      const dayName = DAYS_OF_WEEK[dayIdx] || `Dag ${dayIdx + 1}`;
-      const dateInfo = getDayDateInfo(weekNumber, dayIdx);
+      const dayName = getDayName(dayIdx, lang);
+      const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, lang);
       const dayTitle = isSpecialDaysWeek(weekNumber) ? dateInfo.formattedWithDay : `${dayName} ${dateInfo.shortDate}`;
-      const shiftDept = (s.department || employee.department) === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
-      message += `• *${dayTitle}*: ${s.startTime} - ${s.endTime} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
+      const shiftDept = getDeptLabel((s.department || employee.department || 'zaal') as Department, lang, true);
+      const sTime = formatShiftTimeDisplay(s.startTime, lang);
+      const eTime = formatShiftTimeDisplay(s.endTime, lang);
+      message += `• *${dayTitle}*: ${sTime} - ${eTime} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
     });
-    message += `\n*Totaal:* ${empShifts.length} dienst(en)\n\n`;
+    message += isEn
+      ? `\n*Total:* ${empShifts.length} ${empShifts.length === 1 ? 'shift' : 'shifts'}\n\n`
+      : `\n*Totaal:* ${empShifts.length} dienst(en)\n\n`;
   }
 
-  message += `Gelieve je shifts te bekijken en te bevestigen in het personeelsportaal.\n\n`;
-  message += `📱 *Klik hier om de app te openen en te bevestigen:*\n`;
-  message += `${effectiveAppUrl}\n\n`;
-  message += `Veel succes en tot snel!\nGroeten,\nHans`;
+  if (isEn) {
+    message += `Please review and confirm your shifts in the staff portal.\n\n`;
+    message += `📱 *Click here to open the app and confirm:*\n`;
+    message += `${effectiveAppUrl}\n\n`;
+    message += `Good luck and see you soon!\nRegards,\nHans`;
+  } else {
+    message += `Gelieve je shifts te bekijken en te bevestigen in het personeelsportaal.\n\n`;
+    message += `📱 *Klik hier om de app te openen en te bevestigen:*\n`;
+    message += `${effectiveAppUrl}\n\n`;
+    message += `Veel succes en tot snel!\nGroeten,\nHans`;
+  }
 
   return message;
 }
@@ -374,10 +409,11 @@ export function generateWhatsAppUrl(
   employee: Employee,
   shifts: Shift[],
   weekNumber: number,
-  appUrl?: string
+  appUrl?: string,
+  lang: AppLanguage = 'nl'
 ): string {
   const intlPhone = cleanBelgianPhoneNumber(employee.phone || '');
-  const message = generateWhatsAppMessageText(employee, shifts, weekNumber, appUrl);
+  const message = generateWhatsAppMessageText(employee, shifts, weekNumber, appUrl, lang);
 
   if (intlPhone && intlPhone.length >= 8) {
     return `https://api.whatsapp.com/send?phone=${intlPhone}&text=${encodeURIComponent(message)}`;
@@ -395,14 +431,20 @@ export function generateTeamWhatsAppSummary(
   shifts: Shift[],
   weekNumber: number,
   department: Department | 'alles',
-  appUrl?: string
+  appUrl?: string,
+  lang: AppLanguage = 'nl'
 ): string {
-  const deptTitle = department === 'keuken' ? '🍳 KEUKEN' : department === 'zaal' ? '🍽️ ZAAL' : '🍻 TEAM';
+  const isEn = lang === 'en';
+  const deptTitle = department === 'keuken'
+    ? (isEn ? '🍳 KITCHEN' : '🍳 KEUKEN')
+    : department === 'zaal'
+      ? (isEn ? '🍽️ FRONT OF HOUSE' : '🍽️ ZAAL')
+      : '🍻 TEAM';
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
   
-  let message = `📋 *PLANNING WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n`;
+  let message = `📋 *${isEn ? 'SCHEDULE' : 'PLANNING'} WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n`;
   message += `══════════════════════════\n\n`;
 
   const filteredShifts = shifts.filter(s => {
@@ -413,31 +455,33 @@ export function generateTeamWhatsAppSummary(
     return shiftDept === department;
   });
 
-  // Dagen ALTIJD chronologisch in volgorde (Maandag t/m Zondag)
-  DAYS_OF_WEEK.forEach((dayName, dayIndex) => {
+  DAYS_OF_WEEK.forEach((_, dayIndex) => {
+    const dayName = getDayName(dayIndex, lang);
     const dayShifts = filteredShifts
       .filter(s => Number(s.day) === dayIndex)
       .sort((a, b) => parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime));
-    const dateInfo = getDayDateInfo(weekNumber, dayIndex);
+    const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIndex, lang);
     message += `📅 *${dayName.toUpperCase()} (${dateInfo.shortDate})*\n`;
     if (dayShifts.length === 0) {
-      message += `  _Geen diensten gepland_\n\n`;
+      message += isEn ? `  _No shifts scheduled_\n\n` : `  _Geen diensten gepland_\n\n`;
     } else {
       dayShifts.forEach(s => {
         const emp = employees.find(e => e.id === s.employeeId);
-        const name = emp ? emp.name : 'Medewerker';
+        const name = emp ? emp.name : (isEn ? 'Staff' : 'Medewerker');
         const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
-        const deptTag = (s.department || emp?.department) === 'keuken' ? 'Keuken' : 'Zaal';
-        message += `  • ${name}${roleBadge}: ${s.startTime} - ${s.endTime} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
+        const deptTag = getDeptLabel((s.department || emp?.department || 'zaal') as Department, lang, false);
+        const sTime = formatShiftTimeDisplay(s.startTime, lang);
+        const eTime = formatShiftTimeDisplay(s.endTime, lang);
+        message += `  • ${name}${roleBadge}: ${sTime} - ${eTime} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
       });
       message += `\n`;
     }
   });
 
   message += `══════════════════════════\n`;
-  message += `⚠️ Gelieve je diensten z.s.m. te bekijken en te bevestigen:\n`;
-  message += `🔗 ${effectiveAppUrl}\n\n`;
-  message += `Groeten,\nHans`;
+  message += isEn
+    ? `⚠️ Please review and confirm your shifts as soon as possible:\n🔗 ${effectiveAppUrl}\n\nRegards,\nHans`
+    : `⚠️ Gelieve je diensten z.s.m. te bekijken en te bevestigen:\n🔗 ${effectiveAppUrl}\n\nGroeten,\nHans`;
 
   return message;
 }
@@ -451,9 +495,10 @@ export function generateMailtoUrl(
   employee: Employee,
   shifts: Shift[],
   weekNumber: number,
-  appUrl?: string
+  appUrl?: string,
+  lang: AppLanguage = 'nl'
 ): string {
-  // Sorteer shiften chronologisch op dag (0=Maandag -> 6=Zondag) en starttijd
+  const isEn = lang === 'en';
   const empShifts = shifts
     .filter(s => s.employeeId === employee.id && s.status === 'published')
     .sort((a, b) => {
@@ -464,29 +509,36 @@ export function generateMailtoUrl(
     });
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
-  const subject = encodeURIComponent(`Werkrooster Week ${weekNumber} — In De Molen`);
-  const dept = employee.department === 'keuken' ? 'Keuken' : 'Zaal';
+  const subject = encodeURIComponent(`${isEn ? 'Work Schedule' : 'Werkrooster'} Week ${weekNumber} — In De Molen`);
+  const dept = getDeptLabel((employee.department || 'zaal') as Department, lang, false);
 
-  let body = `Beste ${employee.name},\n\n`;
-  body += `Hierbij ontvang je jouw werkplanning voor Week ${weekNumber}${dateRangeStr} (Afdeling: ${dept}):\n\n`;
+  let body = isEn
+    ? `Hi ${employee.name},\n\nHere is your work schedule for Week ${weekNumber}${dateRangeStr} (Department: ${dept}):\n\n`
+    : `Beste ${employee.name},\n\nHierbij ontvang je jouw werkplanning voor Week ${weekNumber}${dateRangeStr} (Afdeling: ${dept}):\n\n`;
 
   if (empShifts.length === 0) {
-    body += `Je hebt deze week geen ingeplande diensten.\n\n`;
+    body += isEn ? `You have no scheduled shifts this week.\n\n` : `Je hebt deze week geen ingeplande diensten.\n\n`;
   } else {
     empShifts.forEach(s => {
       const dayIdx = Number(s.day);
-      const dayName = DAYS_OF_WEEK[dayIdx] || `Dag ${dayIdx + 1}`;
-      const shiftDept = (s.department || employee.department) === 'keuken' ? 'Keuken' : 'Zaal';
-      body += `• ${dayName}: ${s.startTime} - ${s.endTime} (${shiftDept})${s.notes ? ' [' + s.notes + ']' : ''}\n`;
+      const dayName = getDayName(dayIdx, lang);
+      const shiftDept = getDeptLabel((s.department || employee.department || 'zaal') as Department, lang, false);
+      const sTime = formatShiftTimeDisplay(s.startTime, lang);
+      const eTime = formatShiftTimeDisplay(s.endTime, lang);
+      body += `• ${dayName}: ${sTime} - ${eTime} (${shiftDept})${s.notes ? ' [' + s.notes + ']' : ''}\n`;
     });
-    body += `\nTotaal: ${empShifts.length} dienst(en)\n\n`;
+    body += isEn
+      ? `\nTotal: ${empShifts.length} ${empShifts.length === 1 ? 'shift' : 'shifts'}\n\n`
+      : `\nTotaal: ${empShifts.length} dienst(en)\n\n`;
   }
 
-  body += `Gelieve je diensten tijdig te bevestigen via het personeelsportaal.\n`;
+  body += isEn
+    ? `Please confirm your shifts on time via the staff portal.\n`
+    : `Gelieve je diensten tijdig te bevestigen via het personeelsportaal.\n`;
   if (appUrl) {
-    body += `Portaal URL: ${appUrl}\n\n`;
+    body += `${isEn ? 'Portal URL' : 'Portaal URL'}: ${appUrl}\n\n`;
   }
-  body += `Met vriendelijke groeten,\nHans`;
+  body += isEn ? `Kind regards,\nHans` : `Met vriendelijke groeten,\nHans`;
 
   return `mailto:${employee.email || ''}?subject=${subject}&body=${encodeURIComponent(body)}`;
 }
@@ -494,39 +546,39 @@ export function generateMailtoUrl(
 /**
  * Convenient 1-click triggers for exporting to Apple Calendar, Google Calendar, Outlook or universal .ics
  */
-export function exportEmployeeToAppleCalendar(employee: Employee, shifts: Shift[], weekNumber: number) {
-  const content = generateIcsCalendarContent(employee, shifts, weekNumber);
-  downloadIcsFile(`InDeMolen_Apple_Agenda_Week${weekNumber}_${employee.name.replace(/\s+/g, '_')}.ics`, content);
+export function exportEmployeeToAppleCalendar(employee: Employee, shifts: Shift[], weekNumber: number, lang: AppLanguage = 'nl') {
+  const content = generateIcsCalendarContent(employee, shifts, weekNumber, lang);
+  downloadIcsFile(`InDeMolen_Apple_Calendar_Week${weekNumber}_${employee.name.replace(/\s+/g, '_')}.ics`, content);
 }
 
-export function exportEmployeeToGoogleCalendarICS(employee: Employee, shifts: Shift[], weekNumber: number) {
-  const content = generateIcsCalendarContent(employee, shifts, weekNumber);
-  downloadIcsFile(`InDeMolen_Google_Agenda_Week${weekNumber}_${employee.name.replace(/\s+/g, '_')}.ics`, content);
+export function exportEmployeeToGoogleCalendarICS(employee: Employee, shifts: Shift[], weekNumber: number, lang: AppLanguage = 'nl') {
+  const content = generateIcsCalendarContent(employee, shifts, weekNumber, lang);
+  downloadIcsFile(`InDeMolen_Google_Calendar_Week${weekNumber}_${employee.name.replace(/\s+/g, '_')}.ics`, content);
 }
 
-export function exportEmployeeToOutlook(employee: Employee, shifts: Shift[], weekNumber: number) {
-  const content = generateIcsCalendarContent(employee, shifts, weekNumber);
+export function exportEmployeeToOutlook(employee: Employee, shifts: Shift[], weekNumber: number, lang: AppLanguage = 'nl') {
+  const content = generateIcsCalendarContent(employee, shifts, weekNumber, lang);
   downloadIcsFile(`InDeMolen_Outlook_Week${weekNumber}_${employee.name.replace(/\s+/g, '_')}.ics`, content);
 }
 
-export function exportEmployeeToICS(employee: Employee, shifts: Shift[], weekNumber: number) {
-  const content = generateIcsCalendarContent(employee, shifts, weekNumber);
-  downloadIcsFile(`werkrooster-week${weekNumber}-${employee.name.replace(/\s+/g, '_')}.ics`, content);
+export function exportEmployeeToICS(employee: Employee, shifts: Shift[], weekNumber: number, lang: AppLanguage = 'nl') {
+  const content = generateIcsCalendarContent(employee, shifts, weekNumber, lang);
+  downloadIcsFile(`schedule-week${weekNumber}-${employee.name.replace(/\s+/g, '_')}.ics`, content);
 }
 
 /**
  * Convenient 1-click trigger to open WhatsApp Web / Mobile app with schedule
  */
-export function openWhatsAppForEmployee(employee: Employee, shifts: Shift[], weekNumber: number, appUrl?: string) {
-  const url = generateWhatsAppUrl(employee, shifts, weekNumber, appUrl);
+export function openWhatsAppForEmployee(employee: Employee, shifts: Shift[], weekNumber: number, appUrl?: string, lang: AppLanguage = 'nl') {
+  const url = generateWhatsAppUrl(employee, shifts, weekNumber, appUrl, lang);
   window.open(url, '_blank');
 }
 
 /**
  * Convenient 1-click trigger to open default mail client with schedule
  */
-export function openEmailForEmployee(employee: Employee, shifts: Shift[], weekNumber: number, appUrl?: string) {
-  const url = generateMailtoUrl(employee, shifts, weekNumber, appUrl);
+export function openEmailForEmployee(employee: Employee, shifts: Shift[], weekNumber: number, appUrl?: string, lang: AppLanguage = 'nl') {
+  const url = generateMailtoUrl(employee, shifts, weekNumber, appUrl, lang);
   window.location.href = url;
 }
 

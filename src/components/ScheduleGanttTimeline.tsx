@@ -65,9 +65,9 @@ const DAYS_OF_WEEK = [
   'Zondag'
 ];
 
-// Timeline boundaries: 10:00 to 02:30 (next day, i.e. 26.5 decimal)
-const TIMELINE_START = 10.0;
-const TIMELINE_END = 27.0; // 03:00 to give breathing room for 02:30 closing shifts
+// Timeline boundaries: 09:30 to 03:00 (next day)
+const TIMELINE_START = 9.5;
+const TIMELINE_END = 27.0; // 03:00 to give breathing room for 02:00 closing shifts
 const TOTAL_HOURS = TIMELINE_END - TIMELINE_START;
 
 // Hours for the timeline ruler and chart
@@ -153,8 +153,8 @@ export default function ScheduleGanttTimeline({
         if (selectedDay !== 'week' && s.day !== selectedDay) return false;
         if (selectedDay === 'week' && s.day !== 4) return false; // In week mode, represent a peak day or average
 
-        const startDec = timeStringToDecimalHours(s.startTime, false, s.day, s.notes);
-        const endDec = timeStringToDecimalHours(s.endTime, true, s.day, s.notes);
+        const startDec = timeStringToDecimalHours(s.startTime, false, s.day, s.notes, s.weekNumber ?? selectedWeek);
+        const endDec = timeStringToDecimalHours(s.endTime, true, s.day, s.notes, s.weekNumber ?? selectedWeek);
 
         return startDec < hourEnd && endDec > hourStart;
       });
@@ -216,7 +216,7 @@ export default function ScheduleGanttTimeline({
     });
 
     filteredShifts.forEach(s => {
-      totalScheduledHours += calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes);
+      totalScheduledHours += calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek);
       const endLower = (s.endTime || '').toLowerCase();
       const notesLower = (s.notes || '').toLowerCase();
       if (endLower.includes('hulpsluit') || notesLower.includes('hulpsluit') || endLower.startsWith('hulp')) {
@@ -674,7 +674,7 @@ export default function ScheduleGanttTimeline({
                 {ganttRows.map((emp) => {
                   const empShifts = filteredShifts.filter(s => s.employeeId === emp.id);
                   const totalEmpHours = Math.round(
-                    empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes), 0) * 10
+                    empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek), 0) * 10
                   ) / 10;
 
                   return (
@@ -738,8 +738,8 @@ export default function ScheduleGanttTimeline({
 
                         {/* Render Shift Bars for this employee */}
                         {empShifts.map((shift) => {
-                          const startDec = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes);
-                          const endDec = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes);
+                          const startDec = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                          const endDec = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
 
                           // Clamp to timeline range
                           const clampedStart = Math.max(TIMELINE_START, startDec);
@@ -796,7 +796,7 @@ export default function ScheduleGanttTimeline({
                                   </span>
                                 )}
                                 <span className="text-[9.5px] font-black opacity-90 hidden sm:inline">
-                                  {Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes) * 10) / 10}u
+                                  {Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek) * 10) / 10}u
                                 </span>
                               </div>
                             </div>

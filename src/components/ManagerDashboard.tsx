@@ -59,15 +59,28 @@ import {
   TrendingUp
 } from 'lucide-react';
 import { getContinuityInfo, getDayContinuityCandidates, getAllWeekContinuityMatches, ContinuityMatch } from '../utils/continuityUtils';
-import { computeLastScheduledMap } from '../utils/lastScheduledUtils';
+import { computeLastScheduledMap, formatLastScheduledLabels } from '../utils/lastScheduledUtils';
 import { fetchScheduleBackupsFromCloud } from '../services/firebase';
 import { 
   checkUpcomingAvailabilityReminders, 
   createAvailabilityReminderNotice, 
-  createGroupAvailabilityReminderNotice,
-  generateAvailabilityReminderWhatsAppUrl
+  createGroupAvailabilityReminderNotice
 } from '../utils/availabilityReminderUtils';
+import { useLanguage } from '../contexts/LanguageContext';
+import {
+  AppMode,
+  getDayName,
+  getShortDayName,
+  getDeptLabel,
+  getStatuutLabel,
+  getExperienceLabel,
+  getNoticeCategoryLabel,
+  formatShiftTimeDisplay,
+  getLocalizedDayDateInfo,
+  getLocalizedWeekLabel
+} from '../utils/i18n';
 import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry, ScheduleBackup } from '../types';
+import { isKitchenRelatedNotice, resolveNoticeDepartment } from '../utils/noticeUtils';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
 import BackupManagerModal from './BackupManagerModal';
@@ -92,7 +105,6 @@ import {
   AVAILABLE_WEEKS, 
   HISTORICAL_WEEKS, 
   getWeekMeta, 
-  isAvailabilityPastDeadline, 
   isWeekArchived, 
   isWeekAvailabilityLocked, 
   UPCOMING_SIX_WEEKS_FROM_NEXT, 
@@ -103,11 +115,8 @@ import {
   getAutoActiveWeeks, 
   getEffectiveEmployeeAvailability, 
   isRecurringApplicableToWeek, 
-  DAYS_FULL_NL,
-  DAYS_SHORT_NL,
   SPECIAL_DAYS_WEEK_NUMBER,
-  SPECIAL_DAYS_LIST,
-  isSpecialDaysWeek
+  SPECIAL_DAYS_LIST
 } from '../utils/weekUtils';
 import { generateShiftsForWeek, generateSixUpcomingWeeksShifts, generateSmartAutoPlan } from '../utils/roosterGenerator';
 import { 
@@ -134,6 +143,15 @@ import {
   getHulpsluitActualEndTime
 } from '../utils/employeeAgeUtils';
 import { CAFE_OPENING_HOURS, CAFE_SUMMARY_OPENING_HOURS } from '../utils/openingHours';
+import {
+  getBeginTimes,
+  getEndTimes,
+  getSpecialDayBeginTimes,
+  getSpecialDayEndTimes,
+  getOpenOptionLabel,
+  getSluitOptionLabel,
+  normalizeAvailabilityTime
+} from '../utils/availabilityTimeOptions';
 
 interface ManagerDashboardProps {
   employees: Employee[];
@@ -192,17 +210,11 @@ interface ManagerDashboardProps {
   onSaveManagerWorkLog?: (entry: ManagerWorkLogEntry) => void;
   onDeleteManagerWorkLog?: (logId: string) => void;
   externalNavigate?: { tab: 'uren_analyse'; urenView: 'app_tijd'; nonce: number } | null;
+  appMode?: AppMode;
 }
 
-const DAYS_OF_WEEK = [
-  'Maandag',
-  'Dinsdag',
-  'Woensdag',
-  'Donderdag',
-  'Vrijdag',
-  'Zaterdag',
-  'Zondag'
-];
+const DAYS_FULL_NL = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
+const DAYS_OF_WEEK = DAYS_FULL_NL;
 
 const CATEGORY_COLORS = {
   planning: 'bg-blue-100 text-blue-800 border-blue-200',
@@ -259,15 +271,43 @@ export default function ManagerDashboard({
   onToggleManagerTimerPause,
   onSaveManagerWorkLog,
   onDeleteManagerWorkLog,
-  externalNavigate
+  externalNavigate,
+  appMode: propAppMode
 }: ManagerDashboardProps) {
+  const { lang, t, appMode: ctxAppMode } = useLanguage();
+  const effectiveAppMode: AppMode = propAppMode || ctxAppMode;
+  const isKitchenMode = effectiveAppMode === 'keuken';
+  const isEn = lang === 'en';
+  const hoursUnit = isEn ? 'h' : 'u';
+  const localizedDaysOfWeek = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => getDayName(i, lang)),
+    [lang]
+  );
+  const localizedDaysShort = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => getShortDayName(i, lang)),
+    [lang]
+  );
+
   // Notices deletion & comments state for managers
   const [noticeToDeleteId, setNoticeToDeleteId] = useState<string | null>(null);
   const [managerNoticeReplyText, setManagerNoticeReplyText] = useState<{ [noticeId: string]: string }>({});
 
   // Tabs within manager dashboard: Zaal (IDM zaal), Keuken (IDM keuken), Beschikbaarheden (alleen beheerder!), etc.
-  const [activeSubTab, setActiveSubTab] = useState<'zaal' | 'keuken' | 'beschikbaarheid' | 'notificaties' | 'verzoeken' | 'berichten' | 'team' | 'tijdlijn' | 'uren_analyse'>('zaal');
+  const [activeSubTab, setActiveSubTab] = useState<'zaal' | 'keuken' | 'beschikbaarheid' | 'notificaties' | 'verzoeken' | 'berichten' | 'team' | 'tijdlijn' | 'uren_analyse'>(() =>
+    isKitchenMode ? 'keuken' : 'zaal'
+  );
   const [urenSubView, setUrenSubView] = useState<'dagoverzicht' | 'vier_weken' | 'app_tijd'>('dagoverzicht');
+
+  useEffect(() => {
+    setActiveSubTab(prev => {
+      if (isKitchenMode && prev === 'zaal') return 'keuken';
+      if (!isKitchenMode && prev === 'keuken') return 'zaal';
+      return prev;
+    });
+    setNewEmp(prev => ({ ...prev, department: isKitchenMode ? 'keuken' : 'zaal' }));
+    setBulkDepartment(isKitchenMode ? 'keuken' : 'zaal');
+    setManagerAvailDeptFilter(isKitchenMode ? 'keuken' : 'all');
+  }, [isKitchenMode]);
 
   // Mobile smartphone day card states
   const [mobilePlanningDayIdx, setMobilePlanningDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
@@ -443,7 +483,24 @@ export default function ManagerDashboard({
   const [editEmpRole, setEditEmpRole] = useState<'medewerker' | 'beheerder'>('medewerker');
   const [selectedAvatarEmployee, setSelectedAvatarEmployee] = useState<Employee | null>(null);
 
-  const [newNotice, setNewNotice] = useState({ title: '', content: '', category: 'planning' as Notice['category'] });
+  const [newNotice, setNewNotice] = useState<{
+    title: string;
+    content: string;
+    category: Notice['category'];
+    department: Department | 'all';
+  }>({
+    title: '',
+    content: '',
+    category: 'planning',
+    department: isKitchenMode ? 'keuken' : 'all'
+  });
+
+  useEffect(() => {
+    setNewNotice(prev => ({
+      ...prev,
+      department: isKitchenMode ? 'keuken' : prev.department === 'keuken' ? 'all' : prev.department
+    }));
+  }, [isKitchenMode]);
 
   // Filter for roster grid
   const [selectedStatuutFilter, setSelectedStatuutFilter] = useState<'all' | EmployeeStatuut>('all');
@@ -457,6 +514,28 @@ export default function ManagerDashboard({
   const [showSchedulePrintModal, setShowSchedulePrintModal] = useState(false);
   const [showPreliminaryPreviewModal, setShowPreliminaryPreviewModal] = useState(false);
 
+  // Scoped datasets for Kitchen Mode (preserving Zaal data safely in Firestore)
+  const scopedEmployees = useMemo(() => {
+    const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+    return isKitchenMode ? deduped.filter(e => e.department === 'keuken') : deduped;
+  }, [employees, isKitchenMode]);
+
+  const scopedShifts = useMemo(() => {
+    return isKitchenMode ? shifts.filter(s => s.department === 'keuken') : shifts;
+  }, [shifts, isKitchenMode]);
+
+  const scopedSwapRequests = useMemo(() => {
+    if (!isKitchenMode) return swapRequests;
+    const kitchenEmpIds = new Set(scopedEmployees.map(e => e.id));
+    const kitchenShiftIds = new Set(scopedShifts.map(s => s.id));
+    return swapRequests.filter(sr => kitchenShiftIds.has(sr.shiftId) || kitchenEmpIds.has(sr.requesterId));
+  }, [swapRequests, isKitchenMode, scopedEmployees, scopedShifts]);
+
+  const scopedNotices = useMemo(() => {
+    if (!isKitchenMode) return notices;
+    return notices.filter(n => isKitchenRelatedNotice(n, shifts, employees));
+  }, [notices, isKitchenMode, shifts, employees]);
+
   // Active weeks dynamically generated: strictly >= CURRENT_WEEK_NUMBER
   const activeWeeks = getAutoActiveWeeks(CURRENT_WEEK_NUMBER, extraWeekNumbers, shifts);
 
@@ -465,11 +544,27 @@ export default function ManagerDashboard({
 
   const isCurrentWeekSelectedArchived = isWeekArchived(selectedManagerWeek, CURRENT_WEEK_NUMBER);
 
-  // Calculated statistics for the selected active week
-  const activeWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+  // Bepaalt of een week al gepubliceerd is (bevat minstens 1 reguliere gepubliceerde shift binnen de huidige scope)
+  const isWeekAlreadyPublished = (weekNum: number): boolean => {
+    return scopedShifts.some(s => {
+      const w = s.weekNumber || CURRENT_WEEK_NUMBER;
+      if (w !== weekNum) return false;
+      if (s.status !== 'published') return false;
+      if (s.isOpenShift || s.employeeId === 'open_shift') return false;
+      return true;
+    });
+  };
+
+  // Nieuwe shiften in een al gepubliceerde week worden standaard op 'published' gezet zodat ze meteen zichtbaar zijn
+  const getDefaultNewShiftStatus = (weekNum: number): 'draft' | 'published' => {
+    return isWeekAlreadyPublished(weekNum) ? 'published' : 'draft';
+  };
+
+  // Calculated statistics for the selected active week (scoped in kitchen mode)
+  const activeWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
   const loggedDraftShiftsCount = activeWeekShifts.filter(s => s.status === 'draft').length;
-  const totalDraftShiftsCount = shifts.filter(s => s.status === 'draft').length;
-  const loggedPendingSwapsCount = swapRequests.filter(sr => sr.status === 'pending').length;
+  const totalDraftShiftsCount = scopedShifts.filter(s => s.status === 'draft').length;
+  const loggedPendingSwapsCount = scopedSwapRequests.filter(sr => sr.status === 'pending').length;
 
   const totalShiftsCount = activeWeekShifts.length;
   const confirmedShiftsCount = activeWeekShifts.filter(s => s.acknowledged && s.status === 'published').length;
@@ -484,7 +579,12 @@ export default function ManagerDashboard({
     setExtraWeekNumbers(prev => [...prev, nextW]);
     setSelectedManagerWeek(nextW);
     setAutoPlanWeek(nextW);
-    setSixWeeksSuccessMsg(`Week ${nextW} (${getWeekMeta(nextW).dateRange}) is automatisch toegevoegd aan de planningstool!`);
+    setSixWeeksSuccessMsg(
+      t(
+        `Week ${nextW} (${getLocalizedWeekLabel(nextW, 'nl').dateRange}) is automatisch toegevoegd aan de planningstool!`,
+        `Week ${nextW} (${getLocalizedWeekLabel(nextW, 'en').dateRange}) has been added to the scheduling tool!`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
@@ -517,16 +617,21 @@ export default function ManagerDashboard({
     onUpdateAppSettings?.({ lockedWeeks: [CURRENT_WEEK_NUMBER, NEXT_WEEK_NUMBER] });
   };
 
-  // Action: Copy previous week's schedule to current week
+  // Action: Copy previous week's schedule to current week (scoped in kitchen mode)
   const handleCopyPreviousWeekRoster = () => {
     const previousWeek = selectedManagerWeek - 1;
-    const sourceShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
+    const sourceShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
     if (sourceShifts.length === 0) {
-      setSixWeeksSuccessMsg(`Er zijn geen diensten gevonden in Week ${previousWeek} om te kopiëren naar Week ${selectedManagerWeek}.`);
+      setSixWeeksSuccessMsg(
+        t(
+          `Er zijn geen diensten gevonden in Week ${previousWeek} om te kopiëren naar Week ${selectedManagerWeek}.`,
+          `No shifts found in Week ${previousWeek} to copy to Week ${selectedManagerWeek}.`
+        )
+      );
       setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       return;
     }
-    const currentWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+    const currentWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
     if (currentWeekShifts.length > 0) {
       setShowCopyWeekModal(true);
       return;
@@ -536,7 +641,8 @@ export default function ManagerDashboard({
 
   const executeCopyPreviousWeek = () => {
     const previousWeek = selectedManagerWeek - 1;
-    const sourceShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
+    const sourceShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
+    const defaultStatus = getDefaultNewShiftStatus(selectedManagerWeek);
     sourceShifts.forEach(s => {
       onAddShift({
         employeeId: s.employeeId,
@@ -545,21 +651,36 @@ export default function ManagerDashboard({
         day: s.day,
         startTime: s.startTime,
         endTime: s.endTime,
-        notes: s.notes ? `${s.notes} (Kopie W${previousWeek})` : `Kopie uit Week ${previousWeek}`,
-        status: 'draft',
+        notes: s.notes ? `${s.notes} (${t('Kopie', 'Copy')} W${previousWeek})` : t(`Kopie uit Week ${previousWeek}`, `Copied from Week ${previousWeek}`),
+        status: defaultStatus,
         acknowledged: false
       });
     });
     setShowCopyWeekModal(false);
-    setSixWeeksSuccessMsg(`Succes! ${sourceShifts.length} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} als concept!`);
+    setSixWeeksSuccessMsg(
+      defaultStatus === 'published'
+        ? t(
+            `Succes! ${sourceShifts.length} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} en direct gepubliceerd!`,
+            `Success! ${sourceShifts.length} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} and published!`
+          )
+        : t(
+            `Succes! ${sourceShifts.length} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} als concept!`,
+            `Success! ${sourceShifts.length} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} as drafts!`
+          )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
-  // Action: Clear active week's schedule (Wis knop / Ontwerp wissen)
+  // Action: Clear active week's schedule (Wis knop / Ontwerp wissen) — safely scoped to kitchen in kitchen mode
   const handleClearWeekRoster = (preferredMode?: 'drafts_only' | 'all') => {
-    const currentWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+    const currentWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
     if (currentWeekShifts.length === 0) {
-      setSixWeeksSuccessMsg(`Er zijn momenteel geen ingevulde diensten in Week ${selectedManagerWeek} om te wissen.`);
+      setSixWeeksSuccessMsg(
+        t(
+          `Er zijn momenteel geen ingevulde diensten in Week ${selectedManagerWeek} om te wissen.`,
+          `There are currently no scheduled shifts in Week ${selectedManagerWeek} to clear.`
+        )
+      );
       setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       return;
     }
@@ -573,7 +694,10 @@ export default function ManagerDashboard({
   };
 
   const confirmClearWeekRoster = (modeToUse: 'drafts_only' | 'all' = clearModalMode) => {
-    const currentWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+    const isTargetScope = (s: Shift) =>
+      (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
+      (!isKitchenMode || s.department === 'keuken');
+    const currentWeekShifts = shifts.filter(isTargetScope);
     const draftsInWeek = currentWeekShifts.filter(s => s.status === 'draft');
 
     let remainingShifts: Shift[] = [];
@@ -581,13 +705,13 @@ export default function ManagerDashboard({
     let logMsg = '';
 
     if (modeToUse === 'drafts_only') {
-      remainingShifts = shifts.filter(s => !((s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'draft'));
+      remainingShifts = shifts.filter(s => !(isTargetScope(s) && s.status === 'draft'));
       count = draftsInWeek.length;
-      logMsg = `Alle ${count} ontwerp/concept-diensten voor Week ${selectedManagerWeek} gewist`;
+      logMsg = `Alle ${count} ontwerp/concept-diensten voor Week ${selectedManagerWeek}${isKitchenMode ? ' (Keuken)' : ''} gewist`;
     } else {
-      remainingShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) !== selectedManagerWeek);
+      remainingShifts = shifts.filter(s => !isTargetScope(s));
       count = currentWeekShifts.length;
-      logMsg = `Alle ${count} diensten voor Week ${selectedManagerWeek} gewist`;
+      logMsg = `Alle ${count} diensten voor Week ${selectedManagerWeek}${isKitchenMode ? ' (Keuken)' : ''} gewist`;
     }
 
     if (count === 0) {
@@ -604,8 +728,14 @@ export default function ManagerDashboard({
     setShowClearWeekModal(false);
     setSixWeeksSuccessMsg(
       modeToUse === 'drafts_only'
-        ? `🗑️ Alle ${count} ontwerp/concept-shiften voor Week ${selectedManagerWeek} zijn succesvol gewist.`
-        : `🗑️ Alle ${count} diensten voor Week ${selectedManagerWeek} zijn succesvol gewist.`
+        ? t(
+            `🗑️ Alle ${count} ontwerp/concept-shiften voor Week ${selectedManagerWeek} zijn succesvol gewist.`,
+            `🗑️ Cleared all ${count} draft shifts for Week ${selectedManagerWeek}.`
+          )
+        : t(
+            `🗑️ Alle ${count} diensten voor Week ${selectedManagerWeek} zijn succesvol gewist.`,
+            `🗑️ Cleared all ${count} shifts for Week ${selectedManagerWeek}.`
+          )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
@@ -617,28 +747,39 @@ export default function ManagerDashboard({
     } else {
       newShifts.forEach(s => onAddShift(s));
     }
-    setSixWeeksSuccessMsg(`✅ Sjabloon "${templateName}" succesvol toegepast! ${appliedCount} diensten ingeladen voor Week ${selectedManagerWeek}.`);
+    setSixWeeksSuccessMsg(
+      t(
+        `✅ Sjabloon "${templateName}" succesvol toegepast! ${appliedCount} diensten ingeladen voor Week ${selectedManagerWeek}.`,
+        `✅ Template "${templateName}" applied! ${appliedCount} shifts loaded for Week ${selectedManagerWeek}.`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
-  // 6-Weken Horizon Management: Prepare/Fill and Publish
+  // 6-Weken Horizon Management: Prepare/Fill and Publish (preserves Zaal shifts in Kitchen Mode)
   const handlePrepareSixWeeksHorizon = (forceOverwrite = false, publishDirectly = false) => {
     const targetWeeks = UPCOMING_SIX_WEEKS_FROM_NEXT;
     let updatedShifts = [...shifts];
     let totalAdded = 0;
+    const planEmployees = isKitchenMode ? scopedEmployees : employees;
 
     targetWeeks.forEach(wk => {
-      const existingInWeek = updatedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === wk);
-      if (forceOverwrite || existingInWeek.length < 15) {
+      const matchesScope = (s: Shift) =>
+        (s.weekNumber || CURRENT_WEEK_NUMBER) === wk && (!isKitchenMode || s.department === 'keuken');
+      const existingInWeek = updatedShifts.filter(matchesScope);
+      const minThreshold = isKitchenMode ? 5 : 15;
+
+      if (forceOverwrite || existingInWeek.length < minThreshold) {
         if (forceOverwrite) {
-          updatedShifts = updatedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) !== wk);
+          updatedShifts = updatedShifts.filter(s => !matchesScope(s));
         }
-        const generated = generateSmartAutoPlan(wk, employees, availabilities, publishDirectly);
+        const generated = generateSmartAutoPlan(wk, planEmployees, availabilities, publishDirectly)
+          .filter(s => !isKitchenMode || s.department === 'keuken');
         updatedShifts.push(...generated);
         totalAdded += generated.length;
       } else if (publishDirectly) {
         updatedShifts = updatedShifts.map(s => {
-          if ((s.weekNumber || CURRENT_WEEK_NUMBER) === wk && s.status === 'draft') {
+          if (matchesScope(s) && s.status === 'draft') {
             return { ...s, status: 'published' };
           }
           return s;
@@ -649,7 +790,7 @@ export default function ManagerDashboard({
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         updatedShifts,
-        `6-weken planning klaargezet (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}): ${totalAdded} diensten gegenereerd/aangevuld`
+        `6-weken planning klaargezet (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${isKitchenMode ? ' Keuken' : ''}): ${totalAdded} diensten gegenereerd/aangevuld`
       );
     } else if (onRestoreSchedule) {
       onRestoreSchedule(updatedShifts, NEXT_WEEK_NUMBER);
@@ -657,17 +798,28 @@ export default function ManagerDashboard({
 
     setSixWeeksSuccessMsg(
       publishDirectly
-        ? `Geweldig! Alle planningen voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) zijn klaargezet én direct gepubliceerd voor het personeel!`
-        : `Succes! De planningshorizon voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) is volledig voorbereid met evenwichtige bezetting voor Zaal en Keuken!`
+        ? t(
+            `Geweldig! Alle planningen voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) zijn klaargezet én direct gepubliceerd voor het personeel!`,
+            `Great! All schedules for the next 6 weeks (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) have been prepared and published!`
+          )
+        : t(
+            `Succes! De planningshorizon voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) is volledig voorbereid!`,
+            `Success! The 6-week planning horizon (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) is prepared!`
+          )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 8000);
   };
 
   const handlePublishAllSixWeeks = () => {
     const targetWeeks = UPCOMING_SIX_WEEKS_FROM_NEXT;
-    const draftCount = shifts.filter(s => targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft').length;
+    const draftCount = scopedShifts.filter(s => targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft').length;
     if (draftCount === 0) {
-      setSixWeeksSuccessMsg('Alle diensten voor de komende 6 weken zijn al definitief gepubliceerd!');
+      setSixWeeksSuccessMsg(
+        t(
+          'Alle diensten voor de komende 6 weken zijn al definitief gepubliceerd!',
+          'All shifts for the next 6 weeks are already published!'
+        )
+      );
       setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       return;
     }
@@ -676,27 +828,52 @@ export default function ManagerDashboard({
 
   const executePublishAllSixWeeks = () => {
     const targetWeeks = UPCOMING_SIX_WEEKS_FROM_NEXT;
-    const draftCount = shifts.filter(s => targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft').length;
+    const isTargetScope = (s: Shift) =>
+      targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) &&
+      s.status === 'draft' &&
+      (!isKitchenMode || s.department === 'keuken');
+    const draftCount = shifts.filter(isTargetScope).length;
     const updatedShifts = shifts.map(s => {
-      if (targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft') {
+      if (isTargetScope(s)) {
         return { ...s, status: 'published' as const };
       }
       return s;
     });
 
     if (onBatchUpdateShifts) {
-      onBatchUpdateShifts(updatedShifts, `Alle 6 weken (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}) definitief gepubliceerd (${draftCount} diensten)`);
+      onBatchUpdateShifts(
+        updatedShifts,
+        `Alle 6 weken (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${isKitchenMode ? ' Keuken' : ''}) definitief gepubliceerd (${draftCount} diensten)`
+      );
     }
 
     onAddNotice({
-      title: `📢 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`,
-      content: 'Het management heeft de roosters voor de komende 6 weken definitief gepubliceerd. Controleer al je diensten in het portaal en sync ze naar je Google, Apple of Outlook agenda!',
+      title: isKitchenMode
+        ? (isEn
+            ? `🍳 Kitchen 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
+            : `🍳 Keuken 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`)
+        : (isEn
+            ? `📢 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
+            : `📢 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`),
+      content: isKitchenMode
+        ? (isEn
+            ? 'Management has published the kitchen schedules for the upcoming 6 weeks. Check all your kitchen shifts in the portal!'
+            : 'Het management heeft de keukenplanningen voor de komende 6 weken definitief gepubliceerd. Controleer al je keukendiensten in het portaal!')
+        : (isEn
+            ? 'Management has published the schedules for the upcoming 6 weeks. Check all your shifts in the portal and sync them to your calendar!'
+            : 'Het management heeft de roosters voor de komende 6 weken definitief gepubliceerd. Controleer al je diensten in het portaal en sync ze naar je Google, Apple of Outlook agenda!'),
       category: 'planning',
+      department: isKitchenMode ? 'keuken' : 'all',
       author: 'Hans Stevens (Beheerder)'
     });
 
     setShowPublishSixWeeksConfirmModal(false);
-    setSixWeeksSuccessMsg(`Succes! ${draftCount} concept-diensten over de komende 6 weken zijn nu gepubliceerd en direct zichtbaar voor het personeel!`);
+    setSixWeeksSuccessMsg(
+      t(
+        `Succes! ${draftCount} concept-diensten over de komende 6 weken zijn nu gepubliceerd en direct zichtbaar voor het personeel!`,
+        `Success! ${draftCount} draft shifts across the next 6 weeks are now published and visible to staff!`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 8000);
   };
 
@@ -708,7 +885,9 @@ export default function ManagerDashboard({
   ) => {
     setIsConfirmingDeleteShift(false);
     const emp = employees.find(e => e.id === employeeId);
-    const defaultDept = customTimes?.department || emp?.department || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
+    const defaultDept: Department = isKitchenMode
+      ? 'keuken'
+      : customTimes?.department || emp?.department || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
     setSelectedShift({
       isNew: true,
       employeeId,
@@ -718,7 +897,7 @@ export default function ManagerDashboard({
       startTime: customTimes?.startTime || '16:00',
       endTime: customTimes?.endTime || '23:00',
       notes: customTimes?.notes || '',
-      status: 'draft',
+      status: getDefaultNewShiftStatus(selectedManagerWeek),
       acknowledged: false
     });
     setShowShiftModal(true);
@@ -727,9 +906,10 @@ export default function ManagerDashboard({
   // Snelle Actie: Direct nieuw formulier openen voor actieve week
   const handleOpenCreateShiftQuickAction = () => {
     setIsConfirmingDeleteShift(false);
-    const sorted = sortEmployeesByFirstName(employees);
-    const firstEmp = sorted[0] || employees[0];
-    const defaultDept = activeSubTab === 'keuken' ? 'keuken' : (firstEmp?.department || 'zaal');
+    const pool = isKitchenMode ? scopedEmployees : employees;
+    const sorted = sortEmployeesByFirstName(pool);
+    const firstEmp = sorted[0] || pool[0];
+    const defaultDept: Department = isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : (firstEmp?.department || 'zaal');
     setSelectedShift({
       isNew: true,
       employeeId: firstEmp?.id || '',
@@ -739,7 +919,7 @@ export default function ManagerDashboard({
       startTime: '16:00',
       endTime: '23:00',
       notes: '',
-      status: 'draft',
+      status: getDefaultNewShiftStatus(selectedManagerWeek),
       acknowledged: false
     });
     setShiftValidationError(null);
@@ -764,9 +944,11 @@ export default function ManagerDashboard({
     if (!emp) return;
 
     const wNum = targetShift.weekNumber || selectedManagerWeek;
-    const dayInfo = getDayDateInfo(wNum, targetShift.day);
-    const dayName = DAYS_FULL_NL[targetShift.day] || `Dag ${targetShift.day + 1}`;
-    const deptLabel = (targetShift.department || emp.department) === 'keuken' ? 'Keuken' : 'Zaal';
+    const dayInfo = getLocalizedDayDateInfo(wNum, targetShift.day, lang);
+    const dayName = getDayName(targetShift.day, lang);
+    const deptLabel = getDeptLabel(targetShift.department || emp.department, lang);
+    const dispStart = formatShiftTimeDisplay(targetShift.startTime, lang);
+    const dispEnd = formatShiftTimeDisplay(targetShift.endTime, lang);
 
     // 1. Update de shift met timestamp van herinnering
     const updatedShift: Shift = {
@@ -775,20 +957,24 @@ export default function ManagerDashboard({
     };
     onUpdateShift(updatedShift);
 
-    // Als modal open staat voor deze shift, update ook de selectedShift state
     if (selectedShift && selectedShift.id === targetShift.id) {
       setSelectedShift(prev => ({ ...prev, lastReminderSentAt: updatedShift.lastReminderSentAt }));
     }
 
     // 2. Plaats een officiële shift-herinnering notificatie / prikbordbericht
-    const noticeTitle = `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${targetShift.startTime} - ${targetShift.endTime})`;
-    const noticeContent = `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) van ${targetShift.startTime} tot ${targetShift.endTime}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
+    const noticeTitle = isEn
+      ? `🔔 Shift reminder: ${dayName} ${dayInfo.shortDate} (${dispStart} - ${dispEnd})`
+      : `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${dispStart} - ${dispEnd})`;
+    const noticeContent = isEn
+      ? `Hi ${emp.name}, this is a friendly reminder from manager Hans for your scheduled shift in ${deptLabel} on ${dayName} (${dayInfo.shortDate}) from ${dispStart} to ${dispEnd}. Please review your shift and confirm your attendance in the staff portal. Good luck!`
+      : `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) van ${dispStart} tot ${dispEnd}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
 
     onAddNotice({
       title: noticeTitle,
       content: noticeContent,
       category: 'planning',
-      author: 'Beheerder Hans',
+      department: targetShift.department || emp.department || 'zaal',
+      author: isEn ? 'Manager Hans' : 'Beheerder Hans',
       targetEmployeeId: emp.id,
       shiftId: targetShift.id
     });
@@ -799,7 +985,9 @@ export default function ManagerDashboard({
       const raw = emp.phone.replace(/[^0-9]/g, '');
       const intlPhone = (raw.startsWith('0') && raw.length === 10) ? '32' + raw.substring(1) : raw;
       const waText = encodeURIComponent(
-        `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${targetShift.startTime} - ${targetShift.endTime} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
+        isEn
+          ? `Hi ${emp.name}! 👋\n\nReminder from In De Molen for your shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispStart} - ${dispEnd} (${deptLabel})\n\nPlease confirm your attendance in the portal. See you soon!`
+          : `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispStart} - ${dispEnd} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
       );
       waUrl = `https://wa.me/${intlPhone}?text=${waText}`;
     }
@@ -810,13 +998,12 @@ export default function ManagerDashboard({
       employeeName: emp.name,
       dayName,
       dateStr: dayInfo.shortDate,
-      timeStr: `${targetShift.startTime} - ${targetShift.endTime}`,
+      timeStr: `${dispStart} - ${dispEnd}`,
       department: deptLabel,
       phone: emp.phone,
       whatsAppUrl: waUrl
     });
 
-    // Auto dismiss na 8 seconden
     setTimeout(() => {
       setReminderToast(prev => prev?.shiftId === targetShift.id ? null : prev);
     }, 8000);
@@ -827,7 +1014,12 @@ export default function ManagerDashboard({
     shiftsToRemind.forEach(sh => {
       handleSendSingleShiftReminder(sh);
     });
-    setSixWeeksSuccessMsg(`🔔 Shift-herinneringen verstuurd naar ${shiftsToRemind.length} medewerker(s)! Notificaties zijn direct klaargezet in het medewerkersportaal.`);
+    setSixWeeksSuccessMsg(
+      t(
+        `🔔 Shift-herinneringen verstuurd naar ${shiftsToRemind.length} medewerker(s)! Notificaties zijn direct klaargezet in het medewerkersportaal.`,
+        `🔔 Shift reminders sent to ${shiftsToRemind.length} staff member(s)! Notifications are now live in the staff portal.`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
@@ -868,7 +1060,8 @@ export default function ManagerDashboard({
 
   // Actie: Open modal om beschikbaarheid van een medewerker in te geven door beheerder
   const handleOpenEnterAvailabilityModal = (emp?: Employee, weekNum?: number, defaultRecurring = false) => {
-    const target = emp || sortEmployeesByFirstName(employees.filter(e => e.id !== 'emp1'))[0];
+    const pool = (isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'emp1');
+    const target = emp || sortEmployeesByFirstName(pool)[0];
     const targetWk = weekNum !== undefined ? weekNum : selectedManagerWeek;
     if (!target) return;
 
@@ -885,7 +1078,6 @@ export default function ManagerDashboard({
     if (!target) return;
 
     if (managerAvailIsRecurring) {
-      // Vaste wekelijkse beschikbaarheid opslaan (keert elke week terug)
       const updatedEmp: Employee = {
         ...target,
         recurringAvailability: {
@@ -898,7 +1090,6 @@ export default function ManagerDashboard({
       };
       onUpdateEmployee(updatedEmp);
 
-      // Zorg dat in alle weken ENKEL de dag(en) van hun vaste beschikbaarheid aangeduid staan als beschikbaar:
       if (onUpdateAvailability) {
         activeWeeks.forEach(w => {
           if (w.weekNumber === SPECIAL_DAYS_WEEK_NUMBER) return;
@@ -906,12 +1097,14 @@ export default function ManagerDashboard({
           const existingForWk = availabilities.find(a => a.employeeId === target.id && a.weekNumber === w.weekNumber);
 
           const weekDays: DayAvailability[] = Array.from({ length: 7 }, (_, dIdx) => {
+            const defOpen = getOpenOptionLabel(dIdx);
+            const defSluit = getSluitOptionLabel(dIdx);
             if (!isApp) {
               return {
                 day: dIdx,
                 status: 'unavailable',
-                startTime: 'Open',
-                endTime: 'Sluit',
+                startTime: defOpen,
+                endTime: defSluit,
                 notes: 'Niet inzetbaar in deze week (vaste cyclus)'
               };
             }
@@ -924,16 +1117,16 @@ export default function ManagerDashboard({
                 return {
                   day: dIdx,
                   status: 'unavailable',
-                  startTime: 'Open',
-                  endTime: 'Sluit',
+                  startTime: defOpen,
+                  endTime: defSluit,
                   notes: existingDay.notes || 'Afgemeld voor deze vaste dag'
                 };
               }
               return {
                 day: dIdx,
                 status: rd!.status,
-                startTime: rd!.startTime || 'Open',
-                endTime: rd!.endTime || 'Sluit',
+                startTime: normalizeAvailabilityTime(rd!.startTime, dIdx) || defOpen,
+                endTime: normalizeAvailabilityTime(rd!.endTime, dIdx) || defSluit,
                 notes: rd!.notes || ''
               };
             }
@@ -941,8 +1134,8 @@ export default function ManagerDashboard({
             return {
               day: dIdx,
               status: 'unavailable',
-              startTime: 'Open',
-              endTime: 'Sluit',
+              startTime: defOpen,
+              endTime: defSluit,
               notes: ''
             };
           });
@@ -957,9 +1150,13 @@ export default function ManagerDashboard({
         });
       }
 
-      setSixWeeksSuccessMsg(`✅ Vaste wekelijkse beschikbaarheid voor ${target.name} succesvol opgeslagen! In alle weken staan enkel de vaste werkdagen op beschikbaar.`);
+      setSixWeeksSuccessMsg(
+        t(
+          `✅ Vaste wekelijkse beschikbaarheid voor ${target.name} succesvol opgeslagen! In alle weken staan enkel de vaste werkdagen op beschikbaar.`,
+          `✅ Recurring availability for ${target.name} saved! Only their fixed working days are marked available across weeks.`
+        )
+      );
     } else {
-      // Beschikbaarheid voor een specifieke week opslaan
       const existing = availabilities.find(a => a.employeeId === target.id && a.weekNumber === managerAvailTargetWeek);
       const newAvail: EmployeeAvailability = {
         id: existing?.id || `av_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -970,7 +1167,12 @@ export default function ManagerDashboard({
       if (onUpdateAvailability) {
         onUpdateAvailability(newAvail, managerAvailNotes.trim() || undefined);
       }
-      setSixWeeksSuccessMsg(`✅ Beschikbaarheid voor ${target.name} (Week ${managerAvailTargetWeek}) succesvol ingegeven en opgeslagen in de cloud!`);
+      setSixWeeksSuccessMsg(
+        t(
+          `✅ Beschikbaarheid voor ${target.name} (Week ${managerAvailTargetWeek}) succesvol ingegeven en opgeslagen in de cloud!`,
+          `✅ Availability for ${target.name} (Week ${managerAvailTargetWeek}) saved to the cloud!`
+        )
+      );
     }
 
     setShowEnterAvailabilityModal(false);
@@ -984,7 +1186,9 @@ export default function ManagerDashboard({
     
     if (!effectiveEmpId || selectedShift.day === undefined || !selectedShift.startTime || !selectedShift.endTime) return;
 
-    const shiftDept = selectedShift.department || (employees.find(e => e.id === effectiveEmpId)?.department) || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
+    const shiftDept: Department = isKitchenMode
+      ? 'keuken'
+      : selectedShift.department || (employees.find(e => e.id === effectiveEmpId)?.department) || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
     const targetWeekNumber = selectedShift.weekNumber !== undefined ? selectedShift.weekNumber : selectedManagerWeek;
     const assignedEmp = employees.find(e => e.id === effectiveEmpId);
 
@@ -992,13 +1196,20 @@ export default function ManagerDashboard({
     if (assignedEmp) {
       const minorValidation = validateMinorShift(
         assignedEmp,
-        { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day },
+        { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day, weekNumber: targetWeekNumber },
         shifts.filter(s => s.weekNumber === targetWeekNumber),
-        selectedShift.id
+        selectedShift.id,
+        lang
       );
 
       if (!minorValidation.valid) {
-        setShiftValidationError(minorValidation.error || 'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.');
+        setShiftValidationError(
+          minorValidation.error ||
+            t(
+              'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.',
+              'This shift is not legally permitted for minor students.'
+            )
+        );
         return;
       }
     }
@@ -1015,8 +1226,8 @@ export default function ManagerDashboard({
         status: (selectedShift.status as 'draft' | 'published') || 'published',
         acknowledged: false,
         isOpenShift: true
-      }, selectedShift.notes || 'Openstaande dienst: wie kan er inspringen? Schrijf je direct in!');
-      setSixWeeksSuccessMsg('📢 Openstaande dienst direct in de planning opengezet voor intekening door medewerkers!');
+      }, selectedShift.notes || t('Openstaande dienst: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Claim it right away!'));
+      setSixWeeksSuccessMsg(t('📢 Openstaande dienst direct in de planning opengezet voor intekening door medewerkers!', '📢 Open shift published so staff can apply directly!'));
       setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
     } else if (selectedShift.isNew) {
       onAddShift({
@@ -1032,7 +1243,7 @@ export default function ManagerDashboard({
         isOpenShift: isOpen
       });
       if (isOpen) {
-        setSixWeeksSuccessMsg('📢 Nieuwe openstaande shift aangemaakt in de planning.');
+        setSixWeeksSuccessMsg(t('📢 Nieuwe openstaande shift aangemaakt in de planning.', '📢 New open shift created in the schedule.'));
         setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       }
     } else {
@@ -1051,8 +1262,8 @@ export default function ManagerDashboard({
         updatedAt: Date.now()
       });
       if (isOpen && onOpenShiftForSwap && selectedShift.id) {
-        onOpenShiftForSwap(selectedShift.id, selectedShift.notes || 'Openstaande dienst');
-        setSixWeeksSuccessMsg('📢 Dienst in de planning opengesteld voor medewerkers om zichzelf in te vullen!');
+        onOpenShiftForSwap(selectedShift.id, selectedShift.notes || t('Openstaande dienst', 'Open shift'));
+        setSixWeeksSuccessMsg(t('📢 Dienst in de planning opengesteld voor medewerkers om zichzelf in te vullen!', '📢 Shift opened for staff sign-up!'));
         setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       }
     }
@@ -1068,7 +1279,7 @@ export default function ManagerDashboard({
     onDeleteShift(id);
     setIsConfirmingDeleteShift(false);
     setShowShiftModal(false);
-    setSixWeeksSuccessMsg('Dienst succesvol verwijderd');
+    setSixWeeksSuccessMsg(t('Dienst succesvol verwijderd', 'Shift deleted successfully'));
     setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
   };
 
@@ -1077,15 +1288,19 @@ export default function ManagerDashboard({
     if (!newEmp.name) return;
 
     if (newEmp.statuut === 'Student' && !newEmp.birthDate) {
-      alert('Geboortedatum is verplicht voor studenten om de wetgeving voor minderjarigen (-18 jaar: max tot 23u00 & max 8u/dag) te handhaven.');
+      setSixWeeksSuccessMsg(
+        t(
+          '⚠️ Geboortedatum is verplicht voor studenten om de wetgeving voor minderjarigen (-18 jaar: max tot 23u00 & max 8u/dag) te handhaven.',
+          '⚠️ Date of birth is required for students to enforce minor labor rules (<18: max 23:00 & max 8h/day).'
+        )
+      );
+      setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
       return;
     }
 
-    // Direct color styling depending on index to match beautifully
     const colors = ['#6366f1', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#8b5cf6', '#ef4444', '#14b8a6'];
     const chosenColor = colors[employees.length % colors.length];
     
-    // Choose light border backgrounds
     const bgs = [
       'bg-indigo-50 border-indigo-200 text-indigo-700',
       'bg-pink-50 border-pink-200 text-pink-700',
@@ -1101,7 +1316,7 @@ export default function ManagerDashboard({
 
     onAddEmployee({
       name: newEmp.name,
-      department: newEmp.department || 'zaal',
+      department: newEmp.department || (isKitchenMode ? 'keuken' : 'zaal'),
       statuut: newEmp.statuut,
       birthDate: newEmp.birthDate ? newEmp.birthDate : undefined,
       manualLastScheduledDate: newEmp.manualLastScheduledDate ? newEmp.manualLastScheduledDate : undefined,
@@ -1119,11 +1334,16 @@ export default function ManagerDashboard({
     });
 
     if (newEmp.role === 'beheerder') {
-      setSixWeeksSuccessMsg(`👑 Beheerder ${newEmp.name} is succesvol toegevoegd met volledige beheerrechten en inlogtoegang!`);
+      setSixWeeksSuccessMsg(
+        t(
+          `👑 Beheerder ${newEmp.name} is succesvol toegevoegd met volledige beheerrechten en inlogtoegang!`,
+          `👑 Manager ${newEmp.name} added with full manager permissions and login access!`
+        )
+      );
       setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
     }
 
-    setNewEmp({ name: '', department: 'zaal', statuut: 'Student', birthDate: '', experience: 'Beginner', email: '', phone: '', facebookUrl: '', pin: '1234', role: 'medewerker', manualLastScheduledDate: '' });
+    setNewEmp({ name: '', department: isKitchenMode ? 'keuken' : 'zaal', statuut: 'Student', birthDate: '', experience: 'Beginner', email: '', phone: '', facebookUrl: '', pin: '1234', role: 'medewerker', manualLastScheduledDate: '' });
     setShowEmployeeModal(false);
   };
 
@@ -1156,7 +1376,7 @@ export default function ManagerDashboard({
 
       onAddEmployee({
         name,
-        department: bulkDepartment || 'zaal',
+        department: bulkDepartment || (isKitchenMode ? 'keuken' : 'zaal'),
         statuut: bulkStatuut,
         experience: bulkExperience,
         color: chosenColor,
@@ -1193,11 +1413,18 @@ export default function ManagerDashboard({
 
   const handleSaveEmployeeEdit = (emp: Employee) => {
     if (!editEmpName.trim()) {
-      alert('Vul een naam in.');
+      setSixWeeksSuccessMsg(t('⚠️ Vul een naam in.', '⚠️ Please enter a name.'));
+      setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
       return;
     }
     if (editEmpStatuut === 'Student' && !editEmpBirthDate) {
-      alert('Geboortedatum is verplicht voor studenten om de wetgeving voor minderjarigen (-18 jaar: max tot 23u00 & max 8u/dag) te handhaven.');
+      setSixWeeksSuccessMsg(
+        t(
+          '⚠️ Geboortedatum is verplicht voor studenten om de wetgeving voor minderjarigen (-18 jaar: max tot 23u00 & max 8u/dag) te handhaven.',
+          '⚠️ Date of birth is required for students to enforce minor labor rules (<18: max 23:00 & max 8h/day).'
+        )
+      );
+      setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
       return;
     }
     const cleanPin = editEmpPin.trim() || '1234';
@@ -1223,7 +1450,12 @@ export default function ManagerDashboard({
       ...emp,
       pin: '1234'
     });
-    setSixWeeksSuccessMsg(`De pincode van ${emp.name} is succesvol gereset naar 1234!`);
+    setSixWeeksSuccessMsg(
+      t(
+        `De pincode van ${emp.name} is succesvol gereset naar 1234!`,
+        `${emp.name}'s PIN has been reset to 1234!`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
   };
 
@@ -1235,60 +1467,68 @@ export default function ManagerDashboard({
       title: newNotice.title,
       content: newNotice.content,
       category: newNotice.category,
-      author: 'Hans Stevens (Beheerder)'
+      department: isKitchenMode ? 'keuken' : newNotice.department,
+      author: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)'
     });
 
-    setNewNotice({ title: '', content: '', category: 'planning' });
+    setNewNotice({
+      title: '',
+      content: '',
+      category: 'planning',
+      department: isKitchenMode ? 'keuken' : 'all'
+    });
     setShowQuickNoticeModal(false);
-    setSixWeeksSuccessMsg('Mededeling succesvol geplaatst! Je personeel ziet dit direct op hun portaal.');
+    setSixWeeksSuccessMsg(
+      t(
+        'Mededeling succesvol geplaatst! Je personeel ziet dit direct op hun portaal.',
+        'Announcement posted! Staff can see it immediately on their portal.'
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
   };
 
-  // Smart Auto-scheduling algorithm enforcing the manager's exact staffing requirements:
-  // - Overdag: 2 personen per dag
-  // - Avond Ma & Di: 4 personen (waarvan 1 sluit en 1 hulpsluit)
-  // - Avond Wo & Do: 5 personen (waarvan 1 sluit en 1 hulpsluit)
-  // - Avond Vr, Za & Zo: 7 personen (waarvan 1 sluit en 1 hulpsluit)
   const handleAutoPlanClick = () => {
-    // Check if there are employees to schedule
-    const activeStaff = employees.filter(e => e.active !== false);
-    if (!employees || employees.length === 0 || activeStaff.length === 0) {
+    const pool = isKitchenMode ? scopedEmployees : employees;
+    const activeStaff = pool.filter(e => e.active !== false);
+    if (!pool || pool.length === 0 || activeStaff.length === 0) {
       setShowNoTeamModal(true);
       return;
     }
-    // Open in-app styled confirmation modal
     setShowAutoPlanConfirmModal(true);
   };
 
   const handleExecuteAutoPlan = () => {
     setShowAutoPlanConfirmModal(false);
 
-    const activeStaff = employees.filter(e => e.active !== false);
-    if (!employees || employees.length === 0 || activeStaff.length === 0) {
+    const pool = isKitchenMode ? scopedEmployees : employees;
+    const activeStaff = pool.filter(e => e.active !== false);
+    if (!pool || pool.length === 0 || activeStaff.length === 0) {
       setShowNoTeamModal(true);
       return;
     }
 
-    // Generate the smart shifts for the week
-    const newPlannedShifts = generateSmartAutoPlan(autoPlanWeek, employees, availabilities, false);
+    const newPlannedShifts = generateSmartAutoPlan(autoPlanWeek, pool, availabilities, false)
+      .filter(s => !isKitchenMode || s.department === 'keuken');
 
     if (newPlannedShifts.length === 0) {
       setShowNoTeamModal(true);
       return;
     }
 
-    // Atomic update of shifts
-    const otherWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) !== autoPlanWeek);
+    const otherWeekShifts = shifts.filter(s => {
+      const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek;
+      if (!sameWeek) return true;
+      return isKitchenMode ? s.department !== 'keuken' : false;
+    });
     const combinedShifts = [...otherWeekShifts, ...newPlannedShifts];
 
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         combinedShifts,
-        `Slimme planning gegenereerd voor Week ${autoPlanWeek} (${newPlannedShifts.length} diensten: 2 overdag, 4/5/7 avond met sluit & hulpsluit)`
+        `Slimme planning gegenereerd voor Week ${autoPlanWeek}${isKitchenMode ? ' (Keuken)' : ''} (${newPlannedShifts.length} diensten)`
       );
     } else {
-      // Fallback
-      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek).forEach(s => {
+      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek && (!isKitchenMode || s.department === 'keuken')).forEach(s => {
         onDeleteShift(s.id);
       });
       newPlannedShifts.forEach(s => {
@@ -1296,24 +1536,33 @@ export default function ManagerDashboard({
       });
     }
 
-    // Switch view to the planned week
     setSelectedManagerWeek(autoPlanWeek);
-    setSixWeeksSuccessMsg(`Slimme planning voor Week ${autoPlanWeek} succesvol gegenereerd (${newPlannedShifts.length} diensten)!`);
+    setSixWeeksSuccessMsg(
+      t(
+        `Slimme planning voor Week ${autoPlanWeek} succesvol gegenereerd (${newPlannedShifts.length} diensten)!`,
+        `Smart schedule for Week ${autoPlanWeek} generated successfully (${newPlannedShifts.length} shifts)!`
+      )
+    );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
-  // Handler to apply schedule generated by Gemini AI
   const handleApplyGeminiProposal = (
     newShifts: Shift[],
     publishImmediately: boolean,
     targetWeek: number,
     aiSummary?: string
   ) => {
-    const otherShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) !== targetWeek);
-    const preparedShifts = newShifts.map(s => ({
-      ...s,
-      status: publishImmediately ? ('published' as const) : ('draft' as const)
-    }));
+    const otherShifts = shifts.filter(s => {
+      const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek;
+      if (!sameWeek) return true;
+      return isKitchenMode ? s.department !== 'keuken' : false;
+    });
+    const preparedShifts = newShifts
+      .filter(s => !isKitchenMode || s.department === 'keuken')
+      .map(s => ({
+        ...s,
+        status: publishImmediately ? ('published' as const) : ('draft' as const)
+      }));
     const combinedShifts = [...otherShifts, ...preparedShifts];
 
     setSelectedManagerWeek(targetWeek);
@@ -1323,28 +1572,30 @@ export default function ManagerDashboard({
         `Gemini AI roostervoorstel toegepast voor Week ${targetWeek} (${preparedShifts.length} diensten, ${publishImmediately ? 'gepubliceerd' : 'ontwerp'})${aiSummary ? ` • ${aiSummary.slice(0, 100)}...` : ''}`
       );
     } else {
-      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek).forEach(s => onDeleteShift(s.id));
+      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && (!isKitchenMode || s.department === 'keuken')).forEach(s => onDeleteShift(s.id));
       preparedShifts.forEach(s => onAddShift(s));
     }
   };
 
-  // Quick helper to populate standard sample team if the team list is currently empty
   const handleLoadSampleTeam = () => {
     setShowNoTeamModal(false);
-    const sampleStaff: Omit<Employee, 'id'>[] = [
-      { name: 'Pat', department: 'zaal', statuut: 'Vast', experience: 'Verantwoordelijke', contractDaysPerWeek: 4, color: '#3b82f6', textBgColor: 'bg-blue-50 border-blue-200', textColor: 'text-blue-700', email: 'pat@example.be', phone: '0471 11 22 33', active: true, firstLoginComplete: true },
-      { name: 'Matthias', department: 'zaal', statuut: 'Vast', experience: 'Verantwoordelijke', contractDaysPerWeek: 4, color: '#6366f1', textBgColor: 'bg-indigo-50 border-indigo-200', textColor: 'text-indigo-700', email: 'matthias@example.be', phone: '0472 22 33 44', active: true, firstLoginComplete: true },
-      { name: 'Sophie De Smet', department: 'zaal', statuut: 'Student', experience: 'Ervaren', color: '#ec4899', textBgColor: 'bg-pink-50 border-pink-200', textColor: 'text-pink-700', email: 'sophie@example.be', phone: '0473 33 44 55', active: true, firstLoginComplete: true },
-      { name: 'Thomas Janssen', department: 'zaal', statuut: 'Student', experience: 'Gemiddeld', color: '#10b981', textBgColor: 'bg-emerald-50 border-emerald-200', textColor: 'text-emerald-700', email: 'thomas@example.be', phone: '0474 44 55 66', active: true, firstLoginComplete: true },
-      { name: 'Emma Claes', department: 'zaal', statuut: 'Student', experience: 'Ervaren', color: '#f59e0b', textBgColor: 'bg-amber-50 border-amber-200', textColor: 'text-amber-700', email: 'emma@example.be', phone: '0475 55 66 77', active: true, firstLoginComplete: true },
-      { name: 'Lucas Wouters', department: 'zaal', statuut: 'Flexi', experience: 'Gemiddeld', color: '#8b5cf6', textBgColor: 'bg-violet-50 border-violet-200', textColor: 'text-violet-700', email: 'lucas@example.be', phone: '0476 66 77 88', active: true, firstLoginComplete: true },
-      { name: 'Lotte Peeters', department: 'zaal', statuut: 'Student', experience: 'Beginner', color: '#06b6d4', textBgColor: 'bg-cyan-50 border-cyan-200', textColor: 'text-cyan-700', email: 'lotte@example.be', phone: '0477 77 88 99', active: true, firstLoginComplete: true },
-      { name: 'Noah Maes', department: 'zaal', statuut: 'Flexi', experience: 'Ervaren', color: '#ef4444', textBgColor: 'bg-rose-50 border-rose-200', textColor: 'text-rose-700', email: 'noah@example.be', phone: '0478 88 99 00', active: true, firstLoginComplete: true },
-      { name: 'Julie Jacobs', department: 'zaal', statuut: 'Student', experience: 'Beginner', color: '#14b8a6', textBgColor: 'bg-teal-50 border-teal-200', textColor: 'text-teal-700', email: 'julie@example.be', phone: '0479 99 00 11', active: true, firstLoginComplete: true },
-      { name: 'Milan Willems', department: 'zaal', statuut: 'Student', experience: 'Gemiddeld', color: '#f97316', textBgColor: 'bg-orange-50 border-orange-200', textColor: 'text-orange-700', email: 'milan@example.be', phone: '0470 12 34 56', active: true, firstLoginComplete: true },
-      { name: 'Amber Mertens', department: 'zaal', statuut: 'Extra', experience: 'Gemiddeld', color: '#64748b', textBgColor: 'bg-slate-50 border-slate-200', textColor: 'text-slate-700', email: 'amber@example.be', phone: '0471 23 45 67', active: true, firstLoginComplete: true },
-      { name: 'Sander Goossens', department: 'zaal', statuut: 'Student', experience: 'Beginner', color: '#a855f7', textBgColor: 'bg-purple-50 border-purple-200', textColor: 'text-purple-700', email: 'sander@example.be', phone: '0472 34 56 78', active: true, firstLoginComplete: true }
-    ];
+    const dept: Department = isKitchenMode ? 'keuken' : 'zaal';
+    const sampleStaff: Omit<Employee, 'id'>[] = isKitchenMode
+      ? [
+          { name: 'Chef Marco', department: 'keuken', statuut: 'Vast', experience: 'Verantwoordelijke', contractDaysPerWeek: 5, color: '#3b82f6', textBgColor: 'bg-blue-50 border-blue-200', textColor: 'text-blue-700', email: 'marco@example.be', phone: '0471 11 22 33', active: true, firstLoginComplete: true },
+          { name: 'Liam Peeters', department: 'keuken', statuut: 'Flexi', experience: 'Ervaren', color: '#10b981', textBgColor: 'bg-emerald-50 border-emerald-200', textColor: 'text-emerald-700', email: 'liam@example.be', phone: '0472 22 33 44', active: true, firstLoginComplete: true },
+          { name: 'Nora Verhoeven', department: 'keuken', statuut: 'Student', experience: 'Gemiddeld', color: '#f59e0b', textBgColor: 'bg-amber-50 border-amber-200', textColor: 'text-amber-700', email: 'nora@example.be', phone: '0473 33 44 55', active: true, firstLoginComplete: true }
+        ]
+      : [
+          { name: 'Pat', department: dept, statuut: 'Vast', experience: 'Verantwoordelijke', contractDaysPerWeek: 4, color: '#3b82f6', textBgColor: 'bg-blue-50 border-blue-200', textColor: 'text-blue-700', email: 'pat@example.be', phone: '0471 11 22 33', active: true, firstLoginComplete: true },
+          { name: 'Matthias', department: dept, statuut: 'Vast', experience: 'Verantwoordelijke', contractDaysPerWeek: 4, color: '#6366f1', textBgColor: 'bg-indigo-50 border-indigo-200', textColor: 'text-indigo-700', email: 'matthias@example.be', phone: '0472 22 33 44', active: true, firstLoginComplete: true },
+          { name: 'Sophie De Smet', department: dept, statuut: 'Student', experience: 'Ervaren', color: '#ec4899', textBgColor: 'bg-pink-50 border-pink-200', textColor: 'text-pink-700', email: 'sophie@example.be', phone: '0473 33 44 55', active: true, firstLoginComplete: true },
+          { name: 'Thomas Janssen', department: dept, statuut: 'Student', experience: 'Gemiddeld', color: '#10b981', textBgColor: 'bg-emerald-50 border-emerald-200', textColor: 'text-emerald-700', email: 'thomas@example.be', phone: '0474 44 55 66', active: true, firstLoginComplete: true },
+          { name: 'Emma Claes', department: dept, statuut: 'Student', experience: 'Ervaren', color: '#f59e0b', textBgColor: 'bg-amber-50 border-amber-200', textColor: 'text-amber-700', email: 'emma@example.be', phone: '0475 55 66 77', active: true, firstLoginComplete: true },
+          { name: 'Lucas Wouters', department: dept, statuut: 'Flexi', experience: 'Gemiddeld', color: '#8b5cf6', textBgColor: 'bg-violet-50 border-violet-200', textColor: 'text-violet-700', email: 'lucas@example.be', phone: '0476 66 77 88', active: true, firstLoginComplete: true },
+          { name: 'Lotte Peeters', department: dept, statuut: 'Student', experience: 'Beginner', color: '#06b6d4', textBgColor: 'bg-cyan-50 border-cyan-200', textColor: 'text-cyan-700', email: 'lotte@example.be', phone: '0477 77 88 99', active: true, firstLoginComplete: true },
+          { name: 'Noah Maes', department: dept, statuut: 'Flexi', experience: 'Ervaren', color: '#ef4444', textBgColor: 'bg-rose-50 border-rose-200', textColor: 'text-rose-700', email: 'noah@example.be', phone: '0478 88 99 00', active: true, firstLoginComplete: true }
+        ];
 
     sampleStaff.forEach(s => onAddEmployee(s));
   };
@@ -1360,7 +1611,7 @@ export default function ManagerDashboard({
     };
     return (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-black uppercase border ${stylings[statuut]}`}>
-        {statuut} {is4Day ? '(4d)' : ''}
+        {getStatuutLabel(statuut, lang)} {is4Day ? (isEn ? '(4d)' : '(4d)') : ''}
       </span>
     );
   };
@@ -1375,7 +1626,7 @@ export default function ManagerDashboard({
     };
     return (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-black uppercase border ${stylings[experience]}`}>
-        {experience}
+        {getExperienceLabel(experience, lang)}
       </span>
     );
   };
@@ -1388,7 +1639,9 @@ export default function ManagerDashboard({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Beheerdersdashboard
+              {isKitchenMode
+                ? t('Beheerdersdashboard • Keuken', 'Manager Dashboard • Kitchen')
+                : t('Beheerdersdashboard', 'Manager Dashboard')}
             </h1>
             {totalShiftsCount > 0 && (
               <span
@@ -1399,26 +1652,26 @@ export default function ManagerDashboard({
                 }`}
               >
                 {loggedDraftShiftsCount > 0 || publishedShiftsCount === 0
-                  ? `Concept (${loggedDraftShiftsCount}/${totalShiftsCount})`
-                  : `Gepubliceerd (${confirmationRate}% bevestigd)`}
+                  ? `${t('Concept', 'Draft')} (${loggedDraftShiftsCount}/${totalShiftsCount})`
+                  : `${t('Gepubliceerd', 'Published')} (${confirmationRate}% ${t('bevestigd', 'confirmed')})`}
               </span>
             )}
             {isCurrentWeekSelectedArchived && (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-slate-100 text-slate-700 border border-slate-300">
-                Archief
+                {t('Archief', 'Archive')}
               </span>
             )}
           </div>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Week <strong className="text-slate-800 font-bold">{selectedManagerWeek}</strong> ({getWeekMeta(selectedManagerWeek).dateRange})
+            Week <strong className="text-slate-800 font-bold">{selectedManagerWeek}</strong> ({getLocalizedWeekLabel(selectedManagerWeek, lang).dateRange})
             {' · '}
-            <strong className="text-slate-700">{totalShiftsCount}</strong> diensten
+            <strong className="text-slate-700">{totalShiftsCount}</strong> {t('diensten', 'shifts')}
             {' · '}
-            <strong className="text-slate-700">{employees.length}</strong> medewerkers
+            <strong className="text-slate-700">{(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length}</strong> {t('medewerkers', 'staff')}
             {loggedPendingSwapsCount > 0 && (
               <>
                 {' · '}
-                <strong className="text-rose-600">{loggedPendingSwapsCount} ruilverzoek(en)</strong>
+                <strong className="text-rose-600">{loggedPendingSwapsCount} {t('ruilverzoek(en)', 'swap request(s)')}</strong>
               </>
             )}
           </p>
@@ -1427,26 +1680,29 @@ export default function ManagerDashboard({
         {/* Enkel Dropdowns voor Navigatie, Weekkeuze en Acties */}
         <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:items-center gap-2 w-full lg:w-auto">
           <select
-            aria-label="Dashboard Sectie"
+            aria-label={t('Dashboard Sectie', 'Dashboard Section')}
             value={activeSubTab === 'keuken' ? 'zaal' : activeSubTab}
-            onChange={(e) => setActiveSubTab(e.target.value as any)}
+            onChange={(e) => {
+              const val = e.target.value as any;
+              setActiveSubTab(val === 'zaal' && isKitchenMode ? 'keuken' : val);
+            }}
             className="min-h-[42px] sm:min-h-[38px] bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-900 font-bold text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
           >
-            <option value="zaal">📅 Planning</option>
-            <option value="tijdlijn">📊 Tijdlijn</option>
-            <option value="beschikbaarheid">✨ Beschikbaarheid</option>
-            <option value="team">👥 Team ({employees.length})</option>
-            <option value="uren_analyse">⏱️ Uren & App-tijd</option>
+            <option value="zaal">📅 {isKitchenMode ? t('Keukenplanning', 'Kitchen Schedule') : t('Planning', 'Schedule')}</option>
+            <option value="tijdlijn">📊 {t('Tijdlijn', 'Timeline')}</option>
+            <option value="beschikbaarheid">✨ {t('Beschikbaarheid', 'Availability')}</option>
+            <option value="team">👥 {t('Team', 'Team')} ({(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length})</option>
+            <option value="uren_analyse">⏱️ {t('Uren & App-tijd', 'Hours & App Time')}</option>
             <option value="verzoeken">
-              🔄 Ruilen{loggedPendingSwapsCount > 0 ? ` (${loggedPendingSwapsCount})` : ''}
+              🔄 {t('Ruilen', 'Swaps')}{loggedPendingSwapsCount > 0 ? ` (${loggedPendingSwapsCount})` : ''}
             </option>
             <option value="berichten">
-              📢 Berichten{notices.length > 0 ? ` (${notices.length})` : ''}
+              📢 {t('Berichten', 'Notices')}{scopedNotices.length > 0 ? ` (${scopedNotices.length})` : ''}
             </option>
           </select>
 
           <select
-            aria-label="Selecteer Week"
+            aria-label={t('Selecteer Week', 'Select Week')}
             value={selectedManagerWeek}
             onChange={(e) => {
               const wk = Number(e.target.value);
@@ -1455,12 +1711,13 @@ export default function ManagerDashboard({
             }}
             className="min-h-[42px] sm:min-h-[38px] bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-900 font-bold text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
           >
-            <optgroup label="Actieve Weken">
+            <optgroup label={t('Actieve Weken', 'Active Weeks')}>
               {activeWeeks.map((w) => {
-                const count = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber).length;
+                const count = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber).length;
+                const wRange = getLocalizedWeekLabel(w.weekNumber, lang).dateRange;
                 const label = w.weekNumber === SPECIAL_DAYS_WEEK_NUMBER
-                  ? `Speciale dagen (${count})`
-                  : `Week ${w.weekNumber} • ${w.dateRange.split('–')[0]?.trim()} (${count})`;
+                  ? `${t('Speciale dagen', 'Special days')} (${count})`
+                  : `Week ${w.weekNumber} • ${wRange.split('–')[0]?.trim()} (${count})`;
                 return (
                   <option key={w.weekNumber} value={w.weekNumber}>
                     {label}
@@ -1469,12 +1726,13 @@ export default function ManagerDashboard({
               })}
             </optgroup>
             {archivedWeeks.length > 0 && (
-              <optgroup label="Archief (Vorige Weken)">
+              <optgroup label={t('Archief (Vorige Weken)', 'Archive (Past Weeks)')}>
                 {archivedWeeks.map((aw) => {
-                  const count = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === aw.weekNumber).length;
+                  const count = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === aw.weekNumber).length;
+                  const awRange = getLocalizedWeekLabel(aw.weekNumber, lang).dateRange;
                   return (
                     <option key={aw.weekNumber} value={aw.weekNumber}>
-                      Archief W{aw.weekNumber} • {aw.dateRange.split('–')[0]?.trim()} ({count})
+                      {t('Archief', 'Archive')} W{aw.weekNumber} • {awRange.split('–')[0]?.trim()} ({count})
                     </option>
                   );
                 })}
@@ -1488,9 +1746,9 @@ export default function ManagerDashboard({
               type="button"
               onClick={() => setShowMoreActionsMenu(prev => !prev)}
               className="w-full lg:w-auto min-h-[42px] sm:min-h-[38px] px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              title="Open het actiemenu voor het beheerdersportaal"
+              title={t('Open het actiemenu voor het beheerdersportaal', 'Open the manager actions menu')}
             >
-              <span>Acties Menu</span>
+              <span>{t('Acties Menu', 'Actions Menu')}</span>
               {loggedDraftShiftsCount > 0 && (
                 <span className="bg-amber-300 text-amber-950 text-[10px] px-1.5 rounded-full font-black">
                   {loggedDraftShiftsCount}
@@ -1505,7 +1763,7 @@ export default function ManagerDashboard({
                 onClick={() => setShowMoreActionsMenu(false)}
               >
                 <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Planning & Week {selectedManagerWeek}
+                  {t('Planning & Week', 'Schedule & Week')} {selectedManagerWeek}
                 </div>
 
                 <button
@@ -1514,7 +1772,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-800 hover:bg-orange-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Plus size={15} className="text-orange-600" />
-                  <span>Nieuwe Dienst Aanmaken</span>
+                  <span>{t('Nieuwe Dienst Aanmaken', 'Create New Shift')}</span>
                 </button>
 
                 <button
@@ -1524,21 +1782,21 @@ export default function ManagerDashboard({
                       isNew: true,
                       isOpenShift: true,
                       weekNumber: selectedManagerWeek,
-                      department: 'zaal',
+                      department: isKitchenMode ? 'keuken' : 'zaal',
                       employeeId: 'open_shift',
                       startTime: '11:30',
                       endTime: '01:00',
                       day: 4,
                       status: 'published',
                       acknowledged: false,
-                      notes: 'Openstaande dienst: wie kan er inspringen? Schrijf je direct in!'
+                      notes: t('Openstaande dienst: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Sign up now!')
                     });
                     setShowShiftModal(true);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Megaphone size={15} className="text-amber-600" />
-                  <span>Open Dienst Plaatsen</span>
+                  <span>{t('Open Dienst Plaatsen', 'Post Open Shift')}</span>
                 </button>
 
                 <button
@@ -1548,7 +1806,7 @@ export default function ManagerDashboard({
                 >
                   <span className="flex items-center gap-2">
                     <Eye size={15} className="text-purple-600" />
-                    <span>Voorlopige Planning</span>
+                    <span>{t('Voorlopige Planning', 'Preliminary Schedule')}</span>
                   </span>
                   {loggedDraftShiftsCount > 0 && (
                     <span className="bg-amber-200 text-amber-950 text-[10px] px-1.5 py-0.2 rounded-full font-black">
@@ -1562,13 +1820,15 @@ export default function ManagerDashboard({
                     type="button"
                     onClick={() => {
                       onPublishAllDrafts(selectedManagerWeek);
-                      setSixWeeksSuccessMsg(`Planning Week ${selectedManagerWeek} is gepubliceerd.`);
+                      setSixWeeksSuccessMsg(
+                        t(`Planning Week ${selectedManagerWeek} is gepubliceerd.`, `Schedule Week ${selectedManagerWeek} is published.`)
+                      );
                       setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
                     }}
                     className="w-full text-left px-3 py-2 rounded-xl text-emerald-800 bg-emerald-50/70 hover:bg-emerald-100 flex items-center gap-2 font-black cursor-pointer"
                   >
                     <CheckCheck size={15} className="text-emerald-600" />
-                    <span>Publiceer Week {selectedManagerWeek}</span>
+                    <span>{t(`Publiceer Week ${selectedManagerWeek}`, `Publish Week ${selectedManagerWeek}`)}</span>
                   </button>
                 )}
 
@@ -1579,7 +1839,7 @@ export default function ManagerDashboard({
                     className="w-full text-left px-3 py-2 rounded-xl text-rose-700 hover:bg-rose-50 flex items-center gap-2 font-bold cursor-pointer"
                   >
                     <RotateCcw size={15} className="text-rose-600" />
-                    <span>Zet Week Terug naar Concept</span>
+                    <span>{t('Zet Week Terug naar Concept', 'Revert Week to Draft')}</span>
                   </button>
                 )}
 
@@ -1592,34 +1852,41 @@ export default function ManagerDashboard({
                         onBulkAcknowledgeWeek(selectedManagerWeek, true);
                       } else if (onBatchUpdateShifts) {
                         const updated = shifts.map(s => {
-                          if ((s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'published') {
-                            return { ...s, acknowledged: true, acknowledgedBy: 'Hans Stevens (Beheerder)', acknowledgedAt: Date.now() };
+                          if ((s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'published' && (!isKitchenMode || s.department === 'keuken')) {
+                            return { ...s, acknowledged: true, acknowledgedBy: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)', acknowledgedAt: Date.now() };
                           }
                           return s;
                         });
                         onBatchUpdateShifts(updated, `Alle shiften van Week ${selectedManagerWeek} bevestigd door beheerder`);
                       }
-                      setSixWeeksSuccessMsg(`✅ Alle ${unconfirmed.length} openstaande shiften van Week ${selectedManagerWeek} zijn bevestigd!`);
+                      setSixWeeksSuccessMsg(
+                        t(
+                          `✅ Alle ${unconfirmed.length} openstaande shiften van Week ${selectedManagerWeek} zijn bevestigd!`,
+                          `✅ All ${unconfirmed.length} unconfirmed shifts in Week ${selectedManagerWeek} have been confirmed!`
+                        )
+                      );
                       setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
                     }}
                     className="w-full text-left px-3 py-2 rounded-xl text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 font-bold cursor-pointer"
                   >
                     <FileCheck size={15} className="text-emerald-600" />
-                    <span>Bevestig Alle Shiften ({publishedShiftsCount - confirmedShiftsCount})</span>
+                    <span>{t('Bevestig Alle Shiften', 'Confirm All Shifts')} ({publishedShiftsCount - confirmedShiftsCount})</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => {
-                    downloadInDeMolenPdf(selectedManagerWeek, employees, activeWeekShifts);
-                    setPdfDownloadToast(`Weekplanning PDF (Week ${selectedManagerWeek}) gedownload.`);
+                    downloadInDeMolenPdf(selectedManagerWeek, isKitchenMode ? scopedEmployees : employees, activeWeekShifts, undefined, lang);
+                    setPdfDownloadToast(
+                      t(`Weekplanning PDF (Week ${selectedManagerWeek}) gedownload.`, `Weekly schedule PDF (Week ${selectedManagerWeek}) downloaded.`)
+                    );
                     setTimeout(() => setPdfDownloadToast(null), 6000);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Download size={15} className="text-emerald-600" />
-                  <span>Download Week PDF</span>
+                  <span>{t('Download Week PDF', 'Download Week PDF')}</span>
                 </button>
 
                 <button
@@ -1631,7 +1898,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Send size={15} className="text-blue-600" />
-                  <span>Verstuur Weekrooster</span>
+                  <span>{t('Verstuur Weekrooster', 'Send Weekly Schedule')}</span>
                 </button>
 
                 <button
@@ -1640,24 +1907,24 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Printer size={15} className="text-slate-500" />
-                  <span>Print Planning</span>
+                  <span>{t('Print Planning', 'Print Schedule')}</span>
                 </button>
 
                 <div className="border-t border-slate-100 my-1" />
                 <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Hulpmiddelen
+                  {t('Hulpmiddelen', 'Tools')}
                 </div>
 
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveSubTab('zaal');
+                    setActiveSubTab(isKitchenMode ? 'keuken' : 'zaal');
                     setShowAutoPlanPanel(prev => !prev);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-amber-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Sparkles size={15} className="text-amber-500" />
-                  <span>{showAutoPlanPanel ? 'Sluit Auto-Plan Paneel' : 'Auto-Plan & 6-Weken Horizon'}</span>
+                  <span>{showAutoPlanPanel ? t('Sluit Auto-Plan Paneel', 'Close Auto-Plan Panel') : t('Auto-Plan & 6-Weken Horizon', 'Auto-Plan & 6-Week Horizon')}</span>
                 </button>
 
                 <button
@@ -1666,7 +1933,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Bot size={15} className="text-orange-500" />
-                  <span>Gemini AI Roostervoorstel</span>
+                  <span>{t('Gemini AI Roostervoorstel', 'Gemini AI Schedule Proposal')}</span>
                 </button>
 
                 <button
@@ -1675,7 +1942,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <RotateCcw size={15} className="text-slate-500" />
-                  <span>Kopieer Vorige Week (W{selectedManagerWeek - 1})</span>
+                  <span>{t(`Kopieer Vorige Week (W${selectedManagerWeek - 1})`, `Copy Previous Week (W${selectedManagerWeek - 1})`)}</span>
                 </button>
 
                 <button
@@ -1684,7 +1951,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <BookmarkCheck size={15} className="text-amber-600" />
-                  <span>Rooster Sjablonen</span>
+                  <span>{t('Rooster Sjablonen', 'Schedule Templates')}</span>
                 </button>
 
                 <button
@@ -1693,7 +1960,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <CalendarPlus size={15} className="text-emerald-600" />
-                  <span>Nieuwe Week Toevoegen</span>
+                  <span>{t('Nieuwe Week Toevoegen', 'Add New Week')}</span>
                 </button>
 
                 {!isCurrentWeekSelectedArchived && (
@@ -1712,8 +1979,8 @@ export default function ManagerDashboard({
                     />
                     <span>
                       {isWeekAvailabilityLocked(selectedManagerWeek, CURRENT_WEEK_NUMBER, appSettings)
-                        ? `Week ${selectedManagerWeek} Openen voor Team`
-                        : `Week ${selectedManagerWeek} Vergrendelen`}
+                        ? t(`Week ${selectedManagerWeek} Openen voor Team`, `Open Week ${selectedManagerWeek} for Team`)
+                        : t(`Week ${selectedManagerWeek} Vergrendelen`, `Lock Week ${selectedManagerWeek}`)}
                     </span>
                   </button>
                 )}
@@ -1726,14 +1993,16 @@ export default function ManagerDashboard({
                   >
                     <Trash2 size={15} className="text-rose-600" />
                     <span>
-                      {loggedDraftShiftsCount > 0 ? `Wis Ontwerp (${loggedDraftShiftsCount})` : `Wis Week ${selectedManagerWeek}`}
+                      {loggedDraftShiftsCount > 0
+                        ? t(`Wis Ontwerp (${loggedDraftShiftsCount})`, `Clear Drafts (${loggedDraftShiftsCount})`)
+                        : t(`Wis Week ${selectedManagerWeek}`, `Clear Week ${selectedManagerWeek}`)}
                     </span>
                   </button>
                 )}
 
                 <div className="border-t border-slate-100 my-1" />
                 <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
-                  Team & Overig
+                  {t('Team & Overig', 'Team & Other')}
                 </div>
 
                 <button
@@ -1742,7 +2011,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <BellRing size={15} className="text-amber-500" />
-                  <span>Shift-Herinneringen</span>
+                  <span>{t('Shift-Herinneringen', 'Shift Reminders')}</span>
                 </button>
 
                 <button
@@ -1751,7 +2020,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <FileText size={15} className="text-blue-500" />
-                  <span>Mededeling Plaatsen</span>
+                  <span>{t('Mededeling Plaatsen', 'Post Announcement')}</span>
                 </button>
 
                 <button
@@ -1760,7 +2029,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Share2 size={15} className="text-emerald-600" />
-                  <span>Notificatiehub (1-op-1)</span>
+                  <span>{t('Notificatiehub (1-op-1)', 'Notification Hub (1-on-1)')}</span>
                 </button>
 
                 <button
@@ -1772,7 +2041,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <BookOpen size={15} className="text-blue-600" />
-                  <span>Praktische Richtlijnen</span>
+                  <span>{t('Praktische Richtlijnen', 'Practical Guidelines')}</span>
                 </button>
 
                 <button
@@ -1781,7 +2050,7 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Database size={15} className="text-slate-500" />
-                  <span>Cloud Backups</span>
+                  <span>{t('Cloud Backups', 'Cloud Backups')}</span>
                 </button>
               </div>
             )}
@@ -1815,7 +2084,7 @@ export default function ManagerDashboard({
               <Download size={16} />
             </div>
             <div>
-              <h4 className="text-xs font-black uppercase text-emerald-900 tracking-tight">PDF Weekplanning Gedownload</h4>
+              <h4 className="text-xs font-black uppercase text-emerald-900 tracking-tight">{t('PDF Weekplanning Gedownload', 'Weekly Schedule PDF Downloaded')}</h4>
               <p className="text-xs font-bold text-emerald-800">{pdfDownloadToast}</p>
             </div>
           </div>
@@ -1833,17 +2102,19 @@ export default function ManagerDashboard({
 
       {/* 1. PLANNING TAB */}
       {(activeSubTab === 'zaal' || activeSubTab === 'keuken') && (() => {
-        const activeDept: Department = 'zaal';
-        const isZaal = true;
-        const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+        const isZaal = !isKitchenMode && activeSubTab !== 'keuken';
+        const activeDept: Department = isZaal ? 'zaal' : 'keuken';
+        const deptEmployeesPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const deptShifts = isKitchenMode ? scopedShifts : shifts;
+        const weekShifts = deptShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
         const scheduledEmpIdsInWeek = new Set(
           weekShifts.filter(s => s.employeeId && s.employeeId !== 'open_shift').map(s => s.employeeId)
         );
-        const allTeamStaff = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const allTeamStaff = deptEmployeesPool;
         const scheduledTeamStaff = allTeamStaff.filter(e => scheduledEmpIdsInWeek.has(e.id));
         const unscheduledTeamStaff = allTeamStaff.filter(e => !scheduledEmpIdsInWeek.has(e.id));
 
-        const baseFiltered = deduplicateEmployees(employees).filter(emp => {
+        const baseFiltered = deptEmployeesPool.filter(emp => {
           if (emp.id === 'open_shift') return false;
           const matchSearch = planningSearch.trim() === '' || emp.name.toLowerCase().includes(planningSearch.toLowerCase());
           const matchStatuut = selectedStatuutFilter === 'all' || emp.statuut === selectedStatuutFilter;
@@ -1860,7 +2131,6 @@ export default function ManagerDashboard({
           } else if (planningScheduledFilter === 'unscheduled') {
             matchScheduled = !isScheduled;
           } else if (planningScheduledFilter === 'available') {
-            // Met één klik alle openstaande beschikbaarheden tonen voor de geselecteerde week
             matchScheduled = hasOpenAvailability;
           }
           return matchSearch && matchStatuut && matchExperience && matchScheduled && emp.id !== 'emp1';
@@ -1870,9 +2140,9 @@ export default function ManagerDashboard({
         if (planningSort === 'name') {
           deptEmployees = sortEmployeesByFirstName(baseFiltered);
         } else if (planningSort === 'scheduled_first') {
-          deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, shifts, true);
+          deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, deptShifts, true);
         } else if (planningSort === 'unscheduled_first') {
-          deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, shifts, false);
+          deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, deptShifts, false);
         } else if (typeof planningSort === 'number') {
           deptEmployees = sortEmployeesByDayAvailability(baseFiltered, planningSort, selectedManagerWeek, availabilities);
         } else {
@@ -1891,14 +2161,14 @@ export default function ManagerDashboard({
                 <div>
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-black uppercase tracking-tight text-amber-950">
-                      Shift-Herinnering Verstuurd naar {reminderToast.employeeName}!
+                      {t(`Shift-Herinnering Verstuurd naar ${reminderToast.employeeName}!`, `Shift Reminder Sent to ${reminderToast.employeeName}!`)}
                     </p>
                     <span className="text-[10px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full border border-amber-300">
                       {reminderToast.department}
                     </span>
                   </div>
                   <p className="text-xs text-amber-900 mt-0.5">
-                    Dienst op <strong>{reminderToast.dayName} ({reminderToast.dateStr})</strong> van <strong>{reminderToast.timeStr}</strong>.
+                    {t('Dienst op', 'Shift on')} <strong>{reminderToast.dayName} ({reminderToast.dateStr})</strong> {t('van', 'from')} <strong>{reminderToast.timeStr}</strong>.
                   </p>
                 </div>
               </div>
@@ -1910,17 +2180,17 @@ export default function ManagerDashboard({
                     target="_blank"
                     rel="noreferrer"
                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-tight shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                    title={`Open direct in WhatsApp voor ${reminderToast.phone}`}
+                    title={t(`Open direct in WhatsApp voor ${reminderToast.phone}`, `Open in WhatsApp for ${reminderToast.phone}`)}
                   >
                     <MessageCircle size={14} />
-                    <span>WhatsApp Bericht</span>
+                    <span>{t('WhatsApp Bericht', 'WhatsApp Message')}</span>
                   </a>
                 )}
                 <button 
                   type="button" 
                   onClick={() => setReminderToast(null)}
                   className="p-1.5 hover:bg-amber-200/80 rounded-xl text-amber-800 text-xs font-bold cursor-pointer transition"
-                  title="Sluiten"
+                  title={t('Sluiten', 'Close')}
                 >
                   ✕
                 </button>
@@ -1937,10 +2207,10 @@ export default function ManagerDashboard({
                 </div>
                 <div>
                   <div className="text-xs font-black uppercase tracking-wide">
-                    📦 Gearchiveerde Week: Week {selectedManagerWeek} ({getWeekMeta(selectedManagerWeek).dateRange})
+                    📦 {t('Gearchiveerde Week', 'Archived Week')}: Week {selectedManagerWeek} ({getLocalizedWeekLabel(selectedManagerWeek, lang).dateRange})
                   </div>
                   <div className="text-[11px] text-amber-700 font-medium">
-                    Oudere weken worden bewaard ter referentie en export.
+                    {t('Oudere weken worden bewaard ter referentie en export.', 'Older weeks are kept for reference and export.')}
                   </div>
                 </div>
               </div>
@@ -1952,7 +2222,7 @@ export default function ManagerDashboard({
                 }}
                 className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer shrink-0"
               >
-                Naar Huidige Week (W{CURRENT_WEEK_NUMBER})
+                {t(`Naar Huidige Week (W${CURRENT_WEEK_NUMBER})`, `Go to Current Week (W${CURRENT_WEEK_NUMBER})`)}
               </button>
             </div>
           )}
@@ -1964,11 +2234,14 @@ export default function ManagerDashboard({
                 <div>
                   <div className="flex items-center gap-2">
                     <h4 className="text-xs font-black uppercase text-slate-900 tracking-tight">
-                      6-Weken Horizon & Slimme Auto-Planner (W{UPCOMING_SIX_WEEKS_FROM_NEXT[0]} t/m W{UPCOMING_SIX_WEEKS_FROM_NEXT[UPCOMING_SIX_WEEKS_FROM_NEXT.length - 1]})
+                      {t('6-Weken Horizon & Slimme Auto-Planner', '6-Week Horizon & Smart Auto-Planner')} (W{UPCOMING_SIX_WEEKS_FROM_NEXT[0]} {t('t/m', 'to')} W{UPCOMING_SIX_WEEKS_FROM_NEXT[UPCOMING_SIX_WEEKS_FROM_NEXT.length - 1]})
                     </h4>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-0.5">
-                    Overdag 2 pers., avond Ma-Di: 4, Wo-Do: 5, Vr-Za-Zo: 7 pers. (waarvan 1 sluit & 1 hulpsluit tot 0u00).
+                    {t(
+                      'Overdag 2 pers., avond Ma-Di: 4, Wo-Do: 5, Vr-Za-Zo: 7 pers. (waarvan 1 sluit & 1 hulpsluit tot 0u00).',
+                      'Daytime 2 staff, evening Mon-Tue: 4, Wed-Thu: 5, Fri-Sat-Sun: 7 staff (incl. 1 close & 1 pre-close until 00:00).'
+                    )}
                   </p>
                 </div>
 
@@ -1979,7 +2252,7 @@ export default function ManagerDashboard({
                     className="px-3 py-1.5 bg-white hover:bg-orange-50 text-orange-700 border border-orange-300 text-xs font-black uppercase rounded-xl transition shadow-2xs active:scale-95 flex items-center gap-1 cursor-pointer"
                   >
                     <Sparkles size={13} className="text-amber-500" />
-                    <span>Vul 6 Weken Aan</span>
+                    <span>{t('Vul 6 Weken Aan', 'Fill 6 Weeks')}</span>
                   </button>
 
                   <button
@@ -1988,7 +2261,7 @@ export default function ManagerDashboard({
                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase rounded-xl transition shadow-2xs active:scale-95 flex items-center gap-1 cursor-pointer"
                   >
                     <Megaphone size={13} />
-                    <span>Publiceer 6 Weken</span>
+                    <span>{t('Publiceer 6 Weken', 'Publish 6 Weeks')}</span>
                   </button>
 
                   <button
@@ -2003,7 +2276,7 @@ export default function ManagerDashboard({
                     type="button"
                     onClick={() => setShowAutoPlanPanel(false)}
                     className="p-1.5 bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded-xl cursor-pointer"
-                    title="Sluiten"
+                    title={t('Sluiten', 'Close')}
                   >
                     <X size={14} />
                   </button>
@@ -2014,16 +2287,16 @@ export default function ManagerDashboard({
 
           {/* 🌟 STREAMLINED ROSTER FILTER & SEARCH TOOLBAR */}
           {(() => {
-            const currentWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+            const currentWeekShifts = deptShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
             const scheduledStaffIds = new Set(currentWeekShifts.filter(s => s.employeeId && s.employeeId !== 'open_shift').map(s => s.employeeId));
-            const teamStaff = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+            const teamStaff = deptEmployeesPool;
             const scheduledStaff = teamStaff.filter(e => scheduledStaffIds.has(e.id));
             const unscheduledStaff = teamStaff.filter(e => !scheduledStaffIds.has(e.id));
 
             // Compliance check
             const empComplianceList = deptEmployees.map(emp => {
-              const hours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
-              const compliance = checkWeeklyHoursCompliance(emp, hours);
+              const hours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+              const compliance = checkWeeklyHoursCompliance(emp, hours, lang);
               return { emp, ...compliance };
             });
             const overtimeList = empComplianceList.filter(c => c.isOvertime);
@@ -2044,7 +2317,7 @@ export default function ManagerDashboard({
                     <div className="w-40 sm:w-48 relative">
                       <input
                         type="text"
-                        placeholder="Zoek medewerker..."
+                        placeholder={t('Zoek medewerker...', 'Search staff...')}
                         value={planningSearch}
                         onChange={(e) => setPlanningSearch(e.target.value)}
                         className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500"
@@ -2061,15 +2334,15 @@ export default function ManagerDashboard({
 
                     {/* Status filter dropdown */}
                     <select
-                      aria-label="Filter op status"
+                      aria-label={t('Filter op status', 'Filter by status')}
                       value={planningScheduledFilter}
                       onChange={(e) => setPlanningScheduledFilter(e.target.value as any)}
                       className="bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
                     >
-                      <option value="all">Alle ({teamStaff.length})</option>
-                      <option value="scheduled">Ingepland ({scheduledStaff.length})</option>
-                      <option value="unscheduled">Niet Ingepland ({unscheduledStaff.length})</option>
-                      <option value="available">Open Beschikbaar ({availableStaff.length})</option>
+                      <option value="all">{t('Alle', 'All')} ({teamStaff.length})</option>
+                      <option value="scheduled">{t('Ingepland', 'Scheduled')} ({scheduledStaff.length})</option>
+                      <option value="unscheduled">{t('Niet Ingepland', 'Unscheduled')} ({unscheduledStaff.length})</option>
+                      <option value="available">{t('Open Beschikbaar', 'Available')} ({availableStaff.length})</option>
                     </select>
 
                     {/* Sorteer */}
@@ -2085,12 +2358,12 @@ export default function ManagerDashboard({
                       }}
                       className="bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
                     >
-                      <option value="name">🔤 Sorteer: A-Z</option>
-                      <option value="scheduled_first">✅ Al ingepland eerst</option>
-                      <option value="unscheduled_first">⏳ Niet ingepland eerst</option>
-                      {DAYS_OF_WEEK.map((d, dIdx) => (
+                      <option value="name">🔤 {t('Sorteer: A-Z', 'Sort: A-Z')}</option>
+                      <option value="scheduled_first">✅ {t('Al ingepland eerst', 'Scheduled first')}</option>
+                      <option value="unscheduled_first">⏳ {t('Niet ingepland eerst', 'Unscheduled first')}</option>
+                      {localizedDaysOfWeek.map((d, dIdx) => (
                         <option key={dIdx} value={dIdx.toString()}>
-                          📅 {d} (Vast ➔ Sluit/Hulpsluit ➔ Flexi ➔ Student)
+                          📅 {d} ({t('Vast ➔ Sluit/Hulpsluit ➔ Flexi ➔ Student', 'Fixed ➔ Close/Pre-close ➔ Flexi ➔ Student')})
                         </option>
                       ))}
                     </select>
@@ -2101,11 +2374,11 @@ export default function ManagerDashboard({
                       onChange={(e) => setSelectedStatuutFilter(e.target.value as any)}
                       className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700 focus:outline-none cursor-pointer"
                     >
-                      <option value="all">Alle Statuten</option>
-                      <option value="Student">Student</option>
-                      <option value="Flexi">Flexi</option>
-                      <option value="Vast">Vast</option>
-                      <option value="Extra">Extra</option>
+                      <option value="all">{t('Alle Statuten', 'All Contracts')}</option>
+                      <option value="Student">{getStatuutLabel('Student', lang)}</option>
+                      <option value="Flexi">{getStatuutLabel('Flexi', lang)}</option>
+                      <option value="Vast">{getStatuutLabel('Vast', lang)}</option>
+                      <option value="Extra">{getStatuutLabel('Extra', lang)}</option>
                     </select>
 
                     {/* Ervaring */}
@@ -2114,11 +2387,11 @@ export default function ManagerDashboard({
                       onChange={(e) => setSelectedExperienceFilter(e.target.value as any)}
                       className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-700 focus:outline-none cursor-pointer hidden md:block"
                     >
-                      <option value="all">Alle Ervaring</option>
-                      <option value="Beginner">Beginner</option>
-                      <option value="Gemiddeld">Gemiddeld</option>
-                      <option value="Ervaren">Ervaren</option>
-                      <option value="Verantwoordelijke">Verantwoordelijke</option>
+                      <option value="all">{t('Alle Ervaring', 'All Experience')}</option>
+                      <option value="Beginner">{getExperienceLabel('Beginner', lang)}</option>
+                      <option value="Gemiddeld">{getExperienceLabel('Gemiddeld', lang)}</option>
+                      <option value="Ervaren">{getExperienceLabel('Ervaren', lang)}</option>
+                      <option value="Verantwoordelijke">{getExperienceLabel('Verantwoordelijke', lang)}</option>
                     </select>
                   </div>
 
@@ -2129,10 +2402,10 @@ export default function ManagerDashboard({
                         type="button"
                         onClick={() => setShowComplianceDetails(prev => !prev)}
                         className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                        title="Klik om aandachtspunten te bekijken"
+                        title={t('Klik om aandachtspunten te bekijken', 'Click to view alerts')}
                       >
                         <AlertTriangle size={13} className="text-amber-600" />
-                        <span>{overtimeList.length + underhoursVastList.length} Aandachtspunten</span>
+                        <span>{overtimeList.length + underhoursVastList.length} {t('Aandachtspunten', 'Alerts')}</span>
                       </button>
                     )}
 
@@ -2140,10 +2413,10 @@ export default function ManagerDashboard({
                       type="button"
                       onClick={() => setShowPlanningScheduledDrawer(prev => !prev)}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
-                      title="Bekijk lijst ingepland vs niet ingepland"
+                      title={t('Bekijk lijst ingepland vs niet ingepland', 'View scheduled vs unscheduled list')}
                     >
                       <Users size={13} className="text-slate-500" />
-                      <span>{showPlanningScheduledDrawer ? 'Verberg' : 'Lijst'} ({scheduledStaff.length}/{teamStaff.length})</span>
+                      <span>{showPlanningScheduledDrawer ? t('Verberg', 'Hide') : t('Lijst', 'List')} ({scheduledStaff.length}/{teamStaff.length})</span>
                     </button>
                   </div>
                 </div>
@@ -2154,14 +2427,14 @@ export default function ManagerDashboard({
                     <div className="flex items-center justify-between">
                       <div className="font-black uppercase tracking-tight flex items-center gap-1.5">
                         <AlertTriangle size={15} className="text-amber-600" />
-                        <span>Urencontrole & Aandachtspunten Week {selectedManagerWeek}</span>
+                        <span>{t('Urencontrole & Aandachtspunten Week', 'Hours Check & Alerts Week')} {selectedManagerWeek}</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setShowComplianceDetails(false)}
                         className="text-slate-400 hover:text-slate-600 text-xs font-bold"
                       >
-                        ✕ Sluiten
+                        ✕ {t('Sluiten', 'Close')}
                       </button>
                     </div>
 
@@ -2169,12 +2442,12 @@ export default function ManagerDashboard({
                       {overtimeList.length > 0 && (
                         <div className="bg-white p-2.5 rounded-xl border border-rose-200">
                           <div className="font-black text-rose-800 uppercase text-[11px] mb-1">
-                            ⚠️ Overwerk (&gt;45u): {overtimeList.length} medewerkers
+                            ⚠️ {t('Overwerk (>45u)', 'Overtime (>45h)')}: {overtimeList.length} {t('medewerkers', 'staff')}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {overtimeList.map(({ emp, hours, excessHours }) => (
                               <span key={emp.id} className="text-[11px] bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg text-rose-900 font-bold">
-                                {emp.name}: <strong>{hours}u</strong> (+{excessHours}u)
+                                {emp.name}: <strong>{hours}{hoursUnit}</strong> (+{excessHours}{hoursUnit})
                               </span>
                             ))}
                           </div>
@@ -2184,12 +2457,12 @@ export default function ManagerDashboard({
                       {underhoursVastList.length > 0 && (
                         <div className="bg-white p-2.5 rounded-xl border border-amber-200">
                           <div className="font-black text-amber-800 uppercase text-[11px] mb-1">
-                            ⚠️ Vaste krachten onder contractnorm (&lt;42u): {underhoursVastList.length}
+                            ⚠️ {t('Vaste krachten onder contractnorm (<42u)', 'Permanent staff below target (<42h)')}: {underhoursVastList.length}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {underhoursVastList.map(({ emp, hours, shortageHours }) => (
                               <span key={emp.id} className="text-[11px] bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg text-amber-900 font-bold">
-                                {emp.name}: <strong>{hours}u</strong> / 42u (-{shortageHours}u)
+                                {emp.name}: <strong>{hours}{hoursUnit}</strong> / 42{hoursUnit} (-{shortageHours}{hoursUnit})
                               </span>
                             ))}
                           </div>
@@ -2204,31 +2477,31 @@ export default function ManagerDashboard({
                   <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3 animate-in fade-in">
                     <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                       <h4 className="text-xs font-black uppercase text-slate-800 tracking-tight">
-                        Overzicht Ingepland vs Niet Ingepland (Week {selectedManagerWeek})
+                        {t('Overzicht Ingepland vs Niet Ingepland', 'Scheduled vs Unscheduled Overview')} (Week {selectedManagerWeek})
                       </h4>
                       <button
                         type="button"
                         onClick={() => setShowPlanningScheduledDrawer(false)}
                         className="text-xs font-bold text-slate-400 hover:text-slate-600 cursor-pointer"
                       >
-                        ✕ Sluiten
+                        ✕ {t('Sluiten', 'Close')}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                       <div className="bg-white p-3 rounded-xl border border-emerald-200">
                         <div className="font-black uppercase text-emerald-800 text-[11px] mb-2 flex items-center justify-between">
-                          <span>✅ Ingepland ({scheduledStaff.length})</span>
-                          <span className="text-[10px] text-emerald-700">{currentWeekShifts.length} shiften</span>
+                          <span>✅ {t('Ingepland', 'Scheduled')} ({scheduledStaff.length})</span>
+                          <span className="text-[10px] text-emerald-700">{currentWeekShifts.length} {t('shiften', 'shifts')}</span>
                         </div>
                         <div className="max-h-48 overflow-y-auto space-y-1 divide-y divide-slate-100">
                           {scheduledStaff.map((emp) => {
-                            const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
+                            const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
                             return (
                               <div key={emp.id} className="pt-1 flex items-center justify-between">
                                 <span className="font-bold text-slate-800 truncate">{emp.name}</span>
                                 <span className="font-mono font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.2 rounded text-[10px]">
-                                  {empHours}u
+                                  {empHours}{hoursUnit}
                                 </span>
                               </div>
                             );
@@ -2238,18 +2511,18 @@ export default function ManagerDashboard({
 
                       <div className="bg-white p-3 rounded-xl border border-amber-200">
                         <div className="font-black uppercase text-amber-800 text-[11px] mb-2">
-                          ⏳ Nog Niet Ingepland ({unscheduledStaff.length})
+                          ⏳ {t('Nog Niet Ingepland', 'Not Yet Scheduled')} ({unscheduledStaff.length})
                         </div>
                         <div className="max-h-48 overflow-y-auto space-y-1 divide-y divide-slate-100">
                           {unscheduledStaff.map((emp) => (
                             <div key={emp.id} className="pt-1 flex items-center justify-between">
-                              <span className="font-bold text-slate-700 truncate">{emp.name} ({emp.statuut})</span>
+                              <span className="font-bold text-slate-700 truncate">{emp.name} ({getStatuutLabel(emp.statuut, lang)})</span>
                               <button
                                 type="button"
                                 onClick={() => handleOpenAddShift(emp.id, 4)}
                                 className="px-2 py-0.5 bg-orange-500 hover:bg-orange-600 text-white rounded text-[10px] font-black uppercase"
                               >
-                                + Plan In
+                                + {t('Plan In', 'Schedule')}
                               </button>
                             </div>
                           ))}
@@ -2264,7 +2537,12 @@ export default function ManagerDashboard({
 
           {/* 🔁 CONTINUÏTEIT IN DE BEZETTING: Vorige week gewerkt op dezelfde dag én nu beschikbaar */}
           {(() => {
-            const weekContinuity = getAllWeekContinuityMatches(selectedManagerWeek, employees, shifts, availabilities);
+            const weekContinuity = getAllWeekContinuityMatches(
+              selectedManagerWeek,
+              isKitchenMode ? scopedEmployees : employees,
+              deptShifts,
+              availabilities
+            );
             const { pendingMatches, scheduledMatches } = weekContinuity;
             const previousWk = selectedManagerWeek - 1;
 
@@ -2273,16 +2551,17 @@ export default function ManagerDashboard({
             }
 
             const handleBatchPlanAllContinuity = () => {
+              const defaultStatus = getDefaultNewShiftStatus(selectedManagerWeek);
               const newShifts: Shift[] = pendingMatches.map(m => ({
                 id: `shift_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                 employeeId: m.employeeId,
                 day: m.day,
                 startTime: m.previousShift.startTime,
                 endTime: m.previousShift.endTime,
-                department: m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal'),
+                department: isKitchenMode ? 'keuken' : (m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal')),
                 role: m.previousShift.role,
                 weekNumber: selectedManagerWeek,
-                status: 'draft' as const,
+                status: defaultStatus,
                 acknowledged: false,
                 notes: m.previousShift.notes ? `${m.previousShift.notes} (Continuïteit W${m.previousWeekNumber})` : `Continuïteit uit Week ${m.previousWeekNumber}`
               }));
@@ -2293,7 +2572,12 @@ export default function ManagerDashboard({
                 newShifts.forEach(s => onAddShift(s));
               }
 
-              setSixWeeksSuccessMsg(`⚡ Alle ${newShifts.length} continuïteits-shiften succesvol ingepland voor Week ${selectedManagerWeek}!`);
+              setSixWeeksSuccessMsg(
+                t(
+                  `⚡ Alle ${newShifts.length} continuïteits-shiften succesvol ingepland voor Week ${selectedManagerWeek}!`,
+                  `⚡ Scheduled all ${newShifts.length} continuity shifts for Week ${selectedManagerWeek}!`
+                )
+              );
               setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
             };
 
@@ -2307,21 +2591,24 @@ export default function ManagerDashboard({
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <h4 className="text-xs font-black uppercase tracking-tight text-indigo-950">
-                          Continuïteit in de Bezetting (Week {selectedManagerWeek} vs Week {previousWk})
+                          {t('Continuïteit in de Bezetting', 'Staffing Continuity')} (Week {selectedManagerWeek} vs Week {previousWk})
                         </h4>
                         {pendingMatches.length > 0 && (
                           <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-indigo-600 text-white shadow-2xs animate-pulse">
-                            {pendingMatches.length} kandidaat{pendingMatches.length > 1 ? 'en' : ''} beschikbaar
+                            {pendingMatches.length} {pendingMatches.length > 1 ? t('kandidaten', 'candidates') : t('kandidaat', 'candidate')} {t('beschikbaar', 'available')}
                           </span>
                         )}
                         {scheduledMatches.length > 0 && (
                           <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
-                            ✓ {scheduledMatches.length} reeds ingepland
+                            ✓ {scheduledMatches.length} {t('reeds ingepland', 'already scheduled')}
                           </span>
                         )}
                       </div>
                       <p className="text-[11px] text-indigo-900/80 font-medium">
-                        Onderstaande medewerkers werkten <strong>vorige week (Week {previousWk})</strong> op deze dag én hebben voor deze week opgegeven dat ze <strong>beschikbaar zijn</strong>.
+                        {t(
+                          `Onderstaande medewerkers werkten vorige week (Week ${previousWk}) op deze dag én hebben voor deze week opgegeven dat ze beschikbaar zijn.`,
+                          `These staff members worked the same day last week (Week ${previousWk}) and indicated availability for this week.`
+                        )}
                       </p>
                     </div>
                   </div>
@@ -2331,10 +2618,10 @@ export default function ManagerDashboard({
                       type="button"
                       onClick={handleBatchPlanAllContinuity}
                       className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer shrink-0 self-start sm:self-auto"
-                      title="Plan alle beschikbare continuïteits-kandidaten in één klik in met de uren van vorige week"
+                      title={t('Plan alle beschikbare continuïteits-kandidaten in één klik in met de uren van vorige week', 'Schedule all available continuity candidates with last week’s hours')}
                     >
                       <Zap size={14} className="text-amber-300 fill-amber-300" />
-                      <span>Plan alles in (⚡ {pendingMatches.length})</span>
+                      <span>{t('Plan alles in', 'Schedule all')} (⚡ {pendingMatches.length})</span>
                     </button>
                   )}
                 </div>
@@ -2342,8 +2629,8 @@ export default function ManagerDashboard({
                 {/* Lijst van continuïteitsmatches per dag */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 pt-1">
                   {pendingMatches.map(m => {
-                    const dayName = DAYS_OF_WEEK[m.day];
-                    const dayDateInfo = getDayDateInfo(selectedManagerWeek, m.day);
+                    const dayName = localizedDaysOfWeek[m.day];
+                    const dayDateInfo = getLocalizedDayDateInfo(selectedManagerWeek, m.day, lang);
 
                     return (
                       <div
@@ -2372,19 +2659,19 @@ export default function ManagerDashboard({
                                 {m.employee.name}
                               </div>
                               <div className="text-[10px] font-bold text-slate-500 truncate">
-                                {m.employee.statuut} • {m.employee.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                {getStatuutLabel(m.employee.statuut, lang)} • {m.employee.department === 'keuken' ? `🍳 ${getDeptLabel('keuken', lang)}` : `🍽️ ${getDeptLabel('zaal', lang)}`}
                               </div>
                             </div>
                           </div>
 
                           <div className="bg-slate-50 rounded-xl p-1.5 border border-slate-200 text-[10px] space-y-0.5 mt-1">
                             <div className="font-bold text-slate-700 flex items-center justify-between">
-                              <span>Vorige week:</span>
-                              <span className="font-black text-indigo-950">{m.previousShift.startTime} - {m.previousShift.endTime}</span>
+                              <span>{t('Vorige week:', 'Last week:')}</span>
+                              <span className="font-black text-indigo-950">{formatShiftTimeDisplay(m.previousShift.startTime, lang)} - {formatShiftTimeDisplay(m.previousShift.endTime, lang)}</span>
                             </div>
                             <div className="font-bold text-emerald-800 flex items-center justify-between">
-                              <span>Nu beschikbaar:</span>
-                              <span className="font-black">{m.currentAvailabilityHours || 'Gehele dag'}</span>
+                              <span>{t('Nu beschikbaar:', 'Available now:')}</span>
+                              <span className="font-black">{m.currentAvailabilityHours || t('Gehele dag', 'All day')}</span>
                             </div>
                           </div>
                         </div>
@@ -2398,27 +2685,27 @@ export default function ManagerDashboard({
                               day: m.day,
                               startTime: m.previousShift.startTime,
                               endTime: m.previousShift.endTime,
-                              department: m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal'),
+                              department: isKitchenMode ? 'keuken' : (m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal')),
                               role: m.previousShift.role,
                               weekNumber: selectedManagerWeek,
-                              status: 'draft',
+                              status: getDefaultNewShiftStatus(selectedManagerWeek),
                               acknowledged: false,
                               notes: m.previousShift.notes ? `${m.previousShift.notes} (Continuïteit W${m.previousWeekNumber})` : `Continuïteit uit Week ${m.previousWeekNumber}`
                             });
                             setShowShiftModal(true);
                           }}
                           className="w-full py-1.5 bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-900 border border-indigo-300 rounded-xl text-[10.5px] font-black uppercase tracking-tight flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer shadow-2xs"
-                          title={`Plan ${m.employee.name} direct in voor ${dayName}`}
+                          title={t(`Plan ${m.employee.name} direct in voor ${dayName}`, `Schedule ${m.employee.name} for ${dayName}`)}
                         >
                           <Zap size={11} className="text-amber-500 fill-amber-500" />
-                          <span>Plan {m.employee.name} in</span>
+                          <span>{t(`Plan ${m.employee.name} in`, `Schedule ${m.employee.name}`)}</span>
                         </button>
                       </div>
                     );
                   })}
 
                   {scheduledMatches.map(m => {
-                    const dayName = DAYS_OF_WEEK[m.day];
+                    const dayName = localizedDaysOfWeek[m.day];
                     return (
                       <div
                         key={`scheduled_${m.employeeId}_${m.day}`}
@@ -2431,12 +2718,12 @@ export default function ManagerDashboard({
                               {m.employee.name} ({dayName})
                             </div>
                             <div className="text-[9.5px] font-bold text-emerald-850 truncate">
-                              Continuïteit behouden ({m.alreadyScheduledShift?.startTime} - {m.alreadyScheduledShift?.endTime})
+                              {t('Continuïteit behouden', 'Continuity kept')} ({formatShiftTimeDisplay(m.alreadyScheduledShift?.startTime, lang)} - {formatShiftTimeDisplay(m.alreadyScheduledShift?.endTime, lang)})
                             </div>
                           </div>
                         </div>
                         <span className="text-[9px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded border border-emerald-300 shrink-0">
-                          Ingepland
+                          {t('Ingepland', 'Scheduled')}
                         </span>
                       </div>
                     );
@@ -2450,7 +2737,7 @@ export default function ManagerDashboard({
           <div className="md:hidden space-y-3">
             <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-orange-100 shadow-2xs">
               <div className="text-xs font-black text-slate-800">
-                {DAYS_OF_WEEK[mobilePlanningDayIdx]} • {getDayDateInfo(selectedManagerWeek, mobilePlanningDayIdx).shortDate}
+                {localizedDaysOfWeek[mobilePlanningDayIdx]} • {getLocalizedDayDateInfo(selectedManagerWeek, mobilePlanningDayIdx, lang).shortDate}
               </div>
               <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-xl">
                 <button
@@ -2460,7 +2747,7 @@ export default function ManagerDashboard({
                     mobilePlanningMode === 'cards' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
                   }`}
                 >
-                  Dagkaarten
+                  {t('Dagkaarten', 'Day Cards')}
                 </button>
                 <button
                   type="button"
@@ -2469,15 +2756,15 @@ export default function ManagerDashboard({
                     mobilePlanningMode === 'table' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
                   }`}
                 >
-                  Tabel
+                  {t('Tabel', 'Table')}
                 </button>
               </div>
             </div>
 
             {mobilePlanningMode === 'cards' && (() => {
               const dayIdx = mobilePlanningDayIdx;
-              const dayInfo = getDayDateInfo(selectedManagerWeek, dayIdx);
-              const dayScheduledShifts = shifts
+              const dayInfo = getLocalizedDayDateInfo(selectedManagerWeek, dayIdx, lang);
+              const dayScheduledShifts = deptShifts
                 .filter(s =>
                   (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
                   s.day === dayIdx &&
@@ -2485,7 +2772,7 @@ export default function ManagerDashboard({
                   s.employeeId !== 'open_shift'
                 )
                 .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
-              const dayOpenShifts = shifts.filter(s =>
+              const dayOpenShifts = deptShifts.filter(s =>
                 (s.isOpenShift || s.employeeId === 'open_shift') &&
                 s.day === dayIdx &&
                 (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
@@ -2497,8 +2784,8 @@ export default function ManagerDashboard({
                 <div className="space-y-3">
                   {/* 7-day selector strip */}
                   <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border border-orange-200 shadow-xs">
-                    {DAYS_SHORT_NL.map((dShort, idx) => {
-                      const count = shifts.filter(
+                    {localizedDaysShort.map((dShort, idx) => {
+                      const count = deptShifts.filter(
                         s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.day === idx
                       ).length;
                       const isSel = mobilePlanningDayIdx === idx;
@@ -2513,7 +2800,7 @@ export default function ManagerDashboard({
                         >
                           <span className="text-[10px] font-black uppercase leading-none">{dShort}</span>
                           <span className={`text-[9px] font-bold mt-0.5 ${isSel ? 'text-orange-100' : 'text-slate-400'}`}>
-                            {getDayDateInfo(selectedManagerWeek, idx).shortDate.split(' ')[0]}
+                            {getLocalizedDayDateInfo(selectedManagerWeek, idx, lang).shortDate.split(' ')[0]}
                           </span>
                           <span className={`text-[9px] font-black mt-0.5 px-1.5 rounded-full tabular-nums ${
                             isSel ? 'bg-white/25 text-white' : count > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-400'
@@ -2529,10 +2816,10 @@ export default function ManagerDashboard({
                   <div className="flex items-center justify-between gap-2 bg-orange-50/90 border border-orange-200 rounded-2xl px-3.5 py-2.5">
                     <div>
                       <div className="text-xs font-black text-slate-900">
-                        {DAYS_OF_WEEK[dayIdx]} {dayInfo.shortDate}
+                        {localizedDaysOfWeek[dayIdx]} {dayInfo.shortDate}
                       </div>
                       <div className="text-[11px] font-semibold text-slate-600">
-                        {dayScheduledShifts.length} ingepland • {dayOpenShifts.length} open
+                        {dayScheduledShifts.length} {t('ingepland', 'scheduled')} • {dayOpenShifts.length} {t('open', 'open')}
                       </div>
                     </div>
                   </div>
@@ -2548,13 +2835,13 @@ export default function ManagerDashboard({
                         >
                           <div className="min-w-0">
                             <span className="text-[10px] font-black uppercase bg-amber-500 text-white px-2 py-0.5 rounded-md">
-                              Open Dienst
+                              {t('Open Dienst', 'Open Shift')}
                             </span>
                             <div className="text-sm font-black text-amber-950 mt-1 tabular-nums">
-                              {sh.startTime} - {sh.endTime}
+                              {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
                             </div>
                           </div>
-                          <span className="text-xs font-bold text-amber-800">Bewerk →</span>
+                          <span className="text-xs font-bold text-amber-800">{t('Bewerk', 'Edit')} →</span>
                         </div>
                       ))}
                     </div>
@@ -2564,7 +2851,10 @@ export default function ManagerDashboard({
                   <div className="space-y-2.5">
                     {dayScheduledShifts.length === 0 ? (
                       <div className="bg-white rounded-2xl border-2 border-dashed border-orange-200 p-5 text-center text-xs text-slate-500">
-                        Nog geen medewerkers ingepland op {DAYS_OF_WEEK[dayIdx]}. Kies hieronder iemand om direct in te plannen.
+                        {t(
+                          `Nog geen medewerkers ingepland op ${localizedDaysOfWeek[dayIdx]}. Kies hieronder iemand om direct in te plannen.`,
+                          `No staff scheduled yet for ${localizedDaysOfWeek[dayIdx]}. Select someone below to schedule them.`
+                        )}
                       </div>
                     ) : (
                       dayScheduledShifts.map(sh => {
@@ -2600,7 +2890,7 @@ export default function ManagerDashboard({
                                 <div className="min-w-0">
                                   <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
                                   <div className="text-xs font-bold text-slate-600 tabular-nums">
-                                    {sh.startTime} - {sh.endTime} • {sh.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                    {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)} • {getDeptLabel(sh.department, lang)}
                                   </div>
                                 </div>
                               </div>
@@ -2614,7 +2904,7 @@ export default function ManagerDashboard({
                                     : 'bg-amber-100 text-amber-900 border border-amber-300'
                                 }`}
                               >
-                                {isDraft ? 'Ontwerp' : sh.acknowledged ? '✓ Bevestigd' : 'Wacht'}
+                                {isDraft ? t('Ontwerp', 'Draft') : sh.acknowledged ? t('✓ Bevestigd', '✓ Confirmed') : t('Wacht', 'Pending')}
                               </span>
                             </div>
 
@@ -2632,7 +2922,7 @@ export default function ManagerDashboard({
                                 className="flex-1 min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
                               >
                                 <Edit size={13} />
-                                <span>Bewerk</span>
+                                <span>{t('Bewerk', 'Edit')}</span>
                               </button>
 
                               {!isDraft && (
@@ -2641,12 +2931,12 @@ export default function ManagerDashboard({
                                   onClick={() => {
                                     const newAck = !sh.acknowledged;
                                     if (onAcknowledgeShift) {
-                                      onAcknowledgeShift(sh.id, newAck, 'Hans Stevens (Beheerder)');
+                                      onAcknowledgeShift(sh.id, newAck, isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)');
                                     } else {
                                       onUpdateShift({
                                         ...sh,
                                         acknowledged: newAck,
-                                        acknowledgedBy: newAck ? 'Hans Stevens (Beheerder)' : undefined,
+                                        acknowledgedBy: newAck ? (isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)') : undefined,
                                         acknowledgedAt: newAck ? Date.now() : undefined
                                       });
                                     }
@@ -2657,7 +2947,7 @@ export default function ManagerDashboard({
                                       : 'bg-emerald-600 text-white'
                                   }`}
                                 >
-                                  {sh.acknowledged ? 'Gezien ✓' : 'Bevestig'}
+                                  {sh.acknowledged ? t('Gezien ✓', 'Seen ✓') : t('Bevestig', 'Confirm')}
                                 </button>
                               )}
 
@@ -2665,7 +2955,7 @@ export default function ManagerDashboard({
                                 type="button"
                                 onClick={() => handleSendSingleShiftReminder(sh)}
                                 className="min-w-[40px] min-h-[40px] rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center cursor-pointer"
-                                title="Stuur shift-herinnering"
+                                title={t('Stuur shift-herinnering', 'Send shift reminder')}
                               >
                                 <Bell size={14} />
                               </button>
@@ -2674,11 +2964,11 @@ export default function ManagerDashboard({
                                 type="button"
                                 onClick={() => {
                                   onDeleteShift(sh.id);
-                                  setSixWeeksSuccessMsg(`Dienst verwijderd voor ${emp.name}`);
+                                  setSixWeeksSuccessMsg(t(`Dienst verwijderd voor ${emp.name}`, `Shift deleted for ${emp.name}`));
                                   setTimeout(() => setSixWeeksSuccessMsg(null), 3000);
                                 }}
                                 className="min-w-[40px] min-h-[40px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center cursor-pointer"
-                                title="Wis dienst"
+                                title={t('Wis dienst', 'Delete shift')}
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -2692,7 +2982,7 @@ export default function ManagerDashboard({
                   {/* Available / Unscheduled Staff on this day */}
                   <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
                     <div className="text-xs font-black uppercase text-slate-700">
-                      Nog in te plannen op {DAYS_OF_WEEK[dayIdx]} ({unscheduledAvailableOnDay.length})
+                      {t('Nog in te plannen op', 'Yet to schedule on')} {localizedDaysOfWeek[dayIdx]} ({unscheduledAvailableOnDay.length})
                     </div>
                     <div className="space-y-2">
                       {unscheduledAvailableOnDay.map(emp => {
@@ -2701,7 +2991,8 @@ export default function ManagerDashboard({
                         const isAvail = dayAvail?.status === 'available' || dayAvail?.status === 'preferred';
                         const isPref = dayAvail?.status === 'preferred';
                         const isUnavail = dayAvail?.status === 'unavailable';
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+                        const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                         return (
                           <div
@@ -2719,29 +3010,29 @@ export default function ManagerDashboard({
                             <div className="min-w-0">
                               <div className="text-xs font-black text-slate-900 truncate">
                                 {emp.name}{' '}
-                                <span className="font-semibold text-slate-500">({empWeekHours}u/w)</span>
+                                <span className="font-semibold text-slate-500">({empWeekHours}{hoursUnit}/w)</span>
                               </div>
                               <div className="text-[11px] font-bold">
                                 {isPref ? (
                                   <span className="text-amber-800">
-                                    ⭐ Voorkeur ({dayAvail?.startTime || 'Open'} - {dayAvail?.endTime || 'Sluit'})
+                                    ⭐ {t('Voorkeur', 'Preferred')} ({formatShiftTimeDisplay(dayAvail?.startTime || 'Open', lang)} - {formatShiftTimeDisplay(dayAvail?.endTime || 'Sluit', lang)})
                                   </span>
                                 ) : isAvail ? (
                                   <span className="text-emerald-700">
-                                    ✓ Beschikbaar ({dayAvail?.startTime || 'Open'} - {dayAvail?.endTime || 'Sluit'})
+                                    ✓ {t('Beschikbaar', 'Available')} ({formatShiftTimeDisplay(dayAvail?.startTime || 'Open', lang)} - {formatShiftTimeDisplay(dayAvail?.endTime || 'Sluit', lang)})
                                   </span>
                                 ) : isUnavail ? (
-                                  <span className="text-rose-700">✕ Niet beschikbaar</span>
+                                  <span className="text-rose-700">✕ {t('Niet beschikbaar', 'Unavailable')}</span>
                                 ) : (
-                                  <span className="text-slate-400">Geen opgave</span>
+                                  <span className="text-slate-400">{t('Geen opgave', 'No entry')}</span>
                                 )}
                               </div>
-                              {lastScheduledMap[emp.id] && (
+                              {lastSchedFormatted && (
                                 <div
                                   className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5"
-                                  title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
+                                  title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${lastSchedFormatted.fullLabel}`}
                                 >
-                                  Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}
+                                  {t('Laatst ingeplande dag:', 'Last scheduled day:')} {lastSchedFormatted.dayLabel}
                                 </div>
                               )}
                             </div>
@@ -2751,7 +3042,7 @@ export default function ManagerDashboard({
                               onClick={() => handleOpenAddShift(emp.id, dayIdx)}
                               className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase shrink-0 cursor-pointer"
                             >
-                              + Plan in
+                              + {t('Plan in', 'Schedule')}
                             </button>
                           </div>
                         );
@@ -2771,23 +3062,23 @@ export default function ManagerDashboard({
                   <tr>
                     <th className="sticky left-0 top-0 z-30 w-52 min-w-[210px] max-w-[210px] px-4 py-3.5 text-left text-xs font-black text-slate-700 uppercase tracking-wider bg-orange-50 border-b-2 border-r-2 border-orange-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)]">
                       <div className="flex items-center justify-between">
-                        <span>Medewerker ({isZaal ? 'Zaal' : 'Keuken'})</span>
+                        <span>{t('Medewerker', 'Staff')} ({getDeptLabel(activeDept, lang)})</span>
                         <span className="text-[9px] font-black text-orange-700 bg-orange-200/80 px-1.5 py-0.5 rounded-md normal-case">
                           📌
                         </span>
                       </div>
                     </th>
-                    {DAYS_OF_WEEK.map((day, dIdx) => {
-                      const dayDateInfo = getDayDateInfo(selectedManagerWeek, dIdx);
+                    {localizedDaysOfWeek.map((day, dIdx) => {
+                      const dayDateInfo = getLocalizedDayDateInfo(selectedManagerWeek, dIdx, lang);
                       const isSpecial = selectedManagerWeek === SPECIAL_DAYS_WEEK_NUMBER;
                       const specialDay = isSpecial ? SPECIAL_DAYS_LIST[dIdx] : null;
-                      const dayHeaderName = specialDay ? specialDay.title : day;
+                      const dayHeaderName = specialDay ? dayDateInfo.dayNameFull : day;
                       const eveningTarget = dIdx <= 1 ? 4 : dIdx <= 3 ? 5 : 7;
                       const dayContinuityCandidates = getDayContinuityCandidates(
                         dIdx,
                         selectedManagerWeek,
-                        employees,
-                        shifts,
+                        isKitchenMode ? scopedEmployees : employees,
+                        deptShifts,
                         availabilities
                       ).filter(c => !c.isAlreadyScheduledThisWeek);
 
@@ -2804,12 +3095,15 @@ export default function ManagerDashboard({
                               className={`font-black text-xs tracking-tight transition cursor-pointer flex items-center gap-1 text-left ${
                                 planningSort === dIdx ? 'text-orange-700 font-black underline decoration-2' : 'text-slate-800 hover:text-orange-600'
                               }`}
-                              title={`Sorteer personeel op ${day}: Vaste medewerkers bovenaan, dan tot sluit/hulpsluit, dan flexi's en studenten`}
+                              title={t(
+                                `Sorteer personeel op ${day}: Vaste medewerkers bovenaan, dan tot sluit/hulpsluit, dan flexi's en studenten`,
+                                `Sort staff on ${day}: Fixed staff first, then close/pre-close, then flexi and students`
+                              )}
                             >
                               <span>{dayHeaderName}</span>
                               {planningSort === dIdx && (
                                 <span className="text-[8.5px] bg-orange-600 text-white px-1 py-0.2 rounded font-black no-underline">
-                                  Sorteer ▼
+                                  {t('Sorteer ▼', 'Sort ▼')}
                                 </span>
                               )}
                             </button>
@@ -2823,13 +3117,13 @@ export default function ManagerDashboard({
                           </div>
                           {planningSort === dIdx && (
                             <div className="text-[8px] font-black text-orange-800 uppercase tracking-tight bg-orange-100/90 border border-orange-200 px-1.5 py-0.5 rounded mb-1">
-                              Vast ➔ Sluit/Hulp ➔ Flexi ➔ Student
+                              {t('Vast ➔ Sluit/Hulp ➔ Flexi ➔ Student', 'Fixed ➔ Close/Pre ➔ Flexi ➔ Student')}
                             </div>
                           )}
                           <div className="text-[9px] font-bold normal-case mt-0.5 flex flex-wrap items-center justify-between gap-1">
                             {specialDay?.closingNote ? (
                               <span className="text-rose-700 bg-rose-100 px-1.5 py-0.2 rounded font-black">
-                                ⚠️ {specialDay.closingNote}
+                                ⚠️ {formatShiftTimeDisplay(specialDay.closingNote, lang)}
                               </span>
                             ) : specialDay?.formNotes ? (
                               <span className="text-amber-800 font-semibold">
@@ -2837,17 +3131,17 @@ export default function ManagerDashboard({
                               </span>
                             ) : (
                               <span className="text-slate-500 font-semibold">
-                                2 overdag • {eveningTarget} avond
+                                2 {t('overdag', 'day')} • {eveningTarget} {t('avond', 'eve')}
                               </span>
                             )}
 
                             {dayContinuityCandidates.length > 0 && (
                               <span 
                                 className="inline-flex items-center gap-1 text-[8.5px] font-black px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-950 border border-indigo-300 shadow-2xs cursor-help"
-                                title={`Continuïteits-kandidaten voor ${day} (stonden vorige week op deze dag en zijn nu beschikbaar):\n${dayContinuityCandidates.map(c => `• ${employees.find(e => e.id === c.employeeId)?.name}: werkte W${c.previousWeekNumber} (${c.previousShift.startTime} - ${c.previousShift.endTime})`).join('\n')}`}
+                                title={`${t('Continuïteits-kandidaten voor', 'Continuity candidates for')} ${day}:\n${dayContinuityCandidates.map(c => `• ${employees.find(e => e.id === c.employeeId)?.name}: W${c.previousWeekNumber} (${formatShiftTimeDisplay(c.previousShift.startTime, lang)} - ${formatShiftTimeDisplay(c.previousShift.endTime, lang)})`).join('\n')}`}
                               >
                                 <Repeat size={8} className="text-indigo-700" />
-                                <span>{dayContinuityCandidates.length} continuïteit</span>
+                                <span>{dayContinuityCandidates.length} {t('continuïteit', 'continuity')}</span>
                               </span>
                             )}
                           </div>
@@ -2867,23 +3161,23 @@ export default function ManagerDashboard({
                         </div>
                         <div className="truncate">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-black text-amber-950 uppercase tracking-tight">Open Shiften</span>
-                            <span className="text-[9px] bg-amber-300 text-amber-950 font-black px-1.5 py-0.2 rounded-full uppercase">Zelf invullen</span>
+                            <span className="text-xs font-black text-amber-950 uppercase tracking-tight">{t('Open Shiften', 'Open Shifts')}</span>
+                            <span className="text-[9px] bg-amber-300 text-amber-950 font-black px-1.5 py-0.2 rounded-full uppercase">{t('Zelf invullen', 'Self-assign')}</span>
                           </div>
                           <div className="text-[10px] font-bold text-amber-800 truncate">
-                            Medewerkers plannen zichzelf in
+                            {t('Medewerkers plannen zichzelf in', 'Staff can sign up directly')}
                           </div>
                         </div>
                       </div>
                     </td>
 
                     {/* Day Columns */}
-                    {DAYS_OF_WEEK.map((day, dayIdx) => {
-                      const dayOpenShifts = shifts.filter(s =>
+                    {localizedDaysOfWeek.map((day, dayIdx) => {
+                      const dayOpenShifts = deptShifts.filter(s =>
                         (s.isOpenShift || s.employeeId === 'open_shift') &&
                         s.day === dayIdx &&
                         (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
-                        (s.department === (isZaal ? 'zaal' : 'keuken') || !s.department)
+                        (isKitchenMode ? s.department === 'keuken' : (s.department === 'zaal' || !s.department))
                       );
 
                       return (
@@ -2899,12 +3193,12 @@ export default function ManagerDashboard({
                                   key={sh.id}
                                   onClick={() => handleOpenEditShift(sh)}
                                   className="p-2 rounded-xl text-left border-2 border-amber-400 bg-amber-100/80 hover:bg-amber-200/90 hover:border-amber-500 shadow-xs cursor-pointer transition relative group/openshift"
-                                  title="Klik om deze openstaande shift te bewerken of toe te wijzen"
+                                  title={t('Klik om deze openstaande shift te bewerken of toe te wijzen', 'Click to edit or assign this open shift')}
                                 >
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="text-xs font-black text-amber-950 flex items-center gap-1">
                                       <Clock size={11} className="text-amber-700 shrink-0" />
-                                      {sh.startTime} - {sh.endTime}
+                                      {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
                                     </span>
                                     <span className="text-[9px] px-1.5 py-0.2 font-black uppercase rounded bg-amber-500 text-white shadow-2xs">
                                       Open
@@ -2913,12 +3207,12 @@ export default function ManagerDashboard({
 
                                   <div className="flex items-center justify-between text-[10px] font-bold text-amber-900 mt-1">
                                     <span className="truncate max-w-[85px]">
-                                      {assignedEmp ? `${assignedEmp.name.split(' ')[0]}` : 'Open (iedereen)'}
+                                      {assignedEmp ? `${assignedEmp.name.split(' ')[0]}` : t('Open (iedereen)', 'Open (everyone)')}
                                     </span>
                                     <span className={`text-[9px] px-1.5 py-0.2 rounded-full font-black ${
                                       candidatesCount > 0 ? 'bg-emerald-200 text-emerald-950' : 'bg-amber-200/80 text-amber-900'
                                     }`}>
-                                      {candidatesCount > 0 ? `👥 ${candidatesCount}` : '⏳ Open'}
+                                      {candidatesCount > 0 ? `👥 ${candidatesCount}` : `⏳ ${t('Open', 'Open')}`}
                                     </span>
                                   </div>
 
@@ -2939,21 +3233,21 @@ export default function ManagerDashboard({
                                   isNew: true,
                                   weekNumber: selectedManagerWeek,
                                   day: dayIdx,
-                                  department: isZaal ? 'zaal' : 'keuken',
+                                  department: activeDept,
                                   isOpenShift: true,
                                   employeeId: 'open_shift',
                                   status: 'published',
                                   startTime: '17:00',
                                   endTime: '01:00',
-                                  notes: 'Openstaande shift: wie kan er inspringen? Schrijf je direct in!'
+                                  notes: t('Openstaande shift: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Sign up now!')
                                 });
                                 setShowShiftModal(true);
                               }}
                               className="w-full py-1 px-2 rounded-xl text-[10px] font-black uppercase tracking-tight text-amber-800 hover:text-amber-950 bg-amber-100/70 hover:bg-amber-200 border border-dashed border-amber-300 transition flex items-center justify-center gap-1 cursor-pointer active:scale-95 mt-auto"
-                              title={`Nieuwe openstaande shift openzetten voor ${day}`}
+                              title={t(`Nieuwe openstaande shift openzetten voor ${day}`, `Create open shift for ${day}`)}
                             >
                               <Plus size={11} className="stroke-[3]" />
-                              <span>+ Open Dienst</span>
+                              <span>+ {t('Open Dienst', 'Open Shift')}</span>
                             </button>
                           </div>
                         </td>
@@ -2967,8 +3261,14 @@ export default function ManagerDashboard({
                         <div className="space-y-1.5">
                           <p>
                             {planningScheduledFilter === 'available'
-                              ? `Geen personeelsleden gevonden met openstaande beschikbaarheid voor Week ${selectedManagerWeek} in afdeling ${isZaal ? 'Zaal' : 'Keuken'}.`
-                              : `Geen medewerkers gevonden in afdeling ${isZaal ? 'Zaal' : 'Keuken'} met de geselecteerde filters.`}
+                              ? t(
+                                  `Geen personeelsleden gevonden met openstaande beschikbaarheid voor Week ${selectedManagerWeek} in afdeling ${getDeptLabel(activeDept, lang)}.`,
+                                  `No staff found with open availability for Week ${selectedManagerWeek} in ${getDeptLabel(activeDept, lang)}.`
+                                )
+                              : t(
+                                  `Geen medewerkers gevonden in afdeling ${getDeptLabel(activeDept, lang)} met de geselecteerde filters.`,
+                                  `No staff found in ${getDeptLabel(activeDept, lang)} matching the selected filters.`
+                                )}
                           </p>
                           {planningScheduledFilter !== 'all' && (
                             <button
@@ -2976,7 +3276,7 @@ export default function ManagerDashboard({
                               onClick={() => setPlanningScheduledFilter('all')}
                               className="px-3 py-1 bg-orange-100 hover:bg-orange-200 text-orange-900 rounded-lg text-xs font-black uppercase tracking-tight cursor-pointer transition"
                             >
-                              Toon Alle Medewerkers
+                              {t('Toon Alle Medewerkers', 'Show All Staff')}
                             </button>
                           )}
                         </div>
@@ -2984,9 +3284,10 @@ export default function ManagerDashboard({
                     </tr>
                   ) : (
                     deptEmployees.map((emp) => {
-                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
-                      const compliance = checkWeeklyHoursCompliance(emp, empHours);
+                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+                      const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
                       const { isOvertime, isVastUnderhours, isVastOptimal, excessHours, shortageHours } = compliance;
+                      const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                       return (
                       <tr 
@@ -3030,15 +3331,15 @@ export default function ManagerDashboard({
                                         ? 'bg-emerald-100 text-emerald-900 font-extrabold'
                                         : 'bg-slate-100 text-slate-700'
                                 }`}>
-                                  {empHours}u
+                                  {empHours}{hoursUnit}
                                 </span>
                               </div>
                               <div className="flex items-center justify-between text-[10px] mt-0.5 gap-1">
                                 <span className="font-black text-orange-600 uppercase tracking-wide truncate">
-                                  {emp.statuut} ({emp.experience})
+                                  {getStatuutLabel(emp.statuut, lang)} ({getExperienceLabel(emp.experience, lang)})
                                 </span>
                                 {(() => {
-                                  const count = shifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek).length;
+                                  const count = deptShifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek).length;
                                   return count > 0 ? (
                                     <span className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.2 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 shrink-0">
                                       <Check size={9} className="stroke-[3.5]" />
@@ -3056,10 +3357,13 @@ export default function ManagerDashboard({
                               {isOvertime && (
                                 <div 
                                   className="mt-1 px-1.5 py-0.5 rounded-lg bg-rose-100 text-rose-950 border border-rose-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs animate-pulse"
-                                  title={`⚠️ OVERWERK WAARSCHUWING: ${emp.name} heeft al ${empHours}u ingepland in week ${selectedManagerWeek}! Limiet is 45u om overwerk te voorkomen (+${excessHours}u overwerk).`}
+                                  title={t(
+                                    `⚠️ OVERWERK WAARSCHUWING: ${emp.name} heeft al ${empHours}u ingepland in week ${selectedManagerWeek}! Limiet is 45u (+${excessHours}u).`,
+                                    `⚠️ OVERTIME WARNING: ${emp.name} already has ${empHours}h in week ${selectedManagerWeek}! Limit is 45h (+${excessHours}h).`
+                                  )}
                                 >
                                   <AlertTriangle size={11} className="shrink-0 text-rose-600" />
-                                  <span className="truncate">&gt;45u: Overwerk! (+{excessHours}u)</span>
+                                  <span className="truncate">&gt;45{hoursUnit}: {t('Overwerk!', 'Overtime!')} (+{excessHours}{hoursUnit})</span>
                                 </div>
                               )}
 
@@ -3067,10 +3371,13 @@ export default function ManagerDashboard({
                               {isVastUnderhours && (
                                 <div 
                                   className="mt-1 px-1.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs"
-                                  title={`⚠️ CONTRACTNORM WAARSCHUWING: ${emp.name} is een vaste kracht maar geraakt niet aan 42u/week (${empHours}u ingepland, tekort van ${shortageHours}u).`}
+                                  title={t(
+                                    `⚠️ CONTRACTNORM WAARSCHUWING: ${emp.name} is een vaste kracht maar geraakt niet aan 42u/week (${empHours}u ingepland, tekort van ${shortageHours}u).`,
+                                    `⚠️ CONTRACT TARGET WARNING: ${emp.name} is permanent staff below 42h/week (${empHours}h scheduled, short by ${shortageHours}h).`
+                                  )}
                                 >
                                   <CircleAlert size={11} className="shrink-0 text-amber-700" />
-                                  <span className="truncate">&lt;42u: Tekort van {shortageHours}u</span>
+                                  <span className="truncate">&lt;42{hoursUnit}: {t(`Tekort van ${shortageHours}u`, `Short ${shortageHours}h`)}</span>
                                 </div>
                               )}
 
@@ -3078,10 +3385,13 @@ export default function ManagerDashboard({
                               {isVastOptimal && (
                                 <div 
                                   className="mt-1 px-1.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-300 flex items-center gap-1 font-bold text-[9.5px]"
-                                  title={`✓ ${emp.name} zit met ${empHours}u mooi op contractnorm (42-45u/week).`}
+                                  title={t(
+                                    `✓ ${emp.name} zit met ${empHours}u mooi op contractnorm (42-45u/week).`,
+                                    `✓ ${emp.name} is on target with ${empHours}h (42-45h/week).`
+                                  )}
                                 >
                                   <Check size={10} className="shrink-0 text-emerald-600 stroke-[3]" />
-                                  <span className="truncate">✓ Op norm (42-45u)</span>
+                                  <span className="truncate">✓ {t('Op norm (42-45u)', 'On target (42-45h)')}</span>
                                 </div>
                               )}
 
@@ -3089,18 +3399,18 @@ export default function ManagerDashboard({
                               {!isOvertime && emp.statuut !== 'Vast' && (
                                 <div className="mt-0.5 text-[9.5px] font-semibold text-slate-500 flex items-center gap-1">
                                   <Clock size={9} className="shrink-0 text-slate-400" />
-                                  <span>{empHours}u deze week</span>
+                                  <span>{empHours}{hoursUnit} {t('deze week', 'this week')}</span>
                                 </div>
                               )}
 
-                              {/* Laatst ingeplande dag uit actieve en oude planningen (leeg gelaten indien niet gevonden) */}
-                              {lastScheduledMap[emp.id] && (
+                              {/* Laatst ingeplande dag uit actieve en oude planningen */}
+                              {lastSchedFormatted && (
                                 <div
                                   className="mt-0.5 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
-                                  title={`Laatst ingeplande dag: ${lastScheduledMap[emp.id].fullLabel}`}
+                                  title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${lastSchedFormatted.fullLabel}`}
                                 >
                                   <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
-                                  <span className="truncate">Laatst ingeplande dag: {lastScheduledMap[emp.id].dayLabel}</span>
+                                  <span className="truncate">{t('Laatst ingeplande dag:', 'Last scheduled day:')} {lastSchedFormatted.dayLabel}</span>
                                 </div>
                               )}
                             </div>
@@ -3108,15 +3418,15 @@ export default function ManagerDashboard({
                         </td>
 
                         {/* Days columns */}
-                        {DAYS_OF_WEEK.map((day, dayIdx) => {
-                          const dayShifts = shifts.filter(s => 
+                        {localizedDaysOfWeek.map((day, dayIdx) => {
+                          const dayShifts = deptShifts.filter(s => 
                             s.employeeId === emp.id && 
                             s.day === dayIdx &&
                             (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
                           );
                           const empAvailResult = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                           const empDayAvail = empAvailResult.availability?.days.find(d => d.day === dayIdx);
-                          const continuity = getContinuityInfo(emp, dayIdx, selectedManagerWeek, shifts, availabilities);
+                          const continuity = getContinuityInfo(emp, dayIdx, selectedManagerWeek, deptShifts, availabilities);
                           return (
                             <td key={dayIdx} className="px-2 py-3 border-r border-b border-orange-100 align-top min-h-[96px] min-w-[135px]">
                             <div className="space-y-2 min-h-[64px] flex flex-col justify-start">
@@ -3142,10 +3452,9 @@ export default function ManagerDashboard({
                                   <div className="flex items-center justify-between gap-1">
                                     <span className={`text-xs font-black flex items-center gap-1 ${isCancelled ? 'text-red-600 line-through' : 'text-slate-900'}`}>
                                       <Clock size={11} className={`inline opacity-70 ${isCancelled ? 'text-red-500' : 'text-slate-600'}`} />
-                                      {sh.startTime} - {sh.endTime}
+                                      {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
                                     </span>
                                     <div className="flex items-center gap-1 shrink-0">
-                                      {/* 1-Click Shift-Herinnering Knop */}
                                       {!sh.isOpenShift && (
                                         <button
                                           type="button"
@@ -3159,8 +3468,14 @@ export default function ManagerDashboard({
                                               : 'opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 hover:bg-amber-100 text-amber-700'
                                           }`}
                                           title={sh.lastReminderSentAt 
-                                            ? `Herinnering verstuurd om ${new Date(sh.lastReminderSentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Klik om opnieuw te sturen.` 
-                                            : `Stuur met 1 klik een shift-herinnering naar ${emp.name} ter voorbereiding op de werkdag`
+                                            ? t(
+                                                `Herinnering verstuurd om ${new Date(sh.lastReminderSentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Klik om opnieuw te sturen.`,
+                                                `Reminder sent at ${new Date(sh.lastReminderSentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Click to resend.`
+                                              )
+                                            : t(
+                                                `Stuur met 1 klik een shift-herinnering naar ${emp.name}`,
+                                                `Send 1-click shift reminder to ${emp.name}`
+                                              )
                                           }
                                         >
                                           <Bell size={11} className={sh.lastReminderSentAt ? 'fill-amber-600 text-amber-700' : 'stroke-[2.5]'} />
@@ -3171,12 +3486,17 @@ export default function ManagerDashboard({
                                           type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            onOpenShiftForSwap(sh.id, sh.notes || 'Openstaande dienst: wie kan er inspringen?');
-                                            setSixWeeksSuccessMsg(`📢 Dienst op ${DAYS_OF_WEEK[sh.day]} opengesteld voor intekening op het Ruilbord!`);
+                                            onOpenShiftForSwap(sh.id, sh.notes || t('Openstaande dienst: wie kan er inspringen?', 'Open shift: who can cover?'));
+                                            setSixWeeksSuccessMsg(
+                                              t(
+                                                `📢 Dienst op ${localizedDaysOfWeek[sh.day]} opengesteld voor intekening op het Ruilbord!`,
+                                                `📢 Shift on ${localizedDaysOfWeek[sh.day]} opened for sign-up on the Swap Board!`
+                                              )
+                                            );
                                             setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
                                           }}
                                           className="opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 p-0.5 hover:bg-amber-200 text-amber-800 rounded transition cursor-pointer"
-                                          title="Stel deze dienst direct open voor intekening op het Ruilbord"
+                                          title={t('Stel deze dienst direct open voor intekening op het Ruilbord', 'Open this shift for sign-up on the Swap Board')}
                                         >
                                           <Megaphone size={11} className="stroke-[2.5]" />
                                         </button>
@@ -3186,18 +3506,18 @@ export default function ManagerDashboard({
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           onDeleteShift(sh.id);
-                                          setSixWeeksSuccessMsg(`Dienst verwijderd voor ${emp.name}`);
+                                          setSixWeeksSuccessMsg(t(`Dienst verwijderd voor ${emp.name}`, `Shift deleted for ${emp.name}`));
                                           setTimeout(() => setSixWeeksSuccessMsg(null), 3000);
                                         }}
                                         className="opacity-100 sm:opacity-0 sm:group-hover/shift:opacity-100 p-0.5 hover:bg-rose-200 text-rose-700 rounded transition cursor-pointer"
-                                        title="Dienst direct wissen"
+                                        title={t('Dienst direct wissen', 'Delete shift')}
                                       >
                                         <Trash2 size={11} />
                                       </button>
                                     </div>
                                   </div>
 
-                                  {/* Visuele Status Indicator Chip: 'Open', 'Ontwerp', 'Gepubliceerd' */}
+                                  {/* Visuele Status Indicator Chip */}
                                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
                                     {sh.isOpenShift ? (
                                       <span 
@@ -3206,44 +3526,43 @@ export default function ManagerDashboard({
                                           setActiveSubTab('verzoeken');
                                         }}
                                         className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 shadow-2xs transition cursor-pointer"
-                                        title="Openstaande dienst op het ruilbord. Klik om kandidaten te bekijken."
+                                        title={t('Openstaande dienst op het ruilbord. Klik om kandidaten te bekijken.', 'Open shift on swap board. Click to view candidates.')}
                                       >
                                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
                                         <span>Open</span>
                                         {candidatesCount > 0 ? (
                                           <span className="text-[8px] bg-amber-200 text-amber-900 px-1 py-0.2 rounded font-extrabold ml-0.5">
-                                            {candidatesCount} kand.
+                                            {candidatesCount} {t('kand.', 'cand.')}
                                           </span>
                                         ) : null}
                                       </span>
                                     ) : sh.status === 'draft' ? (
                                       <span 
                                         className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 shadow-2xs"
-                                        title="Ontwerp status: conceptversie, nog niet gepubliceerd"
+                                        title={t('Ontwerp status: conceptversie, nog niet gepubliceerd', 'Draft status: not yet published')}
                                       >
                                         <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                                        <span>Ontwerp</span>
+                                        <span>{t('Ontwerp', 'Draft')}</span>
                                       </span>
                                     ) : (
                                       <span 
                                         className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 shadow-2xs"
-                                        title="Gepubliceerd: definitief ingepland en zichtbaar voor personeel"
+                                        title={t('Gepubliceerd: definitief ingepland en zichtbaar voor personeel', 'Published: finalized and visible to staff')}
                                       >
                                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                        <span>Gepubliceerd</span>
-                                        {/* 1-Click Bevestiging door Beheerder / Personeel Toggle */}
+                                        <span>{t('Gepubliceerd', 'Published')}</span>
                                         <button
                                           type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             const newAck = !sh.acknowledged;
                                             if (onAcknowledgeShift) {
-                                              onAcknowledgeShift(sh.id, newAck, 'Hans Stevens (Beheerder)');
+                                              onAcknowledgeShift(sh.id, newAck, isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)');
                                             } else {
                                               onUpdateShift({
                                                 ...sh,
                                                 acknowledged: newAck,
-                                                acknowledgedBy: newAck ? 'Hans Stevens (Beheerder)' : undefined,
+                                                acknowledgedBy: newAck ? (isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)') : undefined,
                                                 acknowledgedAt: newAck ? Date.now() : undefined
                                               });
                                             }
@@ -3255,19 +3574,19 @@ export default function ManagerDashboard({
                                           }`}
                                           title={
                                             sh.acknowledged
-                                              ? `Dienst is bevestigd (${sh.acknowledgedBy || 'medewerker'}). Klik om te herroepen.`
-                                              : 'Dienst is nog niet bevestigd. Klik om als beheerder direct te bevestigen (Gezien)!'
+                                              ? t(`Dienst is bevestigd (${sh.acknowledgedBy || 'medewerker'}). Klik om te herroepen.`, `Shift confirmed (${sh.acknowledgedBy || 'staff'}). Click to undo.`)
+                                              : t('Dienst is nog niet bevestigd. Klik om als beheerder direct te bevestigen!', 'Not yet confirmed. Click to confirm as manager!')
                                           }
                                         >
                                           {sh.acknowledged ? (
                                             <>
                                               <span className="text-emerald-800 font-black">✓</span>
-                                              <span>Bevestigd</span>
+                                              <span>{t('Bevestigd', 'Confirmed')}</span>
                                             </>
                                           ) : (
                                             <>
                                               <span className="w-1.5 h-1.5 bg-amber-600 rounded-full" />
-                                              <span>Niet bevestigd</span>
+                                              <span>{t('Niet bevestigd', 'Unconfirmed')}</span>
                                             </>
                                           )}
                                         </button>
@@ -3275,31 +3594,31 @@ export default function ManagerDashboard({
                                     )}
 
                                     {/* Role badge (Sluit, Hulpsluit, Overdag) */}
-                                    {(sh.endTime === 'Sluit' || (sh.notes?.toLowerCase().includes('sluit') && !sh.notes?.toLowerCase().includes('hulpsluit'))) && (() => {
-                                      const timing = getShiftTimingDetails(sh);
+                                    {((sh.endTime || '').toLowerCase().startsWith('sluit') || (sh.notes?.toLowerCase().includes('sluit') && !sh.notes?.toLowerCase().includes('hulpsluit'))) && (() => {
+                                      const timing = getShiftTimingDetails({ ...sh, weekNumber: sh.weekNumber ?? selectedManagerWeek }, lang);
                                       return (
                                         <span 
                                           className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200"
                                           title={timing.explanation}
                                         >
-                                          🌙 Sluit ({timing.calculatedEndTimeStr} • {timing.durationHours}u)
+                                          🌙 {t('Sluit', 'Close')} ({formatShiftTimeDisplay(timing.calculatedEndTimeStr, lang)} • {timing.durationHours}{hoursUnit})
                                         </span>
                                       );
                                     })()}
                                     {(sh.endTime === 'Hulpsluit' || sh.notes?.toLowerCase().includes('hulpsluit')) && (() => {
-                                      const timing = getShiftTimingDetails(sh);
+                                      const timing = getShiftTimingDetails({ ...sh, weekNumber: sh.weekNumber ?? selectedManagerWeek }, lang);
                                       return (
                                         <span 
                                           className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200"
                                           title={timing.explanation}
                                         >
-                                          🌓 Hulpsluit (00u00 • {timing.durationHours}u)
+                                          🌓 {t('Hulpsluit', 'Pre-close')} ({isEn ? '00:00' : '00u00'} • {timing.durationHours}{hoursUnit})
                                         </span>
                                       );
                                     })()}
                                     {(sh.endTime === '18u00' || sh.notes?.toLowerCase().includes('overdag') || sh.notes?.toLowerCase().includes('dagdienst')) && (
                                       <span className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                                        ☀️ Overdag
+                                        ☀️ {t('Overdag', 'Daytime')}
                                       </span>
                                     )}
 
@@ -3307,10 +3626,10 @@ export default function ManagerDashboard({
                                     {sh.lastReminderSentAt && (
                                       <span 
                                         className="inline-flex items-center gap-0.5 text-[8.5px] font-black uppercase tracking-tight px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs"
-                                        title={`Shift-herinnering verstuurd op ${new Date(sh.lastReminderSentAt).toLocaleString('nl-BE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
+                                        title={`${t('Shift-herinnering verstuurd op', 'Shift reminder sent on')} ${new Date(sh.lastReminderSentAt).toLocaleString(isEn ? 'en-GB' : 'nl-BE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
                                       >
                                         <BellRing size={8} className="text-amber-700 shrink-0" />
-                                        <span>Herinnerd</span>
+                                        <span>{t('Herinnerd', 'Reminded')}</span>
                                       </span>
                                     )}
 
@@ -3318,10 +3637,13 @@ export default function ManagerDashboard({
                                     {continuity && (
                                       <span 
                                         className="inline-flex items-center gap-1 text-[8.5px] font-black uppercase tracking-tight px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-950 border border-indigo-300 shadow-2xs"
-                                        title={`🔁 Continuïteit: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) ook op ${day}!`}
+                                        title={t(
+                                          `🔁 Continuïteit: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) ook op ${day}!`,
+                                          `🔁 Continuity: ${emp.name} also worked on ${day} last week (Week ${continuity.previousWeekNumber})!`
+                                        )}
                                       >
                                         <Repeat size={8} className="text-indigo-700" />
-                                        <span>Continuïteit W{continuity.previousWeekNumber}</span>
+                                        <span>{t('Continuïteit', 'Continuity')} W{continuity.previousWeekNumber}</span>
                                       </span>
                                     )}
                                   </div>
@@ -3342,7 +3664,7 @@ export default function ManagerDashboard({
                                 );
                               })}
 
-                              {/* 🔁 CONTINUÏTEIT SUGGESTIE CARD: Vorige week gewerkt op deze dag én nu beschikbaar! */}
+                              {/* 🔁 CONTINUÏTEIT SUGGESTIE CARD */}
                               {dayShifts.length === 0 && continuity && continuity.isAvailableNow && !continuity.isAlreadyScheduledThisWeek && (
                                 <div 
                                   onClick={() => {
@@ -3352,32 +3674,35 @@ export default function ManagerDashboard({
                                       day: dayIdx,
                                       startTime: continuity.previousShift.startTime,
                                       endTime: continuity.previousShift.endTime,
-                                      department: continuity.previousShift.department || (isZaal ? 'zaal' : 'keuken'),
+                                      department: isKitchenMode ? 'keuken' : (continuity.previousShift.department || activeDept),
                                       role: continuity.previousShift.role,
                                       weekNumber: selectedManagerWeek,
-                                      status: 'draft',
+                                      status: getDefaultNewShiftStatus(selectedManagerWeek),
                                       acknowledged: false,
                                       notes: continuity.previousShift.notes ? `${continuity.previousShift.notes} (Continuïteit W${continuity.previousWeekNumber})` : `Continuïteit uit Week ${continuity.previousWeekNumber}`
                                     });
                                     setShowShiftModal(true);
                                   }}
                                   className="p-2 rounded-xl border-2 border-indigo-400 bg-gradient-to-br from-indigo-50 via-purple-50 to-sky-50 text-indigo-950 hover:from-indigo-100 hover:to-purple-100 shadow-xs transition cursor-pointer mb-1.5 text-left ring-2 ring-indigo-200/60 group/cont"
-                                  title={`🔁 Continuïteit in de bezetting: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) ook op ${day} (${continuity.previousShift.startTime} - ${continuity.previousShift.endTime}) en is deze week beschikbaar! Klik om direct in te plannen.`}
+                                  title={t(
+                                    `🔁 Continuïteit: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) op ${day} en is beschikbaar! Klik om direct in te plannen.`,
+                                    `🔁 Continuity: ${emp.name} worked on ${day} last week (Week ${continuity.previousWeekNumber}) and is available! Click to schedule.`
+                                  )}
                                 >
                                   <div className="flex items-center justify-between gap-1 mb-1">
                                     <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight text-indigo-950 bg-indigo-200/90 px-1.5 py-0.5 rounded-md border border-indigo-300">
                                       <Repeat size={10} className="text-indigo-800" />
-                                      <span>Continuïteit W{continuity.previousWeekNumber}</span>
+                                      <span>{t('Continuïteit', 'Continuity')} W{continuity.previousWeekNumber}</span>
                                     </span>
                                     <span className="text-[8.5px] font-black text-indigo-800 bg-white px-1.5 py-0.5 rounded border border-indigo-300 shadow-2xs group-hover/cont:bg-indigo-600 group-hover/cont:text-white transition">
-                                      ⚡ Plan in
+                                      ⚡ {t('Plan in', 'Schedule')}
                                     </span>
                                   </div>
                                   <div className="text-[10px] font-extrabold text-slate-800 truncate">
-                                    Vorige week: {continuity.previousShift.startTime} - {continuity.previousShift.endTime}
+                                    {t('Vorige week:', 'Last week:')} {formatShiftTimeDisplay(continuity.previousShift.startTime, lang)} - {formatShiftTimeDisplay(continuity.previousShift.endTime, lang)}
                                   </div>
                                   <div className="text-[9px] font-bold text-emerald-850 flex items-center gap-1 mt-0.5">
-                                    <span>✓ Nu beschikbaar: {continuity.currentAvailabilityHours || 'Gehele dag'}</span>
+                                    <span>✓ {t('Nu beschikbaar:', 'Available:')} {continuity.currentAvailabilityHours || t('Gehele dag', 'All day')}</span>
                                   </div>
                                 </div>
                               )}
@@ -3393,14 +3718,20 @@ export default function ManagerDashboard({
                                         ? 'bg-emerald-50/80 border-emerald-250 text-emerald-950 hover:bg-emerald-100'
                                         : 'bg-rose-50/80 border-rose-250 text-rose-800 hover:bg-rose-100'
                                   }`}
-                                  title={`Opgegeven beschikbaarheid: ${empDayAvail.status === 'preferred' ? 'Voorkeur' : empDayAvail.status === 'available' ? 'Beschikbaar' : 'Niet-beschikbaar'}${empDayAvail.status !== 'unavailable' ? ` (${empDayAvail.startTime || 'Open'} - ${empDayAvail.endTime || 'Sluit'})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. Klik om dienst in te plannen.`}
+                                  title={`${t('Opgegeven beschikbaarheid:', 'Submitted availability:')} ${empDayAvail.status === 'preferred' ? t('Voorkeur', 'Preferred') : empDayAvail.status === 'available' ? t('Beschikbaar', 'Available') : t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.status !== 'unavailable' ? ` (${formatShiftTimeDisplay(empDayAvail.startTime || 'Open', lang)} - ${formatShiftTimeDisplay(empDayAvail.endTime || 'Sluit', lang)})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. ${t('Klik om dienst in te plannen.', 'Click to schedule shift.')}`}
                                 >
                                   <div className="flex items-center justify-center gap-1 font-black text-[10px] leading-tight">
-                                    <span>{empDayAvail.status === 'preferred' ? '⭐ Voorkeur' : empDayAvail.status === 'available' ? '✓ Beschikbaar' : '✕ Niet-beschikbaar'}</span>
+                                    <span>
+                                      {empDayAvail.status === 'preferred'
+                                        ? `⭐ ${t('Voorkeur', 'Preferred')}`
+                                        : empDayAvail.status === 'available'
+                                        ? `✓ ${t('Beschikbaar', 'Available')}`
+                                        : `✕ ${t('Niet-beschikbaar', 'Unavailable')}`}
+                                    </span>
                                   </div>
                                   {empDayAvail.status !== 'unavailable' && (
                                     <div className="text-[9px] font-black text-slate-700 tracking-tight mt-0.5">
-                                      {empDayAvail.startTime || 'Open'} - {empDayAvail.endTime || 'Sluit'}
+                                      {formatShiftTimeDisplay(empDayAvail.startTime || 'Open', lang)} - {formatShiftTimeDisplay(empDayAvail.endTime || 'Sluit', lang)}
                                     </div>
                                   )}
                                   {empDayAvail.notes && (
@@ -3433,7 +3764,7 @@ export default function ManagerDashboard({
 
           {/* Color hints - Status Legenda */}
           <div className="flex flex-wrap items-center gap-3.5 text-xs text-slate-600 pt-2 bg-orange-50/50 p-4 rounded-3xl border-2 border-orange-100">
-            <span className="font-black text-orange-600 uppercase tracking-tight text-[11px]">Status Legenda:</span>
+            <span className="font-black text-orange-600 uppercase tracking-tight text-[11px]">{t('Status Legenda:', 'Status Legend:')}</span>
             
             {/* Open Chip */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-amber-950">
@@ -3441,53 +3772,53 @@ export default function ManagerDashboard({
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
                 <span>Open</span>
               </span>
-              <span>Openstaande dienst (Ruilbord)</span>
+              <span>{t('Openstaande dienst (Ruilbord)', 'Open shift (Swap board)')}</span>
             </span>
 
             {/* Ontwerp Chip */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-slate-700">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 shadow-2xs">
                 <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-                <span>Ontwerp</span>
+                <span>{t('Ontwerp', 'Draft')}</span>
               </span>
-              <span>Concept (Nog niet gepubliceerd)</span>
+              <span>{t('Concept (Nog niet gepubliceerd)', 'Draft (Not published yet)')}</span>
             </span>
 
             {/* Gepubliceerd Chip */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-emerald-900">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 shadow-2xs">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>Gepubliceerd</span>
+                <span>{t('Gepubliceerd', 'Published')}</span>
               </span>
-              <span>Definitief & Zichtbaar</span>
+              <span>{t('Definitief & Zichtbaar', 'Final & Visible')}</span>
             </span>
 
             {/* Acknowledged / Read status */}
             <span className="flex items-center space-x-1 font-bold text-[11px] text-slate-600 border-l border-orange-200 pl-3">
               <span className="text-emerald-600 font-black">✓</span>
-              <span>Gezien door medewerker</span>
+              <span>{t('Gezien door medewerker', 'Seen by staff')}</span>
             </span>
             <span className="flex items-center space-x-1 font-bold text-[11px] text-slate-500">
               <span className="inline-block w-2 h-2 bg-rose-500 rounded-full animate-ping" />
-              <span>Nog niet bevestigd</span>
+              <span>{t('Nog niet bevestigd', 'Not confirmed yet')}</span>
             </span>
 
             {/* Overwerk Legenda (> 45u) */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-rose-900 border-l border-orange-200 pl-3">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-rose-100 text-rose-950 border border-rose-300 shadow-2xs">
                 <AlertTriangle size={10} className="text-rose-600" />
-                <span>&gt;45u Overwerk</span>
+                <span>&gt;45{hoursUnit} {t('Overwerk', 'Overtime')}</span>
               </span>
-              <span>Overwerk voorkomen (&gt;45u limiet)</span>
+              <span>{t('Overwerk voorkomen (>45u limiet)', 'Avoid overtime (>45h limit)')}</span>
             </span>
 
             {/* Vaste Kracht Onder Norm Legenda (< 42u) */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-amber-900 border-l border-orange-200 pl-3">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs">
                 <CircleAlert size={10} className="text-amber-700" />
-                <span>&lt;42u Vast</span>
+                <span>&lt;42{hoursUnit} {t('Vast', 'Fixed')}</span>
               </span>
-              <span>Vaste kracht onder norm (&lt;42u contract)</span>
+              <span>{t('Vaste kracht onder norm (<42u contract)', 'Permanent staff below target (<42h)')}</span>
             </span>
           </div>
         </div>
@@ -3497,7 +3828,7 @@ export default function ManagerDashboard({
       {/* 1c. VISUELE TIJDLIJN & BEZETTING PER UUR (GANTT) TAB */}
       {activeSubTab === 'tijdlijn' && (
         <div className="space-y-4">
-          {/* Dual Mode Switcher: Beschikbaarheden (Roosterplanner) vs Rooster (Diensten) */}
+          {/* Dual Mode Switcher */}
           <div className="bg-slate-100 p-1 rounded-2xl flex flex-wrap items-center justify-between gap-2 shadow-2xs">
             <div className="flex items-center gap-1 w-full sm:w-auto">
               <button
@@ -3510,11 +3841,11 @@ export default function ManagerDashboard({
                 }`}
               >
                 <Sparkles size={15} className={ganttViewMode === 'beschikbaarheid' ? 'text-white' : 'text-amber-500'} />
-                <span>Beschikbaarheden & Inplannen</span>
+                <span>{t('Beschikbaarheden & Inplannen', 'Availability & Scheduling')}</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-black uppercase ${
                   ganttViewMode === 'beschikbaarheid' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-900'
                 }`}>
-                  Planner
+                  {t('Planner', 'Planner')}
                 </span>
               </button>
 
@@ -3528,20 +3859,20 @@ export default function ManagerDashboard({
                 }`}
               >
                 <BarChart3 size={15} className={ganttViewMode === 'rooster' ? 'text-white' : 'text-indigo-600'} />
-                <span>Rooster Tijdlijn (Diensten)</span>
+                <span>{t('Rooster Tijdlijn (Diensten)', 'Schedule Timeline (Shifts)')}</span>
               </button>
             </div>
 
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 font-bold px-3">
               <CalendarIcon size={13} className="text-orange-600" />
-              <span>Geselecteerd: Week {selectedManagerWeek} ({getWeekMeta(selectedManagerWeek).dateRange})</span>
+              <span>{t('Geselecteerd:', 'Selected:')} Week {selectedManagerWeek} ({getLocalizedWeekLabel(selectedManagerWeek, lang).dateRange})</span>
             </div>
           </div>
 
           {ganttViewMode === 'beschikbaarheid' ? (
             <AvailabilityGanttTimeline
-              shifts={shifts}
-              employees={employees}
+              shifts={isKitchenMode ? scopedShifts : shifts}
+              employees={isKitchenMode ? scopedEmployees : employees}
               selectedWeek={selectedManagerWeek}
               availabilities={availabilities}
               onSelectWeek={(wk) => setSelectedManagerWeek(wk)}
@@ -3552,7 +3883,7 @@ export default function ManagerDashboard({
                   handleOpenAddShift(shiftOrNew.employeeId, shiftOrNew.day, {
                     startTime: shiftOrNew.startTime,
                     endTime: shiftOrNew.endTime,
-                    department: shiftOrNew.department,
+                    department: isKitchenMode ? 'keuken' : shiftOrNew.department,
                     notes: shiftOrNew.notes
                   });
                 } else {
@@ -3562,35 +3893,48 @@ export default function ManagerDashboard({
               onQuickCreateShift={(shiftData) => {
                 if (shiftData.employeeId && shiftData.day !== undefined) {
                   const emp = employees.find(e => e.id === shiftData.employeeId);
+                  const dept: Department = isKitchenMode ? 'keuken' : (shiftData.department || emp?.department || 'zaal');
+                  const targetWeek = shiftData.weekNumber || selectedManagerWeek;
+                  const defaultStatus = getDefaultNewShiftStatus(targetWeek);
                   const newShift: Shift = {
                     id: `shift_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                     employeeId: shiftData.employeeId,
-                    department: shiftData.department || emp?.department || 'zaal',
-                    weekNumber: selectedManagerWeek,
+                    department: dept,
+                    weekNumber: targetWeek,
                     day: shiftData.day,
                     startTime: shiftData.startTime || '16:00',
                     endTime: shiftData.endTime || '23:00',
                     notes: shiftData.notes || '',
-                    status: 'draft',
+                    status: defaultStatus,
                     acknowledged: false,
-                    role: shiftData.role || (shiftData.department === 'keuken' ? 'Keuken' : 'Zaal')
+                    role: shiftData.role || (dept === 'keuken' ? 'Keuken' : 'Zaal')
                   };
                   onAddShift(newShift);
-                  setSixWeeksSuccessMsg(`✅ Concept-dienst (${newShift.startTime} - ${newShift.endTime}) ingepland voor ${emp?.name}!`);
+                  setSixWeeksSuccessMsg(
+                    defaultStatus === 'published'
+                      ? t(
+                          `✅ Dienst (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) direct gepubliceerd & ingepland voor ${emp?.name}!`,
+                          `✅ Shift (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) published & scheduled for ${emp?.name}!`
+                        )
+                      : t(
+                          `✅ Concept-dienst (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) ingepland voor ${emp?.name}!`,
+                          `✅ Draft shift (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) scheduled for ${emp?.name}!`
+                        )
+                  );
                   setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
                 }
               }}
               onDeleteShift={(shiftId) => {
                 onDeleteShift(shiftId);
-                setSixWeeksSuccessMsg('Dienst succesvol verwijderd');
+                setSixWeeksSuccessMsg(t('Dienst succesvol verwijderd', 'Shift deleted successfully'));
                 setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
               }}
               onSwitchToScheduleView={() => setGanttViewMode('rooster')}
             />
           ) : (
             <ScheduleGanttTimeline
-              shifts={shifts}
-              employees={employees}
+              shifts={isKitchenMode ? scopedShifts : shifts}
+              employees={isKitchenMode ? scopedEmployees : employees}
               selectedWeek={selectedManagerWeek}
               onSelectWeek={(wk) => setSelectedManagerWeek(wk)}
               onOpenShiftModal={(shiftOrNew) => {
@@ -3600,7 +3944,7 @@ export default function ManagerDashboard({
                   handleOpenAddShift(shiftOrNew.employeeId, shiftOrNew.day, {
                     startTime: shiftOrNew.startTime,
                     endTime: shiftOrNew.endTime,
-                    department: shiftOrNew.department,
+                    department: isKitchenMode ? 'keuken' : shiftOrNew.department,
                     notes: shiftOrNew.notes
                   });
                 } else {
@@ -3609,7 +3953,7 @@ export default function ManagerDashboard({
               }}
               onDeleteShift={(shiftId) => {
                 onDeleteShift(shiftId);
-                setSixWeeksSuccessMsg('Dienst succesvol verwijderd uit het rooster');
+                setSixWeeksSuccessMsg(t('Dienst succesvol verwijderd uit het rooster', 'Shift removed from schedule'));
                 setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
               }}
               availabilities={availabilities}
@@ -3621,13 +3965,15 @@ export default function ManagerDashboard({
 
       {/* 1b. BESCHIKBAARHEID TAB - STRICTLY ADMIN ONLY */}
       {activeSubTab === 'beschikbaarheid' && (() => {
-        const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+        const availPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const availShifts = isKitchenMode ? scopedShifts : shifts;
+        const weekShifts = availShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
         const scheduledEmpIdsInWeek = new Set(weekShifts.map(s => s.employeeId));
-        const allTeamStaff = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const allTeamStaff = availPool;
         const scheduledTeamCount = allTeamStaff.filter(e => scheduledEmpIdsInWeek.has(e.id)).length;
         const unscheduledTeamCount = allTeamStaff.filter(e => !scheduledEmpIdsInWeek.has(e.id)).length;
 
-        const baseFiltered = deduplicateEmployees(employees).filter(emp => {
+        const baseFiltered = availPool.filter(emp => {
           const matchSearch = emp.name.toLowerCase().includes(managerAvailSearch.toLowerCase());
           const matchStatuut = managerAvailStatuutFilter === 'all' || emp.statuut === managerAvailStatuutFilter;
           const matchExperience = managerAvailExperienceFilter === 'all' || emp.experience === managerAvailExperienceFilter;
@@ -3644,26 +3990,29 @@ export default function ManagerDashboard({
         if (managerAvailSortDay === 'name') {
           filteredEmployees = sortEmployeesByFirstName(baseFiltered);
         } else if (managerAvailSortDay === 'scheduled_first') {
-          filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, shifts, true);
+          filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, availShifts, true);
         } else if (managerAvailSortDay === 'unscheduled_first') {
-          filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, shifts, false);
+          filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, availShifts, false);
         } else if (typeof managerAvailSortDay === 'number') {
           filteredEmployees = sortEmployeesByDayAvailability(baseFiltered, managerAvailSortDay, selectedManagerWeek, availabilities);
         } else {
           filteredEmployees = sortEmployeesByFirstName(baseFiltered);
         }
 
-        const totalSubmittedThisWeek = employees.filter(emp => 
-          emp.id !== 'emp1' && availabilities.some(a => a.employeeId === emp.id && a.weekNumber === selectedManagerWeek)
+        const totalSubmittedThisWeek = availPool.filter(emp => 
+          availabilities.some(a => a.employeeId === emp.id && a.weekNumber === selectedManagerWeek)
         ).length;
 
         return (
           <div className="space-y-6 font-sans text-left">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
               <div>
-                <h2 className="text-xl font-black text-slate-800 tracking-tight">Beschikbaarheden</h2>
+                <h2 className="text-xl font-black text-slate-800 tracking-tight">{t('Beschikbaarheden', 'Availability')}</h2>
                 <p className="text-xs text-slate-500">
-                  Bekijk welke medewerkers hun beschikbaarheden hebben doorgegeven.
+                  {t(
+                    'Bekijk welke medewerkers hun beschikbaarheden hebben doorgegeven.',
+                    'View which staff members have submitted their availability.'
+                  )}
                 </p>
               </div>
 
@@ -3672,10 +4021,10 @@ export default function ManagerDashboard({
                   type="button"
                   onClick={() => handleOpenEnterAvailabilityModal()}
                   className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-                  title="Geef namens een medewerker beschikbaarheden in"
+                  title={t('Geef namens een medewerker beschikbaarheden in', 'Enter availability on behalf of a staff member')}
                 >
                   <PenLine size={14} />
-                  <span>Beschikbaarheid Ingeven</span>
+                  <span>{t('Beschikbaarheid Ingeven', 'Enter Availability')}</span>
                 </button>
                 <button
                   type="button"
@@ -3687,21 +4036,21 @@ export default function ManagerDashboard({
                   }`}
                 >
                   <BarChart3 size={14} />
-                  <span>{showAvailabilityChart ? 'Grafiek Verbergen' : 'Grafiek Tonen'}</span>
+                  <span>{showAvailabilityChart ? t('Grafiek Verbergen', 'Hide Chart') : t('Grafiek Tonen', 'Show Chart')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowExcelAvailabilityModal(true)}
                   className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-                  title="Excel uploaden of sjabloon downloaden"
+                  title={t('Excel uploaden of sjabloon downloaden', 'Upload Excel or download template')}
                 >
                   <FileSpreadsheet size={14} />
-                  <span>Excel Upload / Download</span>
+                  <span>{t('Excel Upload / Download', 'Excel Upload / Download')}</span>
                 </button>
               </div>
             </div>
 
-            {/* Master Toggle: Beschikbaarheden Doorgeven Inschakelen / Uitschakelen */}
+            {/* Master Toggle */}
             <div className={`p-4 sm:p-5 rounded-3xl border-2 transition-all shadow-sm ${
               appSettings?.availabilitySubmissionEnabled !== false
                 ? 'bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100 border-emerald-300'
@@ -3723,19 +4072,27 @@ export default function ManagerDashboard({
                           ? 'bg-emerald-200 text-emerald-900 border border-emerald-300'
                           : 'bg-rose-200 text-rose-900 border border-rose-300'
                       }`}>
-                        {appSettings?.availabilitySubmissionEnabled !== false ? '🟢 Doorgeven Geopend' : '🔒 Doorgeven Uitgeschakeld'}
+                        {appSettings?.availabilitySubmissionEnabled !== false
+                          ? t('🟢 Doorgeven Geopend', '🟢 Submissions Open')
+                          : t('🔒 Doorgeven Uitgeschakeld', '🔒 Submissions Locked')}
                       </span>
-                      <span className="text-[11px] text-slate-500 font-bold">Beheerders-controle</span>
+                      <span className="text-[11px] text-slate-500 font-bold">{t('Beheerders-controle', 'Manager control')}</span>
                     </div>
                     <h3 className="text-base font-black text-slate-900 tracking-tight mt-1">
                       {appSettings?.availabilitySubmissionEnabled !== false
-                        ? 'Personeel kan momenteel beschikbaarheden invullen'
-                        : 'Doorgeven van beschikbaarheden is vergrendeld voor personeel'}
+                        ? t('Personeel kan momenteel beschikbaarheden invullen', 'Staff can currently submit availability')
+                        : t('Doorgeven van beschikbaarheden is vergrendeld voor personeel', 'Availability submissions are locked for staff')}
                     </h3>
                     <p className="text-xs text-slate-600 font-medium">
                       {appSettings?.availabilitySubmissionEnabled !== false
-                        ? 'Collega\'s (flexi, extra, student) kunnen via hun personeelsportaal beschikbaarheden voor komende weken doorgeven.'
-                        : 'Medewerkers kunnen momenteel geen nieuwe beschikbaarheden indienen of aanpassen in hun portaal.'}
+                        ? t(
+                            'Collega\'s (flexi, extra, student) kunnen via hun personeelsportaal beschikbaarheden voor komende weken doorgeven.',
+                            'Colleagues (flexi, extra, student) can submit availability for upcoming weeks in their staff portal.'
+                          )
+                        : t(
+                            'Medewerkers kunnen momenteel geen nieuwe beschikbaarheden indienen of aanpassen in hun portaal.',
+                            'Staff currently cannot submit or modify availability in their portal.'
+                          )}
                     </p>
                   </div>
                 </div>
@@ -3756,12 +4113,12 @@ export default function ManagerDashboard({
                     {appSettings?.availabilitySubmissionEnabled !== false ? (
                       <>
                         <Lock size={15} />
-                        <span>Nu Uitschakelen (Vergrendelen)</span>
+                        <span>{t('Nu Uitschakelen (Vergrendelen)', 'Disable Now (Lock)')}</span>
                       </>
                     ) : (
                       <>
                         <Sparkles size={15} />
-                        <span>Nu Openstellen voor Personeel</span>
+                        <span>{t('Nu Openstellen voor Personeel', 'Open for Staff Now')}</span>
                       </>
                     )}
                   </button>
@@ -3776,14 +4133,17 @@ export default function ManagerDashboard({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xl">🗓️</span>
                     <h3 className="text-base font-black text-slate-900 uppercase tracking-tight">
-                      Week-per-week Vergrendeling Beschikbaarheden
+                      {t('Week-per-week Vergrendeling Beschikbaarheden', 'Week-by-Week Availability Lock')}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-200">
-                      Beheerderspaneel
+                      {t('Beheerderspaneel', 'Admin Panel')}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 font-medium mt-0.5">
-                    Kies per week of medewerkers (flexi, extra, student) nog beschikbaarheden kunnen doorgeven of wijzigen.
+                    {t(
+                      'Kies per week of medewerkers (flexi, extra, student) nog beschikbaarheden kunnen doorgeven of wijzigen.',
+                      'Choose per week whether staff can submit or modify their availability.'
+                    )}
                   </p>
                 </div>
 
@@ -3793,26 +4153,26 @@ export default function ManagerDashboard({
                     type="button"
                     onClick={handleLockAllWeeks}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 active:scale-95"
-                    title="Vergrendel alle actieve weken tegelijk"
+                    title={t('Vergrendel alle actieve weken tegelijk', 'Lock all active weeks at once')}
                   >
                     <Lock size={12} />
-                    <span>Alles Dicht</span>
+                    <span>{t('Alles Dicht', 'Lock All')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleUnlockAllWeeks}
                     className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 active:scale-95"
-                    title="Open alle actieve weken tegelijk voor personeel"
+                    title={t('Open alle actieve weken tegelijk voor personeel', 'Open all active weeks for staff')}
                   >
-                    <span>🟢 Alles Open</span>
+                    <span>🟢 {t('Alles Open', 'Open All')}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleResetDefaultWeeksLock}
                     className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1 active:scale-95"
-                    title="Standaard instelling: huidige week en volgende week vergrendeld, rest open"
+                    title={t('Standaard instelling: huidige week en volgende week vergrendeld, rest open', 'Default: current and next week locked, rest open')}
                   >
-                    <span>⚡ Standaard</span>
+                    <span>⚡ {t('Standaard', 'Default')}</span>
                   </button>
                 </div>
               </div>
@@ -3824,6 +4184,7 @@ export default function ManagerDashboard({
                   const isLocked = isWeekAvailabilityLocked(wk, CURRENT_WEEK_NUMBER, appSettings);
                   const isCurrent = wk === CURRENT_WEEK_NUMBER;
                   const isNext = wk === NEXT_WEEK_NUMBER;
+                  const locWeek = getLocalizedWeekLabel(wk, lang);
 
                   return (
                     <div
@@ -3837,26 +4198,26 @@ export default function ManagerDashboard({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-black text-sm text-slate-900">
-                            {wk === SPECIAL_DAYS_WEEK_NUMBER ? '⭐ Speciale dagen' : `Week ${wk}`}
+                            {wk === SPECIAL_DAYS_WEEK_NUMBER ? `⭐ ${t('Speciale dagen', 'Special days')}` : `Week ${wk}`}
                           </span>
                           {wk === SPECIAL_DAYS_WEEK_NUMBER && (
                             <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 border border-amber-300">
-                              Feestdagen 2026/2027
+                              {t('Feestdagen', 'Holidays')} 2026/2027
                             </span>
                           )}
                           {isCurrent && (
                             <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                              Huidig
+                              {t('Huidig', 'Current')}
                             </span>
                           )}
                           {isNext && (
                             <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-slate-200 text-slate-800 border border-slate-300">
-                              Volgende
+                              {t('Volgende', 'Next')}
                             </span>
                           )}
                         </div>
                         <p className="text-[11px] text-slate-600 font-semibold truncate mt-0.5">
-                          {w.dateRange}
+                          {locWeek.dateRange}
                         </p>
                         <div className="mt-1 flex items-center gap-1">
                           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
@@ -3864,7 +4225,7 @@ export default function ManagerDashboard({
                               ? 'bg-rose-100 text-rose-800 border border-rose-300'
                               : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                           }`}>
-                            {isLocked ? <><Lock size={9} /> Vergrendeld</> : <>🟢 Open voor invoer</>}
+                            {isLocked ? <><Lock size={9} /> {t('Vergrendeld', 'Locked')}</> : <>🟢 {t('Open voor invoer', 'Open')}</>}
                           </span>
                         </div>
                       </div>
@@ -3879,13 +4240,11 @@ export default function ManagerDashboard({
                         }`}
                       >
                         {isLocked ? (
-                          <>
-                            <span>Openen</span>
-                          </>
+                          <span>{t('Openen', 'Open')}</span>
                         ) : (
                           <>
                             <Lock size={12} />
-                            <span>Vergrendelen</span>
+                            <span>{t('Vergrendelen', 'Lock')}</span>
                           </>
                         )}
                       </button>
@@ -3895,36 +4254,35 @@ export default function ManagerDashboard({
               </div>
             </div>
 
-            {/* ⏰ AUTOMATISCHE HERINNERINGSFUNCTIE VOOR ONVOLLEDIGE BESCHIKBAARHEID (2 WEKEN VOORAF OP WOENSDAG) */}
+            {/* ⏰ AUTOMATISCHE HERINNERINGSFUNCTIE */}
             {(() => {
-              const reminderResult = checkUpcomingAvailabilityReminders(employees, availabilities, appSettings);
+              const reminderResult = checkUpcomingAvailabilityReminders(
+                isKitchenMode ? scopedEmployees : employees,
+                availabilities,
+                appSettings
+              );
               const {
                 targetWeekNumber,
-                targetWeekMeta,
                 isReminderDay,
                 reminderDayName,
                 missingEmployees,
-                submittedEmployees,
-                alreadyRunToday,
-                lastRunDate
+                submittedEmployees
               } = reminderResult;
+              const targetWeekRange = getLocalizedWeekLabel(targetWeekNumber, lang).dateRange;
 
               const handleSendBatchAvailabilityReminders = () => {
                 if (missingEmployees.length === 0) return;
 
                 if (onAddNotice) {
-                  // 1. Algemene mededeling op het prikbord
                   const groupNotice = createGroupAvailabilityReminderNotice(missingEmployees.length, targetWeekNumber);
                   onAddNotice(groupNotice);
 
-                  // 2. Gerichte persoonlijke notificatie naar elke ontbrekende medewerker
                   missingEmployees.forEach(emp => {
                     const singleNotice = createAvailabilityReminderNotice(emp, targetWeekNumber);
                     onAddNotice(singleNotice);
                   });
                 }
 
-                // 3. Update AppSettings timestamp
                 const todayStr = new Date().toISOString().split('T')[0];
                 if (onUpdateAppSettings) {
                   onUpdateAppSettings({
@@ -3934,7 +4292,12 @@ export default function ManagerDashboard({
                   });
                 }
 
-                setSixWeeksSuccessMsg(`🔔 Herinneringsnotificaties succesvol verzonden naar alle ${missingEmployees.length} medewerkers voor Week ${targetWeekNumber}!`);
+                setSixWeeksSuccessMsg(
+                  t(
+                    `🔔 Herinneringsnotificaties succesvol verzonden naar alle ${missingEmployees.length} medewerkers voor Week ${targetWeekNumber}!`,
+                    `🔔 Availability reminders sent to all ${missingEmployees.length} staff members for Week ${targetWeekNumber}!`
+                  )
+                );
                 setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
               };
 
@@ -3952,28 +4315,38 @@ export default function ManagerDashboard({
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-black uppercase tracking-tight text-amber-950">
-                            Automatische Herinnering Beschikbaarheid
+                            {t('Automatische Herinnering Beschikbaarheid', 'Automatic Availability Reminder')}
                           </span>
                           <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900 border border-amber-300">
-                            Planning wordt 2 weken vooraf op woensdag opgesteld
+                            {t('Planning wordt 2 weken vooraf op woensdag opgesteld', 'Schedule is drafted 2 weeks ahead on Wednesday')}
                           </span>
                           {isReminderDay && (
                             <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-600 text-white animate-pulse">
-                              🎯 Vandaag is {reminderDayName} (Opsteldag)!
+                              🎯 {t(`Vandaag is ${reminderDayName} (Opsteldag)!`, `Today is ${localizedDaysOfWeek[2]} (Draft Day)!`)}
                             </span>
                           )}
                         </div>
                         <h4 className="text-base font-black text-slate-900 mt-1">
-                          Doelweek voor inplanning: <span className="text-orange-600">Week {targetWeekNumber} ({targetWeekMeta.dateRange})</span>
+                          {t('Doelweek voor inplanning:', 'Target scheduling week:')}{' '}
+                          <span className="text-orange-600">Week {targetWeekNumber} ({targetWeekRange})</span>
                         </h4>
                         <p className="text-xs text-slate-600 font-medium mt-0.5">
                           {missingEmployees.length > 0 ? (
                             <>
-                              Er zijn momenteel <strong className="text-rose-600 font-extrabold">{missingEmployees.length} medewerkers</strong> die hun beschikbaarheid voor Week {targetWeekNumber} nog niet hebben ingevuld.
+                              {t(
+                                `Er zijn momenteel ${missingEmployees.length} medewerkers die hun beschikbaarheid voor Week ${targetWeekNumber} nog niet hebben ingevuld.`,
+                                `There are currently ${missingEmployees.length} staff members who haven't submitted availability for Week ${targetWeekNumber}.`
+                              )}
                             </>
                           ) : (
                             <>
-                              <strong className="text-emerald-700">Alle {submittedEmployees.length} medewerkers</strong> hebben hun beschikbaarheid voor Week {targetWeekNumber} reeds ingevuld of hebben een vaste regeling!
+                              <strong className="text-emerald-700">
+                                {t(`Alle ${submittedEmployees.length} medewerkers`, `All ${submittedEmployees.length} staff`)}
+                              </strong>{' '}
+                              {t(
+                                `hebben hun beschikbaarheid voor Week ${targetWeekNumber} reeds ingevuld of hebben een vaste regeling!`,
+                                `have submitted availability for Week ${targetWeekNumber} or have a fixed schedule!`
+                              )}
                             </>
                           )}
                         </p>
@@ -3986,28 +4359,27 @@ export default function ManagerDashboard({
                           type="button"
                           onClick={handleSendBatchAvailabilityReminders}
                           className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-                          title={`Stuur direct herinneringsnotificaties naar alle ${missingEmployees.length} medewerkers voor Week ${targetWeekNumber}`}
+                          title={t(`Stuur direct herinneringsnotificaties naar alle ${missingEmployees.length} medewerkers`, `Send reminder notifications to all ${missingEmployees.length} staff`)}
                         >
                           <Bell size={14} className="stroke-[2.5]" />
-                          <span>Verstuur Herinnering ({missingEmployees.length})</span>
+                          <span>{t('Verstuur Herinnering', 'Send Reminder')} ({missingEmployees.length})</span>
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Badges / Quick chips of missing employees */}
                   {missingEmployees.length > 0 && (
                     <div className="mt-3 pt-3 border-t border-amber-200/80 flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="text-[11px] font-black uppercase text-slate-500 mr-1">Nog in te vullen:</span>
+                      <span className="text-[11px] font-black uppercase text-slate-500 mr-1">{t('Nog in te vullen:', 'Still pending:')}</span>
                       {missingEmployees.slice(0, 10).map(emp => (
                         <span key={emp.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-50 text-rose-900 border border-rose-200 text-[11px] font-bold">
                           <span>{emp.name}</span>
-                          <span className="text-[9px] text-rose-500 font-semibold">({emp.statuut})</span>
+                          <span className="text-[9px] text-rose-500 font-semibold">({getStatuutLabel(emp.statuut, lang)})</span>
                         </span>
                       ))}
                       {missingEmployees.length > 10 && (
                         <span className="text-[11px] font-extrabold text-slate-500">
-                          +{missingEmployees.length - 10} anderen
+                          +{missingEmployees.length - 10} {t('anderen', 'others')}
                         </span>
                       )}
                     </div>
@@ -4020,52 +4392,52 @@ export default function ManagerDashboard({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="bg-white border-2 border-orange-100 p-5 rounded-3xl flex items-center justify-between shadow-sm">
                 <div>
-                  <p className="text-[10px] font-black uppercase text-slate-500 tracking-wide">Status week {selectedManagerWeek}</p>
+                  <p className="text-[10px] font-black uppercase text-slate-500 tracking-wide">{t('Status week', 'Status week')} {selectedManagerWeek}</p>
                   <p className="text-2xl font-black text-slate-800 mt-1">
-                    {totalSubmittedThisWeek} <span className="text-xs font-semibold text-slate-550">/ {employees.filter(e => e.id !== 'emp1').length} ingediend</span>
+                    {totalSubmittedThisWeek} <span className="text-xs font-semibold text-slate-550">/ {availPool.length} {t('ingediend', 'submitted')}</span>
                   </p>
                 </div>
                 <span className="text-2xl bg-orange-50 p-3 rounded-2xl border-2 border-orange-100">📋</span>
               </div>
               <div className="bg-white border-2 border-emerald-100 p-5 rounded-3xl flex items-center justify-between shadow-sm">
                 <div>
-                  <p className="text-[10px] font-black uppercase text-emerald-700 tracking-wide">Deelname Percentage</p>
+                  <p className="text-[10px] font-black uppercase text-emerald-700 tracking-wide">{t('Deelname Percentage', 'Response Rate')}</p>
                   <p className="text-2xl font-black text-emerald-800 mt-1">
-                    {Math.round((totalSubmittedThisWeek / (employees.filter(e => e.id !== 'emp1').length || 1)) * 100)}%
+                    {Math.round((totalSubmittedThisWeek / (availPool.length || 1)) * 100)}%
                   </p>
                 </div>
                 <span className="text-2xl bg-emerald-50 p-3 rounded-2xl border-2 border-emerald-100">📈</span>
               </div>
               <div className="bg-white border-2 border-blue-100 p-5 rounded-3xl flex items-center justify-between shadow-sm">
                 <div>
-                  <p className="text-[10px] font-black uppercase text-blue-700 tracking-wide">Eerste login compleet</p>
+                  <p className="text-[10px] font-black uppercase text-blue-700 tracking-wide">{t('Eerste login compleet', 'First login completed')}</p>
                   <p className="text-2xl font-black text-blue-800 mt-1">
-                    {employees.filter(e => e.firstLoginComplete && e.id !== 'emp1').length} <span className="text-xs font-semibold text-slate-550 font-sans">collega's</span>
+                    {availPool.filter(e => e.firstLoginComplete).length} <span className="text-xs font-semibold text-slate-550 font-sans">{t("collega's", 'colleagues')}</span>
                   </p>
                 </div>
                 <span className="text-2xl bg-blue-50 p-3 rounded-2xl border-2 border-blue-100 border bg-slate-50">🔒</span>
               </div>
             </div>
 
-            {/* Visuele Grafiek Personeelsbeschikbaarheid per Dag (Recharts) */}
+            {/* Visuele Grafiek Personeelsbeschikbaarheid per Dag */}
             {showAvailabilityChart && (
               <StaffAvailabilityChart
-                employees={employees}
-                shifts={shifts}
+                employees={availPool}
+                shifts={availShifts}
                 availabilities={availabilities}
                 weekNumber={selectedManagerWeek}
                 onSelectEmployeeDetail={(emp, wk) => setSelectedAvailabilityDetail({ employee: emp, weekNumber: wk })}
               />
             )}
 
-            {/* Control Filters Area (Week wordt gekozen via de centrale Week Dropdown bovenaan) */}
+            {/* Control Filters Area */}
             <div className="bg-white p-4 rounded-3xl border-2 border-orange-100 shadow-sm flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5 flex-1">
                 {/* Search */}
                 <div className="w-full sm:w-56 relative">
                   <input
                     type="text"
-                    placeholder="Zoek medewerker..."
+                    placeholder={t('Zoek medewerker...', 'Search staff...')}
                     value={managerAvailSearch}
                     onChange={(e) => setManagerAvailSearch(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3.5 py-2 text-xs font-bold tracking-normal focus:outline-none focus:ring-2 focus:ring-orange-500"
@@ -4074,14 +4446,14 @@ export default function ManagerDashboard({
 
                 {/* Ingepland filter dropdown */}
                 <select
-                  aria-label="Filter beschikbaarheid op planningstatus"
+                  aria-label={t('Filter beschikbaarheid op planningstatus', 'Filter availability by schedule status')}
                   value={managerAvailScheduledFilter}
                   onChange={(e) => setManagerAvailScheduledFilter(e.target.value as any)}
                   className="w-full sm:w-auto bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none cursor-pointer"
                 >
-                  <option value="all">Alle ({allTeamStaff.length})</option>
-                  <option value="scheduled">Al Ingepland ({scheduledTeamCount})</option>
-                  <option value="unscheduled">Nog Niet Ingepland ({unscheduledTeamCount})</option>
+                  <option value="all">{t('Alle', 'All')} ({allTeamStaff.length})</option>
+                  <option value="scheduled">{t('Al Ingepland', 'Scheduled')} ({scheduledTeamCount})</option>
+                  <option value="unscheduled">{t('Nog Niet Ingepland', 'Unscheduled')} ({unscheduledTeamCount})</option>
                 </select>
 
                 {/* Statuut select */}
@@ -4090,11 +4462,11 @@ export default function ManagerDashboard({
                   onChange={(e) => setManagerAvailStatuutFilter(e.target.value as any)}
                   className="w-full sm:w-auto bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none cursor-pointer"
                 >
-                  <option value="all">Alle Statuten</option>
-                  <option value="Student">Student</option>
-                  <option value="Flexi">Flexi</option>
-                  <option value="Vast">Vast</option>
-                  <option value="Extra">Extra</option>
+                  <option value="all">{t('Alle Statuten', 'All Contracts')}</option>
+                  <option value="Student">{getStatuutLabel('Student', lang)}</option>
+                  <option value="Flexi">{getStatuutLabel('Flexi', lang)}</option>
+                  <option value="Vast">{getStatuutLabel('Vast', lang)}</option>
+                  <option value="Extra">{getStatuutLabel('Extra', lang)}</option>
                 </select>
 
                 {/* Experience select */}
@@ -4103,11 +4475,11 @@ export default function ManagerDashboard({
                   onChange={(e) => setManagerAvailExperienceFilter(e.target.value as any)}
                   className="w-full sm:w-auto bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none cursor-pointer"
                 >
-                  <option value="all">Alle Ervaring</option>
-                  <option value="Beginner">Beginner</option>
-                  <option value="Gemiddeld">Gemiddeld</option>
-                  <option value="Ervaren">Ervaren</option>
-                  <option value="Verantwoordelijke">Verantwoordelijke</option>
+                  <option value="all">{t('Alle Ervaring', 'All Experience')}</option>
+                  <option value="Beginner">{getExperienceLabel('Beginner', lang)}</option>
+                  <option value="Gemiddeld">{getExperienceLabel('Gemiddeld', lang)}</option>
+                  <option value="Ervaren">{getExperienceLabel('Ervaren', lang)}</option>
+                  <option value="Verantwoordelijke">{getExperienceLabel('Verantwoordelijke', lang)}</option>
                 </select>
 
                 {/* Sorteren per dag */}
@@ -4122,21 +4494,21 @@ export default function ManagerDashboard({
                     }
                   }}
                   className="w-full sm:w-auto bg-orange-50 border border-orange-300 text-orange-950 font-bold rounded-xl px-3 py-2 text-xs focus:outline-none cursor-pointer"
-                  title="Sorteer de beschikbaarheden per dag: wie beschikbaar is komt bovenaan, beginnende met de vaste werknemers"
+                  title={t('Sorteer beschikbaarheden per dag', 'Sort availability by day')}
                 >
-                  <option value="name">Sorteer: A-Z op naam</option>
-                  <option value="scheduled_first">✅ Al ingepland eerst</option>
-                  <option value="unscheduled_first">⏳ Nog niet ingepland eerst</option>
-                  {DAYS_OF_WEEK.map((d, dIdx) => (
+                  <option value="name">{t('Sorteer: A-Z op naam', 'Sort: A-Z by name')}</option>
+                  <option value="scheduled_first">✅ {t('Al ingepland eerst', 'Scheduled first')}</option>
+                  <option value="unscheduled_first">⏳ {t('Nog niet ingepland eerst', 'Unscheduled first')}</option>
+                  {localizedDaysOfWeek.map((d, dIdx) => (
                     <option key={dIdx} value={dIdx.toString()}>
-                      📅 {d} (Beschikbaar bovenaan, vaste eerst)
+                      📅 {d} ({t('Beschikbaar bovenaan, vaste eerst', 'Available top, permanent first')})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div className="text-xs font-bold text-slate-500">
-                Toont <span className="font-black text-slate-800">{filteredEmployees.length}</span> van {allTeamStaff.length} teamleden
+                {t('Toont', 'Showing')} <span className="font-black text-slate-800">{filteredEmployees.length}</span> {t('van', 'of')} {allTeamStaff.length} {t('teamleden', 'staff')}
               </div>
             </div>
 
@@ -4144,7 +4516,7 @@ export default function ManagerDashboard({
             <div className="md:hidden space-y-3">
               <div className="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-orange-100 shadow-2xs">
                 <span className="text-xs font-black text-slate-800">
-                  {DAYS_OF_WEEK[mobileAvailDayIdx]} • {getDayDateInfo(selectedManagerWeek, mobileAvailDayIdx).shortDate}
+                  {localizedDaysOfWeek[mobileAvailDayIdx]} • {getLocalizedDayDateInfo(selectedManagerWeek, mobileAvailDayIdx, lang).shortDate}
                 </span>
                 <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-xl">
                   <button
@@ -4154,7 +4526,7 @@ export default function ManagerDashboard({
                       mobileAvailMode === 'cards' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
                     }`}
                   >
-                    Dagkaarten
+                    {t('Dagkaarten', 'Day Cards')}
                   </button>
                   <button
                     type="button"
@@ -4163,7 +4535,7 @@ export default function ManagerDashboard({
                       mobileAvailMode === 'table' ? 'bg-orange-500 text-white shadow-2xs' : 'text-slate-600'
                     }`}
                   >
-                    Tabel
+                    {t('Tabel', 'Table')}
                   </button>
                 </div>
               </div>
@@ -4171,7 +4543,7 @@ export default function ManagerDashboard({
               {mobileAvailMode === 'cards' && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border border-orange-200 shadow-xs">
-                    {DAYS_SHORT_NL.map((dShort, idx) => {
+                    {localizedDaysShort.map((dShort, idx) => {
                       const availCount = filteredEmployees.filter(emp => {
                         const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                         const dAv = eff.availability?.days.find(d => d.day === idx);
@@ -4202,7 +4574,7 @@ export default function ManagerDashboard({
                     {filteredEmployees.map(emp => {
                       const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                       const dAvail = eff.availability?.days.find(d => d.day === mobileAvailDayIdx);
-                      const dayShifts = shifts.filter(
+                      const dayShifts = availShifts.filter(
                         s => s.employeeId === emp.id && s.day === mobileAvailDayIdx && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
                       );
                       const isPref = dAvail?.status === 'preferred';
@@ -4448,8 +4820,8 @@ export default function ManagerDashboard({
                         const effectiveResult = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                         const employeeAvail = effectiveResult.availability;
                         const isFromRecurring = effectiveResult.source === 'recurring';
-                        const empWeekShifts = shifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
+                        const empWeekShifts = availShifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availShifts);
                         const isScheduledThisWeek = empWeekShifts.length > 0;
                         
                         return (
@@ -4553,7 +4925,7 @@ export default function ManagerDashboard({
                             {/* Mon — Sun availability blocks */}
                             {Array.from({ length: 7 }).map((_, dayIdx) => {
                               const dayAvail = employeeAvail?.days.find(d => d.day === dayIdx);
-                              const dayEmpShifts = shifts.filter(s => s.employeeId === emp.id && s.day === dayIdx && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+                              const dayEmpShifts = availShifts.filter(s => s.employeeId === emp.id && s.day === dayIdx && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
                               const hasDayShift = dayEmpShifts.length > 0;
                               
                               let bgClass = 'bg-slate-50/50 text-slate-400';
@@ -4666,7 +5038,7 @@ export default function ManagerDashboard({
                                           setSelectedShift({
                                             isNew: true,
                                             employeeId: emp.id,
-                                            department: emp.department || 'zaal',
+                                            department: isKitchenMode ? 'keuken' : (emp.department || 'zaal'),
                                             weekNumber: selectedManagerWeek,
                                             day: dayIdx,
                                             startTime: dayAvail?.startTime || '17:00',
@@ -4699,8 +5071,10 @@ export default function ManagerDashboard({
               
               {/* Pagination/Filter helper message */}
               <div className="bg-slate-50 px-5 py-3 border-t border-orange-100 flex justify-between items-center text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                <span>Weergave: {filteredEmployees.length} van {employees.filter(e => e.id !== 'emp1').length} medewerkers</span>
-                <span>💡 Tip: Gebruik de filters bovenaan om snel per statuut & ervaring te coördineren.</span>
+                <span>
+                  {t('Weergave', 'Showing')}: {filteredEmployees.length} {t('van', 'of')} {allTeamStaff.length} {t('medewerkers', 'staff')}
+                </span>
+                <span>💡 {t('Tip: Gebruik de filters bovenaan om snel per statuut & ervaring te coördineren.', 'Tip: Use the filters above to coordinate by contract & experience.')}</span>
               </div>
             </div>
 
@@ -4714,44 +5088,52 @@ export default function ManagerDashboard({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-orange-100 pb-4">
             <div>
               <h2 className="text-xl font-black text-slate-800 font-sans tracking-tight uppercase flex items-center gap-2">
-                <span>Ruilverzoeken & Openstaande Shiften</span>
-                {swapRequests.filter(r => r.status === 'pending').length > 0 && (
+                <span>
+                  {isKitchenMode
+                    ? t('Keuken • Ruilverzoeken & Openstaande Shiften', 'Kitchen • Swaps & Open Shifts')
+                    : t('Ruilverzoeken & Openstaande Shiften', 'Swaps & Open Shifts')}
+                </span>
+                {scopedSwapRequests.filter(r => r.status === 'pending').length > 0 && (
                   <span className="text-xs bg-orange-500 text-white px-2.5 py-0.5 rounded-full font-black">
-                    {swapRequests.filter(r => r.status === 'pending').length} open
+                    {scopedSwapRequests.filter(r => r.status === 'pending').length} open
                   </span>
                 )}
               </h2>
-              <p className="text-xs text-slate-500">Beheer openstaande shiften waarop teamleden kunnen intekenen en keur onderlinge ruilverzoeken goed.</p>
+              <p className="text-xs text-slate-500">
+                {isKitchenMode
+                  ? t('Beheer openstaande keukendiensten waarop keukenteamleden kunnen intekenen en keur onderlinge ruilverzoeken goed.', 'Manage open kitchen shifts and approve kitchen team swap requests.')
+                  : t('Beheer openstaande shiften waarop teamleden kunnen intekenen en keur onderlinge ruilverzoeken goed.', 'Manage open shifts for staff sign-up and approve peer swap requests.')}
+              </p>
             </div>
           </div>
 
           {/* SECTION A: OPENSTAANDE SHIFTEN MET INTEKENINGEN */}
           {(() => {
-            const openShifts = swapRequests.filter(r => r.isOpenShift || r.requesterId === 'beheerder');
+            const openShifts = scopedSwapRequests.filter(r => r.isOpenShift || r.requesterId === 'beheerder');
             const pendingOpenShifts = openShifts.filter(r => r.status === 'pending');
             return (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
-                    <span>📢 Openstaande Shiften voor Intekening</span>
+                    <span>📢 {t('Openstaande Shiften voor Intekening', 'Open Shifts for Sign-up')}</span>
                     <span className="text-[11px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-200">
-                      {pendingOpenShifts.length} actief
+                      {pendingOpenShifts.length} {t('actief', 'active')}
                     </span>
                   </h3>
-                  <span className="text-[11px] text-slate-500 font-medium">Kandidaten kunnen hierop solliciteren via het Ruilbord in hun portaal</span>
+                  <span className="text-[11px] text-slate-500 font-medium">{t('Kandidaten kunnen hierop solliciteren via het Ruilbord in hun portaal', 'Candidates can sign up via the Swap Board in their portal')}</span>
                 </div>
 
                 {pendingOpenShifts.length === 0 ? (
                   <div className="bg-amber-50/50 border-2 border-dashed border-amber-200 rounded-3xl p-6 text-center text-xs text-slate-600 space-y-1.5">
-                    <p className="font-bold text-slate-800">Geen actieve openstaande shiften</p>
+                    <p className="font-bold text-slate-800">{t('Geen actieve openstaande shiften', 'No active open shifts')}</p>
                     <p className="text-[11px] text-slate-500">
-                      Wil je een dienst openstellen zodat medewerkers kunnen intekenen? Klik op een dienst in het rooster en kies <strong>"📢 Openstellen voor Intekening"</strong> of klik rechtsboven op <strong>"Nieuwe Openstaande Shift +"</strong>.
+                      {t('Wil je een dienst openstellen zodat medewerkers kunnen intekenen? Klik op een dienst in het rooster of gebruik het actiemenu.', 'Want to open a shift for staff sign-up? Click a shift on the schedule or use the Actions Menu.')}
                     </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {pendingOpenShifts.map((req) => {
-                      const shift = shifts.find(s => s.id === req.shiftId);
+                      const shift = scopedShifts.find(s => s.id === req.shiftId);
                       if (!shift) return null;
                       const originalEmp = employees.find(e => e.id === shift.employeeId);
                       const candidates = req.candidates || [];
@@ -4876,27 +5258,27 @@ export default function ManagerDashboard({
 
           {/* SECTION B: ONDERLINGE RUILVERZOEKEN TUSSEN MEDEWERKERS */}
           {(() => {
-            const peerSwaps = swapRequests.filter(r => !r.isOpenShift && r.requesterId !== 'beheerder');
+            const peerSwaps = scopedSwapRequests.filter(r => !r.isOpenShift && r.requesterId !== 'beheerder');
             return (
               <div className="space-y-3 pt-4 border-t-2 border-slate-100">
                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
-                  <span>🔄 Onderlinge Ruilverzoeken tussen Collega's</span>
+                  <span>🔄 {t("Onderlinge Ruilverzoeken tussen Collega's", 'Peer Shift Swap Requests')}</span>
                   <span className="text-[11px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
-                    {peerSwaps.length} totaal
+                    {peerSwaps.length} {t('totaal', 'total')}
                   </span>
                 </h3>
 
                 {peerSwaps.length === 0 ? (
                   <div className="bg-white p-8 text-center rounded-2xl border border-slate-200 shadow-2xs space-y-2">
                     <Check size={20} className="text-emerald-500 mx-auto" />
-                    <h4 className="font-bold text-xs text-slate-700">Geen openstaande onderlinge verzoeken</h4>
-                    <p className="text-[11px] text-slate-400">Alle onderlinge ruilingen zijn momenteel verwerkt.</p>
+                    <h4 className="font-bold text-xs text-slate-700">{t('Geen openstaande onderlinge verzoeken', 'No pending peer swap requests')}</h4>
+                    <p className="text-[11px] text-slate-400">{t('Alle onderlinge ruilingen zijn momenteel verwerkt.', 'All peer swap requests have been processed.')}</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {peerSwaps.map((req) => {
                       const requester = employees.find(e => e.id === req.requesterId);
-                      const shift = shifts.find(s => s.id === req.shiftId);
+                      const shift = scopedShifts.find(s => s.id === req.shiftId);
                       const targetEmp = req.targetEmployeeId ? employees.find(e => e.id === req.targetEmployeeId) : null;
                       
                       if (!requester || !shift) return null;
@@ -5001,18 +5383,46 @@ export default function ManagerDashboard({
             <div>
               <h3 className="font-extrabold text-sm text-slate-850 flex items-center gap-2 uppercase tracking-tight">
                 <Megaphone size={16} className="text-orange-500 shrink-0" />
-                <span>Nieuw bericht plaatsen</span>
+                <span>
+                  {isKitchenMode
+                    ? t('Nieuw keukenbericht plaatsen', 'Post Kitchen Notice')
+                    : t('Nieuw bericht plaatsen', 'Post New Notice')}
+                </span>
               </h3>
-              <p className="text-xs text-slate-500 font-medium">Medewerkers zien dit direct opvallend op hun startscherm.</p>
+              <p className="text-xs text-slate-500 font-medium">
+                {isKitchenMode
+                  ? t('Enkel keukenpersoneel ziet keukenberichten in hun keukenoverzicht.', 'Only kitchen staff see kitchen notices in their kitchen view.')
+                  : t('Medewerkers zien dit direct opvallend op hun startscherm.', 'Staff see this prominently on their home portal.')}
+              </p>
             </div>
 
             <form onSubmit={handleCreateNotice} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Titel</label>
+                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Afdeling', 'Department')}</label>
+                {isKitchenMode ? (
+                  <div className="w-full bg-amber-50 border-2 border-amber-200 text-amber-950 rounded-xl px-3.5 py-2.5 text-xs font-black flex items-center justify-between">
+                    <span>🍳 {t('Enkel Keukenpersoneel', 'Kitchen Staff Only')}</span>
+                    <span className="text-[10px] font-bold text-amber-700 uppercase">{t('Gefilterd', 'Filtered')}</span>
+                  </div>
+                ) : (
+                  <select
+                    value={newNotice.department}
+                    onChange={(e) => setNewNotice({ ...newNotice, department: e.target.value as Department | 'all' })}
+                    className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-black uppercase focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
+                  >
+                    <option value="all">🌐 {t('Alle afdelingen (Zaal + Keuken)', 'All Departments (Floor + Kitchen)')}</option>
+                    <option value="zaal">🍽️ {t('Enkel Zaal', 'Floor Only')}</option>
+                    <option value="keuken">🍳 {t('Enkel Keuken', 'Kitchen Only')}</option>
+                  </select>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Titel', 'Title')}</label>
                 <input
                   type="text"
                   required
-                  placeholder="Bijv. Gewijzigde sluitdiensttijden"
+                  placeholder={isKitchenMode ? t('Bijv. Nieuwe mise-en-place afspraken', 'E.g. Updated kitchen prep schedule') : t('Bijv. Gewijzigde sluitdiensttijden', 'E.g. Updated closing hours')}
                   value={newNotice.title}
                   onChange={(e) => setNewNotice({ ...newNotice, title: e.target.value })}
                   className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 placeholder-slate-400 rounded-xl px-3.5 py-2.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500"
@@ -5020,25 +5430,25 @@ export default function ManagerDashboard({
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Categorie</label>
+                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Categorie', 'Category')}</label>
                 <select
                   value={newNotice.category}
                   onChange={(e) => setNewNotice({ ...newNotice, category: e.target.value as any })}
                   className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-black uppercase focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
-                  <option value="planning">Planningsupdate 📅</option>
-                  <option value="wijziging">Belangrijke Wijziging 🔄</option>
-                  <option value="belangrijk">Urgent / Belangrijk ⚠️</option>
-                  <option value="algemeen">Algemeen 💬</option>
+                  <option value="planning">{t('Planningsupdate 📅', 'Schedule Update 📅')}</option>
+                  <option value="wijziging">{t('Belangrijke Wijziging 🔄', 'Important Change 🔄')}</option>
+                  <option value="belangrijk">{t('Urgent / Belangrijk ⚠️', 'Urgent / Important ⚠️')}</option>
+                  <option value="algemeen">{t('Algemeen 💬', 'General 💬')}</option>
                 </select>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Inhoud mededeling</label>
+                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Inhoud mededeling', 'Notice Content')}</label>
                 <textarea
                   required
                   rows={4}
-                  placeholder="Type hier je mededeling voor het team..."
+                  placeholder={t('Type hier je mededeling voor het team...', 'Write your message for the team...')}
                   value={newNotice.content}
                   onChange={(e) => setNewNotice({ ...newNotice, content: e.target.value })}
                   className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 placeholder-slate-400 rounded-xl px-3.5 py-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none"
@@ -5049,31 +5459,45 @@ export default function ManagerDashboard({
                 type="submit"
                 className="w-full py-3 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg transition duration-150 active:scale-95 cursor-pointer"
               >
-                Groepsbericht Verzenden +
+                {isKitchenMode
+                  ? t('Keukenbericht Verzenden +', 'Post Kitchen Notice +')
+                  : t('Groepsbericht Verzenden +', 'Post Group Notice +')}
               </button>
             </form>
           </div>
 
           {/* Active Notices list */}
           <div className="md:col-span-2 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">Actieve Berichten op het Personeelspaneel</h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
+                  {isKitchenMode
+                    ? t('Actieve Keukenberichten', 'Active Kitchen Notices')
+                    : t('Actieve Berichten op het Personeelspaneel', 'Active Notices on Staff Portal')}
+                </h3>
+                <p className="text-[11px] text-slate-400 font-medium">
+                  🕒 {t('Berichten van 2 weken oud worden automatisch verwijderd.', 'Notices 2 weeks old are automatically removed.')}
+                </p>
+              </div>
               <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-                {notices.length} {notices.length === 1 ? 'bericht' : 'berichten'}
+                {scopedNotices.length} {scopedNotices.length === 1 ? t('bericht', 'notice') : t('berichten', 'notices')}
               </span>
             </div>
             
             <div className="space-y-4">
-              {notices.length === 0 ? (
+              {scopedNotices.length === 0 ? (
                 <div className="bg-white p-8 text-center rounded-3xl border-2 border-dashed border-orange-200 text-slate-400 text-xs font-bold uppercase">
-                  Er zijn momenteel geen actieve mededelingen.
+                  {isKitchenMode
+                    ? t('Er zijn momenteel geen keukenspecifieke mededelingen.', 'There are currently no kitchen-specific notices.')
+                    : t('Er zijn momenteel geen actieve mededelingen.', 'There are currently no active notices.')}
                 </div>
               ) : (
-                notices.map((not) => {
+                scopedNotices.map((not) => {
                   const replyText = managerNoticeReplyText[not.id] || '';
                   const totalComments = not.comments?.length || 0;
                   const reactions = not.reactions || {};
                   const reactionEntries = Object.entries(reactions).filter(([_, users]) => users.length > 0);
+                  const resolvedDept = resolveNoticeDepartment(not, shifts, employees);
 
                   return (
                     <div key={not.id} className="bg-white p-5 rounded-3xl shadow-sm border-2 border-orange-100 space-y-4 relative">
@@ -5084,10 +5508,25 @@ export default function ManagerDashboard({
                           not.category === 'belangrijk' ? 'bg-rose-500' : 'bg-slate-400'
                         }`} />
                         <div className="space-y-2 flex-1">
-                          <div className="flex items-center justify-between">
-                            <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border border-current ${CATEGORY_COLORS[not.category]}`}>
-                              {not.category}
-                            </span>
+                          <div className="flex items-center justify-between flex-wrap gap-1.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border border-current ${CATEGORY_COLORS[not.category]}`}>
+                                {getNoticeCategoryLabel(not.category, lang)}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
+                                resolvedDept === 'keuken'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : resolvedDept === 'zaal'
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}>
+                                {resolvedDept === 'keuken'
+                                  ? `🍳 ${t('Keuken', 'Kitchen')}`
+                                  : resolvedDept === 'zaal'
+                                    ? `🍽️ ${t('Zaal', 'Floor')}`
+                                    : `🌐 ${t('Alle', 'All')}`}
+                              </span>
+                            </div>
                             <div className="flex items-center gap-2">
                               <span className="text-[10px] text-slate-400 font-bold uppercase">{not.date}</span>
 
@@ -5262,8 +5701,16 @@ export default function ManagerDashboard({
         <div className="space-y-4 font-sans">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-xl font-black text-slate-800 tracking-tight">Team Overzicht</h2>
-              <p className="text-xs text-slate-500 font-medium">Beheer medewerkers, contactgegevens, rechten en pincodes.</p>
+              <h2 className="text-xl font-black text-slate-800 tracking-tight">
+                {isKitchenMode
+                  ? t('Keukenteam Overzicht', 'Kitchen Team Overview')
+                  : t('Team Overzicht', 'Team Overview')}
+              </h2>
+              <p className="text-xs text-slate-500 font-medium">
+                {isKitchenMode
+                  ? t('Beheer keukenpersoneel, contactgegevens en pincodes.', 'Manage kitchen staff, contact details, and PIN codes.')
+                  : t('Beheer medewerkers, contactgegevens, rechten en pincodes.', 'Manage staff members, contact details, roles, and PIN codes.')}
+              </p>
             </div>
             
             <div className="flex flex-wrap items-center gap-2">
@@ -5271,10 +5718,10 @@ export default function ManagerDashboard({
                 type="button"
                 onClick={() => setShowExcelSyncModal(true)}
                 className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-                title="Personeel importeren of exporteren via Excel"
+                title={t('Personeel importeren of exporteren via Excel', 'Import or export staff via Excel')}
               >
                 <FileSpreadsheet size={15} />
-                <span>Excel Beheer</span>
+                <span>{t('Excel Beheer', 'Excel Sync')}</span>
               </button>
 
               <button
@@ -5282,7 +5729,7 @@ export default function ManagerDashboard({
                 onClick={() => {
                   setNewEmp({
                     name: '',
-                    department: 'zaal',
+                    department: isKitchenMode ? 'keuken' : 'zaal',
                     statuut: 'Student',
                     experience: 'Beginner',
                     role: 'medewerker',
@@ -5298,7 +5745,7 @@ export default function ManagerDashboard({
                 className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
               >
                 <UserPlus size={15} />
-                <span>Nieuw Teamlid</span>
+                <span>{isKitchenMode ? t('Nieuw Keukenlid', 'New Kitchen Staff') : t('Nieuw Teamlid', 'New Team Member')}</span>
               </button>
             </div>
           </div>
@@ -5312,10 +5759,10 @@ export default function ManagerDashboard({
                 </div>
                 <div>
                   <h3 className="text-xs font-black uppercase tracking-tight text-amber-950">
-                    Actieve Beheerders met Dashboard-Toegang
+                    {t('Actieve Beheerders met Dashboard-Toegang', 'Active Managers with Dashboard Access')}
                   </h3>
                   <p className="text-[11px] text-amber-900 font-medium">
-                    Deze personen kunnen inloggen op het Beheerdersdashboard met hun naam/e-mail en persoonlijke PIN.
+                    {t('Deze personen kunnen inloggen op het Beheerdersdashboard met hun naam/e-mail en persoonlijke PIN.', 'These managers can log into the Manager Dashboard with their name/email and personal PIN.')}
                   </p>
                 </div>
               </div>
@@ -5336,8 +5783,8 @@ export default function ManagerDashboard({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {sortEmployeesByFirstName(deduplicateEmployees(employees)).map((emp) => {
-              const empShifts = shifts.filter(s => s.employeeId === emp.id);
+            {sortEmployeesByFirstName(deduplicateEmployees(isKitchenMode ? scopedEmployees : employees)).map((emp) => {
+              const empShifts = scopedShifts.filter(s => s.employeeId === emp.id);
               const publishedShifts = empShifts.filter(s => s.status === 'published');
               const publishedCount = publishedShifts.length;
               const unconfirmedCount = publishedShifts.filter(s => !s.acknowledged).length;
@@ -5678,7 +6125,7 @@ export default function ManagerDashboard({
                               ) : null}
                               {renderExperienceBadge(emp.experience)}
                               {(() => {
-                                const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, shifts);
+                                const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, scopedShifts);
                                 const compliance = checkWeeklyHoursCompliance(emp, empHours);
                                 if (compliance.isOvertime) {
                                   return (
@@ -5880,29 +6327,38 @@ export default function ManagerDashboard({
               );
             })}
 
-            {employees.filter(e => e.id !== 'emp1').length === 0 && (
+            {(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length === 0 && (
               <div className="col-span-full bg-white rounded-3xl p-10 text-center border-2 border-dashed border-orange-200 shadow-sm space-y-3">
                 <div className="w-14 h-14 bg-orange-50 text-orange-600 rounded-2xl mx-auto flex items-center justify-center border border-orange-200">
                   <Users size={28} />
                 </div>
-                <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Geen personeelsleden geregistreerd</h3>
+                <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">
+                  {isKitchenMode
+                    ? t('Geen keukenpersoneel geregistreerd', 'No kitchen staff registered')
+                    : t('Geen personeelsleden geregistreerd', 'No staff members registered')}
+                </h3>
                 <p className="text-xs text-slate-500 font-semibold max-w-md mx-auto">
-                  Er zijn momenteel geen medewerkers in het systeem. Klik hierboven op <strong className="text-orange-600">"Nieuw Teamlid +"</strong> of gebruik <strong className="text-orange-600">"Excel Beheer (.xlsx / .csv)"</strong> om uw team in bulk in te laden.
+                  {isKitchenMode
+                    ? t('Er staan nog geen keukenmedewerkers in het systeem. Klik hieronder om een keukenmedewerker toe te voegen.', 'There are no kitchen staff members yet. Click below to add kitchen staff.')
+                    : t('Er zijn momenteel geen medewerkers in het systeem. Klik hieronder op "Teamlid Toevoegen" of importeer via Excel.', 'There are currently no staff members in the system. Click below to add staff or import via Excel.')}
                 </p>
                 <div className="pt-2 flex justify-center gap-3">
                   <button
                     type="button"
-                    onClick={() => setShowEmployeeModal(true)}
+                    onClick={() => {
+                      setNewEmp(prev => ({ ...prev, department: isKitchenMode ? 'keuken' : prev.department }));
+                      setShowEmployeeModal(true);
+                    }}
                     className="px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition cursor-pointer"
                   >
-                    + Teamlid Toevoegen
+                    + {isKitchenMode ? t('Keukenlid Toevoegen', 'Add Kitchen Staff') : t('Teamlid Toevoegen', 'Add Team Member')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowExcelSyncModal(true)}
                     className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black uppercase tracking-tight rounded-xl transition border border-slate-200 cursor-pointer"
                   >
-                    📊 Excel Importeren
+                    📊 {t('Excel Importeren', 'Import Excel')}
                   </button>
                 </div>
               </div>
@@ -5953,18 +6409,18 @@ export default function ManagerDashboard({
 
           {urenSubView === 'dagoverzicht' ? (
             <ManagerDailyWorkedHoursOverview
-              employees={employees}
-              shifts={shifts}
-              workedHours={workedHours}
+              employees={isKitchenMode ? scopedEmployees : employees}
+              shifts={scopedShifts}
+              workedHours={isKitchenMode ? workedHours.filter(w => w.department === 'keuken') : workedHours}
               initialWeekNumber={selectedManagerWeek}
               onSaveWorkedHours={onSaveWorkedHours}
               onDeleteWorkedHours={onDeleteWorkedHours}
             />
           ) : urenSubView === 'vier_weken' ? (
             <StaffWorkedHoursPast4WeeksChart
-              employees={employees}
-              shifts={shifts}
-              workedHours={workedHours}
+              employees={isKitchenMode ? scopedEmployees : employees}
+              shifts={scopedShifts}
+              workedHours={isKitchenMode ? workedHours.filter(w => w.department === 'keuken') : workedHours}
               defaultReferenceWeek={selectedManagerWeek}
             />
           ) : (
@@ -5988,21 +6444,23 @@ export default function ManagerDashboard({
         const targetWk = managerAvailTargetWeek;
         const meta = getWeekMeta(targetWk);
 
-        const setAllDaysStatus = (status: DayAvailability['status'], startTime = 'Open', endTime = 'Sluit') => {
+        const setAllDaysStatus = (status: DayAvailability['status'], startTime?: string, endTime?: string) => {
+          const isSpecial = targetWk === SPECIAL_DAYS_WEEK_NUMBER && !managerAvailIsRecurring;
           setManagerAvailDays(Array.from({ length: 7 }, (_, i) => ({
             day: i,
             status,
-            startTime: status !== 'unavailable' ? startTime : undefined,
-            endTime: status !== 'unavailable' ? endTime : undefined,
+            startTime: status !== 'unavailable' ? (startTime || getOpenOptionLabel(i, isSpecial)) : undefined,
+            endTime: status !== 'unavailable' ? (endTime || getSluitOptionLabel(i, isSpecial)) : undefined,
             notes: ''
           })));
         };
 
         const setWeekendAvailable = () => {
+          const isSpecial = targetWk === SPECIAL_DAYS_WEEK_NUMBER && !managerAvailIsRecurring;
           setManagerAvailDays(prev => prev.map(d => {
             // 4 = Vrijdag, 5 = Zaterdag, 6 = Zondag
             if (d.day >= 4) {
-              return { ...d, status: 'available', startTime: '16:00', endTime: 'Sluit' };
+              return { ...d, status: 'available', startTime: '16:00', endTime: getSluitOptionLabel(d.day, isSpecial) };
             }
             return { ...d, status: 'unavailable', startTime: undefined, endTime: undefined };
           }));
@@ -6059,9 +6517,9 @@ export default function ManagerDashboard({
                       }}
                       className="w-full bg-white border-2 border-orange-300 text-slate-800 font-black rounded-xl px-3 py-2 text-xs uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer shadow-xs"
                     >
-                      {sortEmployeesByFirstName(deduplicateEmployees(employees.filter(e => e.id !== 'emp1'))).map(emp => (
+                      {sortEmployeesByFirstName(deduplicateEmployees((isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'emp1'))).map(emp => (
                         <option key={emp.id} value={emp.id}>
-                          {emp.name} ({emp.statuut} • {emp.department === 'keuken' ? 'Keuken' : 'Zaal'})
+                          {emp.name} ({emp.statuut} • {emp.department === 'keuken' ? t('Keuken', 'Kitchen') : t('Zaal', 'Floor')})
                         </option>
                       ))}
                     </select>
@@ -6160,13 +6618,14 @@ export default function ManagerDashboard({
                   <button
                     type="button"
                     onClick={() => {
+                      const isSpecial = targetWk === SPECIAL_DAYS_WEEK_NUMBER && !managerAvailIsRecurring;
                       setManagerAvailDays(prev => prev.map(d => {
                         const isFriSat = d.day === 4 || d.day === 5;
                         return {
                           ...d,
                           status: isFriSat ? 'available' : 'unavailable',
                           startTime: isFriSat ? '18:00' : undefined,
-                          endTime: isFriSat ? 'Sluit' : undefined
+                          endTime: isFriSat ? getSluitOptionLabel(d.day, isSpecial) : undefined
                         };
                       }));
                     }}
@@ -6183,7 +6642,7 @@ export default function ManagerDashboard({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAllDaysStatus('available', 'Open', 'Sluit')}
+                    onClick={() => setAllDaysStatus('available')}
                     className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10.5px] font-black uppercase transition cursor-pointer"
                   >
                     ✓ Alles Beschikbaar (Open-Sluit)
@@ -6214,10 +6673,13 @@ export default function ManagerDashboard({
                     const dayData = managerAvailDays.find(d => d.day === dIdx) || {
                       day: dIdx,
                       status: 'available' as const,
-                      startTime: 'Open',
-                      endTime: 'Sluit',
+                      startTime: getOpenOptionLabel(dIdx, isSpecial),
+                      endTime: getSluitOptionLabel(dIdx, isSpecial),
                       notes: ''
                     };
+                    const targetDept: Department = isKitchenMode || targetEmp?.department === 'keuken' ? 'keuken' : 'zaal';
+                    const dayBeginOpts = isSpecial ? getSpecialDayBeginTimes(dIdx, targetDept) : getBeginTimes(dIdx, targetDept);
+                    const dayEndOpts = isSpecial ? getSpecialDayEndTimes(dIdx, dayData.startTime) : getEndTimes(dIdx, dayData.startTime);
 
                     return (
                       <div
@@ -6250,8 +6712,8 @@ export default function ManagerDashboard({
                               type="button"
                               onClick={() => updateDayField(dIdx, { 
                                 status: 'available', 
-                                startTime: dayData.startTime || 'Open', 
-                                endTime: dayData.endTime || 'Sluit' 
+                                startTime: dayData.startTime || getOpenOptionLabel(dIdx, isSpecial), 
+                                endTime: dayData.endTime || getSluitOptionLabel(dIdx, isSpecial) 
                               })}
                               className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer border ${
                                 dayData.status === 'available'
@@ -6265,8 +6727,8 @@ export default function ManagerDashboard({
                               type="button"
                               onClick={() => updateDayField(dIdx, { 
                                 status: 'preferred', 
-                                startTime: dayData.startTime || 'Open', 
-                                endTime: dayData.endTime || 'Sluit' 
+                                startTime: dayData.startTime || getOpenOptionLabel(dIdx, isSpecial), 
+                                endTime: dayData.endTime || getSluitOptionLabel(dIdx, isSpecial) 
                               })}
                               className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer border ${
                                 dayData.status === 'preferred'
@@ -6295,22 +6757,60 @@ export default function ManagerDashboard({
 
                           {/* Time fields (only for available/preferred) */}
                           {dayData.status !== 'unavailable' ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={dayData.startTime || ''}
-                                onChange={(e) => updateDayField(dIdx, { startTime: e.target.value })}
-                                placeholder="Van (16:00)"
-                                className="w-24 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
-                              />
-                              <span className="text-slate-400 font-bold">-</span>
-                              <input
-                                type="text"
-                                value={dayData.endTime || ''}
-                                onChange={(e) => updateDayField(dIdx, { endTime: e.target.value })}
-                                placeholder="Tot (23:00)"
-                                className="w-24 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
-                              />
+                            <div className="space-y-1.5">
+                              {targetDept === 'keuken' && (
+                                <div className="flex items-center gap-1 flex-wrap justify-end">
+                                  {dayBeginOpts.map(opt => {
+                                    const active = (dayData.startTime || '') === opt;
+                                    const lbl = opt.toLowerCase().startsWith('open')
+                                      ? t('Hele dag', 'Whole day')
+                                      : formatShiftTimeDisplay(opt, lang);
+                                    return (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        onClick={() => updateDayField(dIdx, { startTime: opt })}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-black border transition cursor-pointer ${
+                                          active
+                                            ? 'bg-amber-500 text-white border-amber-600'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                                        }`}
+                                      >
+                                        {lbl}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  list={`mgr_avail_start_${dIdx}`}
+                                  value={dayData.startTime || ''}
+                                  onChange={(e) => updateDayField(dIdx, { startTime: e.target.value })}
+                                  placeholder={`Van (${getOpenOptionLabel(dIdx, isSpecial)})`}
+                                  className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
+                                />
+                                <datalist id={`mgr_avail_start_${dIdx}`}>
+                                  {dayBeginOpts.map(opt => (
+                                    <option key={opt} value={opt} />
+                                  ))}
+                                </datalist>
+                                <span className="text-slate-400 font-bold">-</span>
+                                <input
+                                  type="text"
+                                  list={`mgr_avail_end_${dIdx}`}
+                                  value={dayData.endTime || ''}
+                                  onChange={(e) => updateDayField(dIdx, { endTime: e.target.value })}
+                                  placeholder={`Tot (${getSluitOptionLabel(dIdx, isSpecial)})`}
+                                  className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
+                                />
+                                <datalist id={`mgr_avail_end_${dIdx}`}>
+                                  {dayEndOpts.map(opt => (
+                                    <option key={opt} value={opt} />
+                                  ))}
+                                </datalist>
+                              </div>
                             </div>
                           ) : (
                             <div className="text-xs text-rose-600 font-bold italic px-2">
@@ -6580,8 +7080,8 @@ export default function ManagerDashboard({
         const currentShiftValidation = selectedShift.employeeId && selectedShift.startTime && selectedShift.endTime && selectedShift.day !== undefined
           ? validateMinorShift(
               currentAssignedEmp,
-              { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day },
-              shifts.filter(s => s.weekNumber === modalWeekNumber),
+              { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day, weekNumber: modalWeekNumber },
+              scopedShifts.filter(s => s.weekNumber === modalWeekNumber),
               selectedShift.id
             )
           : { valid: true, isMinor: false, age: null, shiftHours: 0, error: undefined };
@@ -6590,25 +7090,27 @@ export default function ManagerDashboard({
         const activeErrorMessage = currentShiftValidation.error || shiftValidationError;
 
         // Urenberekening voor deze dienst & week om overwerk (>45u) en contractnorm (<42u) live te bewaken
-        const otherShiftsInWeek = shifts.filter(s =>
+        const otherShiftsInWeek = scopedShifts.filter(s =>
           s.employeeId === currentAssignedEmp?.id &&
           (s.weekNumber || CURRENT_WEEK_NUMBER) === modalWeekNumber &&
           s.id !== selectedShift.id
         );
         const existingWeekHours = Math.round(
-          otherShiftsInWeek.reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes), 0) * 10
+          otherShiftsInWeek.reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? modalWeekNumber), 0) * 10
         ) / 10;
         const currentShiftDuration = calculateShiftDurationHours(
           selectedShift.startTime || '17:00',
           selectedShift.endTime || '01:00',
           selectedShift.day !== undefined ? selectedShift.day : 0,
-          selectedShift.notes
+          selectedShift.notes,
+          modalWeekNumber
         );
         const shiftTiming = getShiftTimingDetails({
           startTime: selectedShift.startTime || '17:00',
           endTime: selectedShift.endTime || '01:00',
           day: selectedShift.day !== undefined ? selectedShift.day : 0,
-          notes: selectedShift.notes
+          notes: selectedShift.notes,
+          weekNumber: modalWeekNumber
         });
         const projectedWeekHours = Math.round((existingWeekHours + currentShiftDuration) * 10) / 10;
         const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours);
@@ -6732,7 +7234,12 @@ export default function ManagerDashboard({
                     onChange={(e) => {
                       const newWeek = parseInt(e.target.value);
                       setShiftValidationError(null);
-                      setSelectedShift({ ...selectedShift, weekNumber: newWeek });
+                      const isOpen = Boolean(selectedShift.isOpenShift || selectedShift.employeeId === 'open_shift');
+                      setSelectedShift({
+                        ...selectedShift,
+                        weekNumber: newWeek,
+                        ...(selectedShift.isNew && !isOpen ? { status: getDefaultNewShiftStatus(newWeek) } : {})
+                      });
                     }}
                     className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-bold cursor-pointer"
                   >
@@ -6749,8 +7256,8 @@ export default function ManagerDashboard({
                   const modalContinuityCandidates = getDayContinuityCandidates(
                     currentDayIndex,
                     modalWeekNumber,
-                    employees,
-                    shifts,
+                    isKitchenMode ? scopedEmployees : employees,
+                    scopedShifts,
                     availabilities
                   );
                   if (modalContinuityCandidates.length === 0) return null;
@@ -6838,18 +7345,18 @@ export default function ManagerDashboard({
                       <option value="open_shift" className="font-black text-amber-900 bg-amber-100">
                         📢 OPEN DIENST (Zelf inplannen door medewerkers)
                       </option>
-                      {sortEmployeesByFirstName(employees).map(e => {
+                      {sortEmployeesByFirstName(isKitchenMode ? scopedEmployees : employees).map(e => {
                         const isContinuityCandidate = getDayContinuityCandidates(
                           currentDayIndex,
                           modalWeekNumber,
                           [e],
-                          shifts,
+                          scopedShifts,
                           availabilities
                         ).length > 0;
 
                         return (
                           <option key={e.id} value={e.id}>
-                            {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.department === 'keuken' ? 'Keuken' : 'Zaal'} - {e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                            {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.department === 'keuken' ? t('Keuken', 'Kitchen') : t('Zaal', 'Floor')} - {e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
                           </option>
                         );
                       })}
@@ -6857,16 +7364,22 @@ export default function ManagerDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-600">Afdeling (Tabblad)</label>
-                    <select
-                      required
-                      value={selectedShift.department || 'zaal'}
-                      onChange={(e) => setSelectedShift({ ...selectedShift, department: e.target.value as Department })}
-                      className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
-                    >
-                      <option value="zaal">🍽️ Zaal (IDM Zaal)</option>
-                      <option value="keuken">🍳 Keuken (IDM Keuken)</option>
-                    </select>
+                    <label className="text-xs font-bold text-slate-600">{t('Afdeling', 'Department')}</label>
+                    {isKitchenMode ? (
+                      <div className="w-full bg-amber-50 border border-amber-200 text-amber-950 rounded-xl px-3 py-2 text-xs font-black">
+                        🍳 {t('Keuken (IDM Keuken)', 'Kitchen (IDM Kitchen)')}
+                      </div>
+                    ) : (
+                      <select
+                        required
+                        value={selectedShift.department || 'zaal'}
+                        onChange={(e) => setSelectedShift({ ...selectedShift, department: e.target.value as Department })}
+                        className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
+                      >
+                        <option value="zaal">🍽️ Zaal (IDM Zaal)</option>
+                        <option value="keuken">🍳 Keuken (IDM Keuken)</option>
+                      </select>
+                    )}
                   </div>
                 </div>
 
@@ -6919,11 +7432,16 @@ export default function ManagerDashboard({
                     weekNumber: modalWeekNumber,
                     startTime: selectedShift.startTime || '12:00',
                     endTime: selectedShift.endTime || '20:00',
-                    department: selectedShift.department || 'zaal',
+                    department: isKitchenMode ? 'keuken' : (selectedShift.department || 'zaal'),
                     acknowledged: false,
                     status: 'published'
                   };
-                  const eligibleStaff = findAvailableUnscheduledStaffForShift(candidateShift, employees, shifts, availabilities);
+                  const eligibleStaff = findAvailableUnscheduledStaffForShift(
+                    candidateShift,
+                    isKitchenMode ? scopedEmployees : employees,
+                    scopedShifts,
+                    availabilities
+                  );
 
                   return (
                     <div className="bg-emerald-50/90 border border-emerald-300 rounded-2xl p-3 text-xs space-y-2 animate-in fade-in">
@@ -6989,16 +7507,27 @@ export default function ManagerDashboard({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-600">Dienststatus</label>
+                    <label className="text-xs font-bold text-slate-600">{t('Dienststatus', 'Shift Status')}</label>
                     <select
                       required
                       value={selectedShift.status || 'draft'}
                       onChange={(e) => setSelectedShift({ ...selectedShift, status: e.target.value as any })}
                       className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     >
-                      <option value="draft">Ontwerp (Geheim)</option>
-                      <option value="published">Gepubliceerd (Zichtbaar)</option>
+                      <option value="draft">{t('Ontwerp (Geheim)', 'Draft (Hidden)')}</option>
+                      <option value="published">{t('Gepubliceerd (Zichtbaar)', 'Published (Visible)')}</option>
                     </select>
+                    {isWeekAlreadyPublished(modalWeekNumber) && (
+                      selectedShift.status === 'published' ? (
+                        <p className="text-[10px] font-bold text-emerald-700 leading-tight pt-0.5">
+                          ✓ {t(`Week ${modalWeekNumber} is al gepubliceerd — direct zichtbaar`, `Week ${modalWeekNumber} is already published — visible immediately`)}
+                        </p>
+                      ) : (
+                        <p className="text-[10px] font-bold text-amber-700 leading-tight pt-0.5">
+                          ⚠️ {t('Let op: als Ontwerp blijft deze dienst verborgen voor de medewerker', 'Note: as Draft this shift stays hidden from staff')}
+                        </p>
+                      )
+                    )}
                   </div>
                 </div>
 
@@ -7080,77 +7609,98 @@ export default function ManagerDashboard({
                 })()}
 
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-600">Begintijd</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Bijv. Open, 16u00, 17u00"
-                      value={selectedShift.startTime || ''}
-                      onChange={(e) => {
-                        setShiftValidationError(null);
-                        setSelectedShift({ ...selectedShift, startTime: e.target.value });
-                      }}
-                      className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-                    />
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {['Open', '10u00', '15u30', '16u00', '16u30', '17u00'].map((time) => (
-                        <button
-                          type="button"
-                          key={time}
-                          onClick={() => {
-                            setShiftValidationError(null);
-                            setSelectedShift({ ...selectedShift, startTime: time });
-                          }}
-                          className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
-                            selectedShift.startTime === time ? 'bg-orange-500 text-white border-orange-600' : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                          }`}
-                        >
-                          {time}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  {(() => {
+                    const isSpecialModalWeek = modalWeekNumber === SPECIAL_DAYS_WEEK_NUMBER;
+                    const isHolidayOrSundayModal = currentDayIndex === 6 || (isSpecialModalWeek && currentDayIndex !== 6);
+                    const modalSluitLabel = getSluitOptionLabel(currentDayIndex, isSpecialModalWeek);
+                    const quickStartTimes = isHolidayOrSundayModal
+                      ? ['Open (10u00)', '9u30', '10u00', '15u30', '16u00', '16u30', '17u00']
+                      : ['Open (11u30)', '11u00', '11u30', '15u30', '16u00', '16u30', '17u00'];
+                    const quickEndTimes = isSelectedEmpMinor
+                      ? ['18u00', '20u00', '21u00', '22u00', '23u00']
+                      : (isSpecialModalWeek && (currentDayIndex === 2 || currentDayIndex === 4))
+                      ? ['17u00', '16u00', '15u00']
+                      : ['18u00', '23u00', '23u30', modalSluitLabel, 'Hulpsluit'];
 
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-600 flex items-center justify-between">
-                      <span>Eindtijd</span>
-                      {isSelectedEmpMinor && (
-                        <span className="text-[9px] font-black text-rose-600">Max. 23u00</span>
-                      )}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder={isSelectedEmpMinor ? "Bijv. 18u00, 22u00, 23u00" : "Bijv. 18u00, Sluit, Hulpsluit"}
-                      value={selectedShift.endTime || ''}
-                      onChange={(e) => {
-                        setShiftValidationError(null);
-                        setSelectedShift({ ...selectedShift, endTime: e.target.value });
-                      }}
-                      className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-                    />
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {(isSelectedEmpMinor 
-                        ? ['18u00', '20u00', '21u00', '22u00', '23u00'] 
-                        : ['18u00', '23u00', '23u30', 'Sluit', 'Hulpsluit']
-                      ).map((time) => (
-                        <button
-                          type="button"
-                          key={time}
-                          onClick={() => {
-                            setShiftValidationError(null);
-                            setSelectedShift({ ...selectedShift, endTime: time });
-                          }}
-                          className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
-                            selectedShift.endTime === time ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                          }`}
-                        >
-                          {time}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                    return (
+                      <>
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-slate-600">Begintijd</label>
+                          <input
+                            type="text"
+                            required
+                            placeholder={`Bijv. ${quickStartTimes[0]}, ${quickStartTimes[1]}, 16u00`}
+                            value={selectedShift.startTime || ''}
+                            onChange={(e) => {
+                              setShiftValidationError(null);
+                              setSelectedShift({ ...selectedShift, startTime: e.target.value });
+                            }}
+                            className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                          />
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {quickStartTimes.map((time) => (
+                              <button
+                                type="button"
+                                key={time}
+                                onClick={() => {
+                                  setShiftValidationError(null);
+                                  setSelectedShift({ ...selectedShift, startTime: time });
+                                }}
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                                  selectedShift.startTime === time ||
+                                  (time.startsWith('Open') && selectedShift.startTime === 'Open')
+                                    ? 'bg-orange-500 text-white border-orange-600'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                }`}
+                              >
+                                {time}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-slate-600 flex items-center justify-between">
+                            <span>Eindtijd</span>
+                            {isSelectedEmpMinor && (
+                              <span className="text-[9px] font-black text-rose-600">Max. 23u00</span>
+                            )}
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder={isSelectedEmpMinor ? "Bijv. 18u00, 22u00, 23u00" : `Bijv. 18u00, ${modalSluitLabel}, Hulpsluit`}
+                            value={selectedShift.endTime || ''}
+                            onChange={(e) => {
+                              setShiftValidationError(null);
+                              setSelectedShift({ ...selectedShift, endTime: e.target.value });
+                            }}
+                            className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                          />
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {quickEndTimes.map((time) => (
+                              <button
+                                type="button"
+                                key={time}
+                                onClick={() => {
+                                  setShiftValidationError(null);
+                                  setSelectedShift({ ...selectedShift, endTime: time });
+                                }}
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                                  selectedShift.endTime === time ||
+                                  (time.startsWith('Sluit') && selectedShift.endTime === 'Sluit')
+                                    ? 'bg-indigo-600 text-white border-indigo-700'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                }`}
+                              >
+                                {time}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Urenberekening en Sluit/Hulpsluit toelichting */}
@@ -7701,12 +8251,13 @@ export default function ManagerDashboard({
       <NotificationModal
         isOpen={showNotificationModal}
         onClose={() => setShowNotificationModal(false)}
-        employees={employees}
-        shifts={shifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        shifts={scopedShifts}
         weekNumber={selectedManagerWeek}
         availableWeeks={activeWeeks.map(w => w.weekNumber)}
         availabilities={availabilities}
         appSettings={appSettings}
+        initialDepartment={isKitchenMode ? 'keuken' : 'all'}
         onMarkNotified={(ids, type) => {
           if (onMarkNotified) {
             onMarkNotified(ids, type);
@@ -7714,7 +8265,10 @@ export default function ManagerDashboard({
         }}
         onPostNotice={(notice) => {
           if (onAddNotice) {
-            onAddNotice(notice);
+            onAddNotice({
+              ...notice,
+              department: isKitchenMode ? 'keuken' : notice.department
+            });
           }
         }}
         onUpdateAppSettings={onUpdateAppSettings}
@@ -7726,8 +8280,8 @@ export default function ManagerDashboard({
         onClose={() => setShowSendWeekScheduleModal(false)}
         activeWeeks={activeWeeks.map(w => w.weekNumber)}
         initialWeek={sendTargetWeek || selectedManagerWeek}
-        shifts={shifts}
-        employees={employees}
+        shifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
         onShareWhatsAppSchedule={(week) => {
           if (onShareWhatsAppSchedule) {
             onShareWhatsAppSchedule(week);
@@ -7748,7 +8302,8 @@ export default function ManagerDashboard({
               title,
               content,
               category,
-              author: 'Hans Stevens (Beheerder)'
+              department: isKitchenMode ? 'keuken' : 'all',
+              author: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)'
             });
           }
         }}
@@ -7760,8 +8315,8 @@ export default function ManagerDashboard({
         isOpen={showBackupModal}
         onClose={() => setShowBackupModal(false)}
         currentWeek={selectedManagerWeek}
-        shifts={shifts}
-        employees={employees}
+        shifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
         onRestoreSchedule={(restoredShifts, weekNum) => {
           if (onRestoreSchedule) {
             onRestoreSchedule(restoredShifts, weekNum);
@@ -7845,7 +8400,7 @@ export default function ManagerDashboard({
                   <tbody className="bg-white divide-y divide-orange-50 text-xs">
                     {UPCOMING_SIX_WEEKS_FROM_NEXT.map((wk) => {
                       const meta = getWeekMeta(wk);
-                      const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === wk);
+                      const weekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === wk);
                       const zaalCount = weekShifts.filter(s => s.department === 'zaal').length;
                       const keukenCount = weekShifts.filter(s => s.department === 'keuken').length;
                       const draftCount = weekShifts.filter(s => s.status === 'draft').length;
@@ -7870,9 +8425,15 @@ export default function ManagerDashboard({
                             {weekShifts.length} diensten
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap font-bold text-slate-500">
-                            <span className="text-orange-600">{zaalCount} Zaal</span>
-                            <span className="mx-1">•</span>
-                            <span className="text-amber-700">{keukenCount} Keuken</span>
+                            {isKitchenMode ? (
+                              <span className="text-amber-700">{keukenCount} {t('Keuken', 'Kitchen')}</span>
+                            ) : (
+                              <>
+                                <span className="text-orange-600">{zaalCount} Zaal</span>
+                                <span className="mx-1">•</span>
+                                <span className="text-amber-700">{keukenCount} Keuken</span>
+                              </>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             {isPublished ? (
@@ -8097,8 +8658,8 @@ export default function ManagerDashboard({
       <ExcelEmployeeSyncModal
         isOpen={showExcelSyncModal}
         onClose={() => setShowExcelSyncModal(false)}
-        employees={employees}
-        shifts={shifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        shifts={scopedShifts}
         onBulkSyncEmployees={(newEmployees, removedIds) => {
           if (onBulkSyncEmployees) {
             onBulkSyncEmployees(newEmployees, removedIds);
@@ -8110,7 +8671,7 @@ export default function ManagerDashboard({
       <ExcelAvailabilityBulkModal
         isOpen={showExcelAvailabilityModal}
         onClose={() => setShowExcelAvailabilityModal(false)}
-        employees={employees}
+        employees={isKitchenMode ? scopedEmployees : employees}
         availabilities={availabilities}
         currentWeekNumber={selectedManagerWeek}
         onBulkUpdateAvailability={(updatedAvailabilities) => {
@@ -8124,10 +8685,11 @@ export default function ManagerDashboard({
       <GeminiRoosterModal
         isOpen={showGeminiModal}
         onClose={() => setShowGeminiModal(false)}
-        employees={employees}
+        employees={isKitchenMode ? scopedEmployees : employees}
         availabilities={availabilities}
         availableWeeks={AVAILABLE_WEEKS}
         defaultWeekNumber={selectedManagerWeek || autoPlanWeek}
+        defaultDepartment={isKitchenMode ? 'keuken' : 'all'}
         onApplyProposal={handleApplyGeminiProposal}
       />
 
@@ -8135,10 +8697,10 @@ export default function ManagerDashboard({
       <SchedulePrintModal
         isOpen={showSchedulePrintModal}
         onClose={() => setShowSchedulePrintModal(false)}
-        employees={employees}
-        shifts={shifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        shifts={scopedShifts}
         initialWeek={selectedManagerWeek}
-        initialDepartment={activeSubTab === 'keuken' ? 'keuken' : activeSubTab === 'zaal' ? 'zaal' : 'all'}
+        initialDepartment={isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : activeSubTab === 'zaal' ? 'zaal' : 'all'}
       />
 
       {/* Voorlopige Planning Preview Modal (Concept bekijken vóór publicatie) */}
@@ -8146,11 +8708,17 @@ export default function ManagerDashboard({
         isOpen={showPreliminaryPreviewModal}
         onClose={() => setShowPreliminaryPreviewModal(false)}
         weekNumber={selectedManagerWeek}
-        shifts={shifts}
-        employees={employees}
+        shifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        initialDepartment={isKitchenMode ? 'keuken' : 'all'}
         onPublishWeek={(week) => {
           onPublishAllDrafts(week);
-          setSixWeeksSuccessMsg(`✅ Planning Week ${week} is definitief gepubliceerd! Alle medewerkers kunnen hun rooster nu direct inzien.`);
+          setSixWeeksSuccessMsg(
+            t(
+              `✅ Planning Week ${week} is definitief gepubliceerd! Alle medewerkers kunnen hun rooster nu direct inzien.`,
+              `✅ Schedule Week ${week} is published! All staff can now see their schedule.`
+            )
+          );
           setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
         }}
         onOpenPrintModal={() => setShowSchedulePrintModal(true)}
@@ -8495,18 +9063,40 @@ export default function ManagerDashboard({
             </div>
 
             <form onSubmit={handleCreateNotice} className="space-y-4">
+              {/* Department */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-black uppercase text-slate-600 tracking-tight">
+                  {t('Afdeling', 'Department')}
+                </label>
+                {isKitchenMode ? (
+                  <div className="w-full bg-amber-50 border-2 border-amber-200 text-amber-950 rounded-xl px-3.5 py-2 text-xs font-black">
+                    🍳 {t('Enkel Keukenpersoneel', 'Kitchen Staff Only')}
+                  </div>
+                ) : (
+                  <select
+                    value={newNotice.department}
+                    onChange={(e) => setNewNotice({ ...newNotice, department: e.target.value as Department | 'all' })}
+                    className="w-full bg-slate-50 border-2 border-slate-200 text-slate-800 rounded-xl px-3.5 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
+                  >
+                    <option value="all">🌐 {t('Alle afdelingen (Zaal + Keuken)', 'All Departments')}</option>
+                    <option value="zaal">🍽️ {t('Enkel Zaal', 'Floor Only')}</option>
+                    <option value="keuken">🍳 {t('Enkel Keuken', 'Kitchen Only')}</option>
+                  </select>
+                )}
+              </div>
+
               {/* Category */}
               <div className="space-y-1.5">
                 <label className="text-xs font-black uppercase text-slate-600 tracking-tight flex items-center justify-between">
-                  <span>Categorie</span>
-                  <span className="text-[10px] text-slate-400 font-normal">Kies type bericht</span>
+                  <span>{t('Categorie', 'Category')}</span>
+                  <span className="text-[10px] text-slate-400 font-normal">{t('Kies type bericht', 'Choose message type')}</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {[
-                    { val: 'planning', label: 'Planningsupdate 📅', color: 'border-blue-300 bg-blue-50 text-blue-800' },
-                    { val: 'wijziging', label: 'Belangrijke Wijziging 🔄', color: 'border-amber-300 bg-amber-50 text-amber-800' },
-                    { val: 'belangrijk', label: 'Urgent / Belangrijk ⚠️', color: 'border-red-300 bg-red-50 text-red-800' },
-                    { val: 'algemeen', label: 'Algemeen 💬', color: 'border-slate-300 bg-slate-50 text-slate-800' },
+                    { val: 'planning', label: t('Planningsupdate 📅', 'Schedule Update 📅'), color: 'border-blue-300 bg-blue-50 text-blue-800' },
+                    { val: 'wijziging', label: t('Belangrijke Wijziging 🔄', 'Important Change 🔄'), color: 'border-amber-300 bg-amber-50 text-amber-800' },
+                    { val: 'belangrijk', label: t('Urgent / Belangrijk ⚠️', 'Urgent / Important ⚠️'), color: 'border-red-300 bg-red-50 text-red-800' },
+                    { val: 'algemeen', label: t('Algemeen 💬', 'General 💬'), color: 'border-slate-300 bg-slate-50 text-slate-800' },
                   ].map(c => (
                     <button
                       type="button"
@@ -8617,8 +9207,8 @@ export default function ManagerDashboard({
       <ShiftReminderModal
         isOpen={showShiftReminderModal}
         onClose={() => setShowShiftReminderModal(false)}
-        shifts={shifts}
-        employees={employees}
+        shifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
         weekNumber={selectedManagerWeek}
         onSendSingleReminder={handleSendSingleShiftReminder}
         onSendBatchReminders={handleSendBatchReminders}
@@ -8629,8 +9219,8 @@ export default function ManagerDashboard({
         isOpen={showTemplateModal}
         onClose={() => setShowTemplateModal(false)}
         currentWeek={selectedManagerWeek}
-        currentShifts={shifts}
-        employees={employees}
+        currentShifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
         availabilities={availabilities}
         onApplyTemplate={handleApplyScheduleTemplate}
       />

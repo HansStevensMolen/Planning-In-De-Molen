@@ -69,16 +69,20 @@ export function normalizeToClockHHMM(
   rawTime: string,
   isEnd = false,
   day = 0,
-  notes?: string
+  notes?: string,
+  weekNumber?: number
 ): string {
+  const isSpecialHoliday = weekNumber === 99 && day !== 6;
   if (!rawTime) {
-    return isEnd ? '23:00' : day === 6 ? '10:00' : '11:30';
+    return isEnd ? '23:00' : (day === 6 || isSpecialHoliday) ? '10:00' : '11:30';
   }
   const lower = rawTime.trim().toLowerCase();
   const notesLower = (notes || '').trim().toLowerCase();
 
   if (lower.startsWith('open')) {
-    return day === 6 ? '10:00' : '11:30';
+    if (lower.includes('10u00') || lower.includes('10:00')) return '10:00';
+    if (lower.includes('11u30') || lower.includes('11:30')) return '11:30';
+    return (day === 6 || isSpecialHoliday) ? '10:00' : '11:30';
   }
 
   const isHulpsluit =
@@ -88,12 +92,12 @@ export function normalizeToClockHHMM(
   }
 
   const isSluit =
-    lower === 'sluit' || (isEnd && !isHulpsluit && notesLower.includes('sluit'));
+    lower === 'sluit' || lower.startsWith('sluit') || (isEnd && !isHulpsluit && notesLower.includes('sluit'));
   if (isSluit) {
-    return getSluitActualEndTime(day).timeStr.replace('u', ':');
+    return getSluitActualEndTime(day, weekNumber).timeStr.replace('u', ':');
   }
 
-  const match = lower.match(/^(\d{1,2})[:u\.]?(\d{2})?/);
+  const match = lower.match(/^(\d{1,2})[:uh.]?(\d{2})?/);
   if (match) {
     const h = Math.min(23, Math.max(0, parseInt(match[1], 10)));
     const m = match[2] ? Math.min(59, Math.max(0, parseInt(match[2], 10))) : 0;
@@ -106,13 +110,13 @@ export function normalizeToClockHHMM(
 /**
  * Resolves a Shift's start and end times into clean HH:MM strings.
  */
-export function resolveShiftClockTimes(shift: Pick<Shift, 'startTime' | 'endTime' | 'day' | 'notes'>): {
+export function resolveShiftClockTimes(shift: Pick<Shift, 'startTime' | 'endTime' | 'day' | 'notes' | 'weekNumber'>): {
   startTime: string;
   endTime: string;
 } {
   return {
-    startTime: normalizeToClockHHMM(shift.startTime, false, shift.day, shift.notes),
-    endTime: normalizeToClockHHMM(shift.endTime, true, shift.day, shift.notes)
+    startTime: normalizeToClockHHMM(shift.startTime, false, shift.day, shift.notes, shift.weekNumber),
+    endTime: normalizeToClockHHMM(shift.endTime, true, shift.day, shift.notes, shift.weekNumber)
   };
 }
 
@@ -124,9 +128,10 @@ export function calculateNetWorkedHours(
   endTime: string,
   breakMinutes = 0,
   day = 0,
-  notes?: string
+  notes?: string,
+  weekNumber?: number
 ): number {
-  const gross = calculateShiftDurationHours(startTime, endTime, day, notes);
+  const gross = calculateShiftDurationHours(startTime, endTime, day, notes, weekNumber);
   const net = Math.max(0, gross - (Math.max(0, breakMinutes) / 60));
   return Math.round(net * 10) / 10;
 }
@@ -162,7 +167,7 @@ export function getEffectiveDayWorkedHours(
   );
 
   const scheduledHoursRaw = scheduledShifts.reduce(
-    (acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes),
+    (acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber),
     0
   );
   const scheduledHours = Math.round(scheduledHoursRaw * 10) / 10;

@@ -96,6 +96,7 @@ export function generateFreedShiftNotices(
     content: `Beste ${emp.name}, er is zojuist een ${deptLabel}-dienst vrijgekomen op ${dayLabel} (${shift.startTime} - ${shift.endTime}) in ${weekLabel}. Volgens jouw beschikbaarheid ben je op deze dag beschikbaar en nog niet ingepland! Je kunt deze dienst direct aannemen via het Ruilbord in je personeelsportaal.`,
     date: today,
     category: 'planning',
+    department: shift.department || emp.department || 'zaal',
     author: 'Café In De Molen (Planning)',
     targetEmployeeId: emp.id,
     shiftId: shift.id,

@@ -102,7 +102,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
     slashDate: '01/11',
     formattedWithDay: 'Zondag 1 nov (Allerheiligen)',
     badge: 'Allerheiligen',
-    formNotes: 'Open vanaf 10u00'
+    formNotes: 'Open vanaf 10u00 • Sluit 0u00'
   },
   {
     dayIndex: 1,
@@ -116,7 +116,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
     slashDate: '11/11',
     formattedWithDay: 'Woensdag 11 nov (Wapenstilstand)',
     badge: 'Wapenstilstand',
-    formNotes: 'Open vanaf 10u00'
+    formNotes: 'Open vanaf 10u00 • Sluit 0u00'
   },
   {
     dayIndex: 2,
@@ -145,7 +145,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
     slashDate: '25/12',
     formattedWithDay: 'Vrijdag 25 dec (Kerstmis)',
     badge: 'Kerstmis',
-    formNotes: 'Open vanaf 11u30'
+    formNotes: 'Open vanaf 10u00 • Sluit 0u00'
   },
   {
     dayIndex: 4,
@@ -174,7 +174,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
     slashDate: '01/01',
     formattedWithDay: 'Vrijdag 1 jan 2027 (Nieuwjaar)',
     badge: 'Nieuwjaar 2027',
-    formNotes: 'Open vanaf 11u30'
+    formNotes: 'Open vanaf 10u00 • Sluit 0u00'
   },
   {
     dayIndex: 6,
@@ -188,7 +188,7 @@ export const SPECIAL_DAYS_LIST: SpecialDayInfo[] = [
     slashDate: '02/01',
     formattedWithDay: 'Zaterdag 2 jan 2027 (Weekend)',
     badge: 'Nieuwjaarsweekend',
-    formNotes: 'Open vanaf 11u30'
+    formNotes: 'Open vanaf 11u30 • Sluit 02u00'
   }
 ];
 
@@ -205,10 +205,10 @@ export const SPECIAL_DAYS_META: WeekMeta = {
     'Zo 1 nov: Allerheiligen (open 10u)',
     'Wo 11 nov: Wapenstilstand (open 10u)',
     'Do 24 dec: Kerstavond (dicht 17u)',
-    'Vr 25 dec: Kerstmis (open 11u30)',
+    'Vr 25 dec: Kerstmis (open 10u)',
     'Do 31 dec: Oudejaarsavond (dicht 17u)',
-    'Vr 1 jan: Nieuwjaar 2027 (open 11u30)',
-    'Za 2 jan: Nieuwjaarsweekend'
+    'Vr 1 jan: Nieuwjaar 2027 (open 10u)',
+    'Za 2 jan: Nieuwjaarsweekend (open 11u30)'
   ],
   dayDates: ['1 nov', '11 nov', '24 dec', '25 dec', '31 dec', '1 jan', '2 jan'],
   dayDatesFull: [

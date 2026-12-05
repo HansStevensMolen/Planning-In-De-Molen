@@ -1,7 +1,9 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Employee, Shift } from '../types';
-import { getDayDateInfo, CURRENT_WEEK_NUMBER } from './weekUtils';
+import { getDayDateInfo, CURRENT_WEEK_NUMBER, SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
+import { getSluitActualEndTime } from './employeeAgeUtils';
+import { AppLanguage, getDayName } from './i18n';
 
 const DAYS_FULL_NL = [
   'Maandag',
@@ -69,21 +71,24 @@ export function getShortEmployeeName(emp?: Employee | null, allEmployees?: Emplo
 /**
  * Converteert een uurtijd naar decimaal uur (bv. "11:30" -> 11.5, "open" -> 11.5 op weekdagen of 10.0 op zo)
  */
-export function timeStringToDecimal(timeStr?: string, isEnd = false, day = 0): number {
-  if (!timeStr) return isEnd ? 24.0 : 11.5;
+export function timeStringToDecimal(timeStr?: string, isEnd = false, day = 0, weekNumber?: number): number {
+  const isSpecialHoliday = weekNumber === SPECIAL_DAYS_WEEK_NUMBER && day !== 6;
+  if (!timeStr) return isEnd ? 24.0 : (day === 6 || isSpecialHoliday ? 10.0 : 11.5);
   const lower = timeStr.trim().toLowerCase();
 
   if (lower.includes('open')) {
-    return day === 6 ? 10.0 : 11.5;
+    if (lower.includes('10u00') || lower.includes('10:00')) return 10.0;
+    if (lower.includes('11u30') || lower.includes('11:30')) return 11.5;
+    return day === 6 || isSpecialHoliday ? 10.0 : 11.5;
   }
   // BELANGRIJK: Hulpsluit ALTIJD controleren vóór 'sluit', omdat 'hulpsluit' ook 'sluit' bevat!
   // Wie tot hulpsluit staat ingepland werkt tot 0u00 (24.0 decimaal / middernacht).
   if (lower.includes('hulpsluit') || lower.startsWith('hulp')) {
     return 24.0;
   }
-  // Sluitdienst loopt door na middernacht / tot na officiële sluiting
+  // Sluitdienst: Weekdagen 01u00 (25.0), Vr/Za 02u00 (26.0), Zon- & feestdagen 0u00 (24.0)
   if (lower.includes('sluit')) {
-    return 24.5;
+    return getSluitActualEndTime(day, weekNumber).decimalHours;
   }
 
   const match = lower.match(/^(\d{1,2})[:uh.]?(\d{2})?$/);
@@ -116,10 +121,16 @@ export interface DayTimelineSlot {
  * - Zondag start vanaf 09.30-10.00 tot 23.30-00.00 + sluit
  * - Maandag t/m Zaterdag start vanaf 11.00-11.30 tot 23.30-00.00 + sluit
  */
-export function generateDayTimeSlots(dayIndex: number, earliestStartDec?: number): DayTimelineSlot[] {
+export function generateDayTimeSlots(
+  dayIndex: number,
+  earliestStartDec?: number,
+  weekNumber?: number,
+  lang: AppLanguage = 'nl'
+): DayTimelineSlot[] {
   const slots: DayTimelineSlot[] = [];
+  const isSpecialHoliday = weekNumber === SPECIAL_DAYS_WEEK_NUMBER && dayIndex !== 6;
 
-  let startH = dayIndex === 6 ? 9.5 : 11.0;
+  let startH = (dayIndex === 6 || isSpecialHoliday) ? 9.5 : 11.0;
   if (earliestStartDec !== undefined && earliestStartDec < startH) {
     startH = Math.floor(earliestStartDec * 2) / 2; // Rond af naar dichtstbijzijnde half uur
   }
@@ -133,8 +144,9 @@ export function generateDayTimeSlots(dayIndex: number, earliestStartDec?: number
     const eH = Math.floor(eTime) % 24;
     const eM = Math.round((eTime - Math.floor(eTime)) * 60);
 
-    const sStr = `${String(sH).padStart(2, '0')}.${String(sM).padStart(2, '0')}`;
-    const eStr = `${String(eH).padStart(2, '0')}.${String(eM).padStart(2, '0')}`;
+    const sep = lang === 'en' ? ':' : '.';
+    const sStr = `${String(sH).padStart(2, '0')}${sep}${String(sM).padStart(2, '0')}`;
+    const eStr = `${String(eH).padStart(2, '0')}${sep}${String(eM).padStart(2, '0')}`;
 
     slots.push({
       label: `${sStr}-${eStr}`,
@@ -146,7 +158,7 @@ export function generateDayTimeSlots(dayIndex: number, earliestStartDec?: number
 
   // Voeg als laatste altijd de officiële 'sluit' rij toe
   slots.push({
-    label: 'sluit',
+    label: lang === 'en' ? 'close' : 'sluit',
     isSluitRow: true,
     startDec: 24.0,
     endDec: 25.0
@@ -180,9 +192,10 @@ export function buildInDeMolenDayGridData(
   weekNumber: number,
   dayIndex: number,
   allEmployees: Employee[],
-  shifts: Shift[]
+  shifts: Shift[],
+  lang: AppLanguage = 'nl'
 ): InDeMolenDayGridData {
-  const dayName = DAYS_FULL_NL[dayIndex];
+  const dayName = getDayName(dayIndex, lang);
   const dateInfo = getDayDateInfo(weekNumber, dayIndex);
   // Format as "5/10", "6/10", "10/10", etc.
   const dateStr = dateInfo.slashDate.replace(/^0/, '').replace(/\/0/, '/');
@@ -210,14 +223,14 @@ export function buildInDeMolenDayGridData(
   scheduledEmployees.sort((a, b) => {
     const shiftsA = dayShifts.filter(s => s.employeeId === a.id);
     const shiftsB = dayShifts.filter(s => s.employeeId === b.id);
-    const minStartA = Math.min(...shiftsA.map(s => timeStringToDecimal(s.startTime, false, dayIndex)));
-    const minStartB = Math.min(...shiftsB.map(s => timeStringToDecimal(s.startTime, false, dayIndex)));
+    const minStartA = Math.min(...shiftsA.map(s => timeStringToDecimal(s.startTime, false, dayIndex, targetWeek)));
+    const minStartB = Math.min(...shiftsB.map(s => timeStringToDecimal(s.startTime, false, dayIndex, targetWeek)));
 
     if (Math.abs(minStartA - minStartB) > 0.01) {
       return minStartA - minStartB;
     }
 
-    // Bij gelijke starttijd: kortere diensten eerst, hulpsluit (24.0 / tot 00u00), en sluitdienst (24.5) als laatste
+    // Bij gelijke starttijd: kortere diensten eerst, hulpsluit (24.0 / tot 00u00), en sluitdienst als laatste
     const getShiftEffectiveEnd = (s: Shift): number => {
       const lowerEnd = (s.endTime || '').toLowerCase().trim();
       const lowerNotes = (s.notes || '').toLowerCase().trim();
@@ -226,9 +239,9 @@ export function buildInDeMolenDayGridData(
         return 24.0;
       }
       if (lowerEnd.includes('sluit') || lowerNotes.includes('sluit') || lowerRole.includes('sluit')) {
-        return 24.5;
+        return Math.max(24.5, getSluitActualEndTime(dayIndex, targetWeek).decimalHours);
       }
-      return timeStringToDecimal(s.endTime, true, dayIndex);
+      return timeStringToDecimal(s.endTime, true, dayIndex, targetWeek);
     };
 
     const maxEndA = Math.max(...shiftsA.map(getShiftEffectiveEnd));
@@ -242,10 +255,10 @@ export function buildInDeMolenDayGridData(
 
   // Bereken vroegste starttijd
   const earliestStart = scheduledEmployees.length > 0
-    ? Math.min(...dayShifts.map(s => timeStringToDecimal(s.startTime, false, dayIndex)))
+    ? Math.min(...dayShifts.map(s => timeStringToDecimal(s.startTime, false, dayIndex, targetWeek)))
     : undefined;
 
-  const slots = generateDayTimeSlots(dayIndex, earliestStart);
+  const slots = generateDayTimeSlots(dayIndex, earliestStart, targetWeek, lang);
 
   const displayNames = scheduledEmployees.map(emp => getShortEmployeeName(emp, allEmployees));
   const activeColCount = scheduledEmployees.length;
@@ -286,13 +299,13 @@ export function buildInDeMolenDayGridData(
           }
 
           // Tijden zoals 01:00, 02:00 (decimaal > 24.0) liggen na 00u00 middernacht en vallen op de sluit-rij
-          const endDec = timeStringToDecimal(s.endTime, true, dayIndex);
+          const endDec = timeStringToDecimal(s.endTime, true, dayIndex, targetWeek);
           return endDec > 24.0;
         });
       } else {
         isWorking = empShifts.some(s => {
-          const sStart = timeStringToDecimal(s.startTime, false, dayIndex);
-          let sEnd = timeStringToDecimal(s.endTime, true, dayIndex);
+          const sStart = timeStringToDecimal(s.startTime, false, dayIndex, targetWeek);
+          let sEnd = timeStringToDecimal(s.endTime, true, dayIndex, targetWeek);
 
           const lowerEnd = (s.endTime || '').toLowerCase().trim();
           const lowerNotes = (s.notes || '').toLowerCase().trim();
@@ -306,8 +319,7 @@ export function buildInDeMolenDayGridData(
             // Dit betekent dat ze actief zijn t/m het tijdsblok 23.30-00.00!
             sEnd = 24.0;
           } else if (isSluit) {
-            // Echte sluitdienst loopt door na middernacht (24.5)
-            sEnd = 24.5;
+            sEnd = getSluitActualEndTime(dayIndex, targetWeek).decimalHours;
           }
 
           // Epsilon voor floating point tolerantie (bv. 11.5 tegenover 11.5000001)
@@ -358,7 +370,8 @@ export function generateInDeMolenPdfDoc(
   weekNumber: number,
   employees: Employee[],
   shifts: Shift[],
-  singleDayIndex?: number
+  singleDayIndex?: number,
+  lang: AppLanguage = 'nl'
 ): jsPDF {
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -373,7 +386,7 @@ export function generateInDeMolenPdfDoc(
       doc.addPage('a4', 'landscape');
     }
 
-    const grid = buildInDeMolenDayGridData(weekNumber, dayIdx, employees, shifts);
+    const grid = buildInDeMolenDayGridData(weekNumber, dayIdx, employees, shifts, lang);
 
     // Bouw de header rij conform de layout
     const headerRow: any[] = [
@@ -505,10 +518,13 @@ export function downloadInDeMolenPdf(
   weekNumber: number,
   employees: Employee[],
   shifts: Shift[],
-  singleDayIndex?: number
+  singleDayIndex?: number,
+  lang: AppLanguage = 'nl'
 ): void {
-  const doc = generateInDeMolenPdfDoc(weekNumber, employees, shifts, singleDayIndex);
-  const daySuffix = singleDayIndex !== undefined ? `_${DAYS_FULL_NL[singleDayIndex]}` : '';
-  const filename = `InDeMolen_Weekplanning_Week${weekNumber}${daySuffix}.pdf`;
+  const doc = generateInDeMolenPdfDoc(weekNumber, employees, shifts, singleDayIndex, lang);
+  const dayNameForFile = singleDayIndex !== undefined ? getDayName(singleDayIndex, lang) : '';
+  const daySuffix = singleDayIndex !== undefined ? `_${dayNameForFile || DAYS_FULL_NL[singleDayIndex]}` : '';
+  const prefix = lang === 'en' ? 'InDeMolen_Schedule_Week' : 'InDeMolen_Weekplanning_Week';
+  const filename = `${prefix}${weekNumber}${daySuffix}.pdf`;
   doc.save(filename);
 }

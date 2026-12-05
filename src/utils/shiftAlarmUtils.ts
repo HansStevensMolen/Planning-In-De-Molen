@@ -1,5 +1,6 @@
-import { Shift, Employee } from '../types';
+import { Shift, Employee, Department } from '../types';
 import { Shift24HourAlert } from '../components/StaffPortal';
+import { AppLanguage, formatShiftTimeDisplay, getDeptLabel } from './i18n';
 
 export type PushNotificationStatus = 'default' | 'granted' | 'denied' | 'unsupported';
 
@@ -99,22 +100,31 @@ export function markShiftNotificationAsSent(shiftId: string, employeeId?: string
  */
 export function sendShiftReminderNotification(
   employee: Employee,
-  shiftAlert: Shift24HourAlert
+  shiftAlert: Shift24HourAlert,
+  lang: AppLanguage = 'nl'
 ): boolean {
   if (!isPushNotificationSupported() || Notification.permission !== 'granted') {
     return false;
   }
 
   const shift = shiftAlert.shift;
-  const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal';
+  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, true);
+  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const isEn = lang === 'en';
 
   try {
-    const notification = new Notification('🚨 Dienst Herinnering: Nog niet bevestigd!', {
-      body: `Beste ${employee.name}, je dienst op ${shiftAlert.dayLabel} (${shift.startTime} - ${shift.endTime}, ${dept}) staat nog NIET op 'Gezien'. Bevestig direct!`,
-      icon: '/favicon.ico',
-      tag: `unconfirmed-shift-${shift.id}`,
-      requireInteraction: true
-    });
+    const notification = new Notification(
+      isEn ? '🚨 Shift Reminder: Not confirmed yet!' : '🚨 Dienst Herinnering: Nog niet bevestigd!',
+      {
+        body: isEn
+          ? `Hi ${employee.name}, your shift on ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}) is NOT confirmed as 'Seen' yet. Please confirm now!`
+          : `Beste ${employee.name}, je dienst op ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}) staat nog NIET op 'Gezien'. Bevestig direct!`,
+        icon: '/favicon.ico',
+        tag: `unconfirmed-shift-${shift.id}`,
+        requireInteraction: true
+      }
+    );
 
     notification.onclick = () => {
       window.focus();
@@ -134,23 +144,31 @@ export function sendShiftReminderNotification(
  */
 export function sendUpcomingShiftNotification(
   employee: Employee,
-  shiftAlert: Shift24HourAlert
+  shiftAlert: Shift24HourAlert,
+  lang: AppLanguage = 'nl'
 ): boolean {
   if (!isPushNotificationSupported() || Notification.permission !== 'granted') {
     return false;
   }
 
   const shift = shiftAlert.shift;
-  const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
-  const ackText = shift.acknowledged ? 'Dienst staat op akkoord.' : 'Bevestig even als gezien in het portaal!';
+  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, true);
+  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const isEn = lang === 'en';
+  const ackText = isEn
+    ? (shift.acknowledged ? 'Shift is confirmed.' : 'Please mark as seen in the portal!')
+    : (shift.acknowledged ? 'Dienst staat op akkoord.' : 'Bevestig even als gezien in het portaal!');
 
   try {
-    const title = shiftAlert.isOngoing 
-      ? `☕ In De Molen: Je dienst is NU actief!`
-      : `⏰ Dienst Herinnering: Begint binnen 24 uur!`;
+    const title = shiftAlert.isOngoing
+      ? (isEn ? '☕ In De Molen: Your shift is active NOW!' : '☕ In De Molen: Je dienst is NU actief!')
+      : (isEn ? '⏰ Shift Reminder: Starts within 24 hours!' : '⏰ Dienst Herinnering: Begint binnen 24 uur!');
 
     const notification = new Notification(title, {
-      body: `Beste ${employee.name}, herinnering voor je shift op ${shiftAlert.dayLabel} (${shift.startTime} - ${shift.endTime}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`,
+      body: isEn
+        ? `Hi ${employee.name}, reminder for your shift on ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`
+        : `Beste ${employee.name}, herinnering voor je shift op ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`,
       icon: '/favicon.ico',
       tag: `upcoming-shift-24h-${shift.id}`,
       requireInteraction: false
@@ -175,16 +193,21 @@ export function sendUpcomingShiftNotification(
  */
 export function send1HourShiftNotification(
   employee: Employee,
-  shiftAlert: Shift24HourAlert
+  shiftAlert: Shift24HourAlert,
+  lang: AppLanguage = 'nl'
 ): boolean {
   if (!isPushNotificationSupported() || Notification.permission !== 'granted') {
     return false;
   }
 
   const shift = shiftAlert.shift;
-  const dept = (shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
-  const title = `⏰ In De Molen: Je dienst begint over 1 uur!`;
-  const bodyText = `Beste ${employee.name}, je shift (${dept}) start om ${shift.startTime}. ${shiftAlert.timeRemainingText}. Zorg dat je tijdig aanwezig bent!`;
+  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, true);
+  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
+  const isEn = lang === 'en';
+  const title = isEn ? '⏰ In De Molen: Your shift starts in 1 hour!' : '⏰ In De Molen: Je dienst begint over 1 uur!';
+  const bodyText = isEn
+    ? `Hi ${employee.name}, your shift (${dept}) starts at ${sTime}. ${shiftAlert.timeRemainingText}. Please make sure to arrive on time!`
+    : `Beste ${employee.name}, je shift (${dept}) start om ${sTime}. ${shiftAlert.timeRemainingText}. Zorg dat je tijdig aanwezig bent!`;
 
   try {
     // 1. Mobile ServiceWorker Notification (Reliable for Android smartphones & iOS PWA on smartphone)
@@ -234,17 +257,25 @@ export function send1HourShiftNotification(
  */
 export function generateAutomatedReminderText(
   employee: Employee,
-  shiftsAlerts: Shift24HourAlert[]
+  shiftsAlerts: Shift24HourAlert[],
+  lang: AppLanguage = 'nl'
 ): string {
+  const isEn = lang === 'en';
   const count = shiftsAlerts.length;
   const sortedAlerts = [...shiftsAlerts].sort((a, b) => {
     if (Number(a.shift.day) !== Number(b.shift.day)) return Number(a.shift.day) - Number(b.shift.day);
     return (a.shift.startTime || '').localeCompare(b.shift.startTime || '');
   });
   const shiftLines = sortedAlerts.map(sa => {
-    const dept = (sa.shift.department || employee.department || 'zaal') === 'keuken' ? 'Keuken' : 'Zaal';
-    return `• ${sa.dayLabel} (${sa.formattedDate}): ${sa.shift.startTime} - ${sa.shift.endTime} (${dept}) — ${sa.timeRemainingText}`;
+    const dept = getDeptLabel((sa.shift.department || employee.department || 'zaal') as Department, lang, false);
+    const sTime = formatShiftTimeDisplay(sa.shift.startTime, lang);
+    const eTime = formatShiftTimeDisplay(sa.shift.endTime, lang);
+    return `• ${sa.dayLabel} (${sa.formattedDate}): ${sTime} - ${eTime} (${dept}) — ${sa.timeRemainingText}`;
   }).join('\n');
+
+  if (isEn) {
+    return `Hi ${employee.name},\n\nThis is a reminder from Hans:\nYou have ${count === 1 ? 'a shift' : `${count} shifts`} within 24 hours that ${count === 1 ? 'is' : 'are'} not yet marked as 'Seen'.\n\n${shiftLines}\n\nPlease confirm your attendance as soon as possible in the staff portal so the team knows you are ready!\n\nKind regards,\nHans`;
+  }
 
   return `Beste ${employee.name},\n\nDit is een herinnering vanuit Hans:\nJe hebt ${count === 1 ? 'een dienst' : `${count} diensten`} binnen 24 uur die nog niet gemarkeerd zijn als 'Gezien'.\n\n${shiftLines}\n\nGelieve je aanwezigheid zo snel mogelijk te bevestigen in het personeelsportaal zodat het team weet dat je paraat staat!\n\nMet vriendelijke groeten,\nHans`;
 }

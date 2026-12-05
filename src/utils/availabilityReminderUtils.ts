@@ -1,4 +1,4 @@
-import { Employee, EmployeeAvailability, Notice, AppSettings } from '../types';
+import { Department, Employee, EmployeeAvailability, Notice, AppSettings } from '../types';
 import { CURRENT_WEEK_NUMBER, getWeekMeta, getEffectiveEmployeeAvailability, getDateOfISOWeek } from './weekUtils';
 import { cleanBelgianPhoneNumber } from './notificationUtils';
 import { safeStorage } from './safeStorage';
@@ -97,6 +97,7 @@ export function createAvailabilityReminderNotice(
     title: `⏰ Herinnering: Geef je beschikbaarheid door voor Week ${targetWeekNumber}`,
     content: `Beste ${targetEmployee.name}, vandaag wordt de planning voor Week ${targetWeekNumber}${dateRangeStr} opgesteld. Je hebt je beschikbaarheid voor deze week nog niet doorgegeven. Gelieve dit zo snel mogelijk in te vullen via het personeelsportaal (tabblad 'Beschikbaarheden') zodat we rekening kunnen houden met jouw voorkeuren. Alvast bedankt! - ${authorName}`,
     category: 'belangrijk',
+    department: targetEmployee.department || 'zaal',
     author: authorName,
     targetEmployeeId: targetEmployee.id
   };
@@ -108,7 +109,8 @@ export function createAvailabilityReminderNotice(
 export function createGroupAvailabilityReminderNotice(
   missingCount: number,
   targetWeekNumber: number,
-  authorName: string = 'Hans Stevens'
+  authorName: string = 'Hans Stevens',
+  department: Department | 'all' = 'all'
 ): Omit<Notice, 'id' | 'date'> {
   const meta = getWeekMeta(targetWeekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
@@ -117,6 +119,7 @@ export function createGroupAvailabilityReminderNotice(
     title: `📅 Oproep Beschikbaarheden: Planning Week ${targetWeekNumber} wordt vandaag opgesteld!`,
     content: `Beste team, vandaag (woensdag) stellen we de nieuwe weekplanning op voor Week ${targetWeekNumber}${dateRangeStr}. Er zijn momenteel nog ${missingCount} collega's van wie we nog geen beschikbaarheid hebben ontvangen. Heb je jouw vrije dagen en uren nog niet ingevuld? Doe dit dan vandaag nog in het personeelsportaal zodat jouw planning optimaal kan worden meegenomen! Groeten, ${authorName}`,
     category: 'planning',
+    department,
     author: authorName
   };
 }

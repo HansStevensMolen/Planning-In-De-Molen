@@ -112,6 +112,7 @@ export interface Notice {
   content: string;
   date: string;
   category: 'planning' | 'wijziging' | 'belangrijk' | 'algemeen';
+  department?: Department | 'all'; // Afdelingsspecifieke filtering ('zaal' | 'keuken' | 'all')
   author: string;
   targetEmployeeId?: string; // Optioneel gericht aan specifieke medewerker
   shiftId?: string; // Gekoppelde shift voor directe context

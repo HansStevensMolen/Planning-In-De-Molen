@@ -23,6 +23,7 @@ import {
   isAutoWhatsAppPromptEnabled,
   setAutoWhatsAppPromptEnabled
 } from '../utils/whatsappNotificationUtils';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface AutoWhatsAppModalData {
   isOpen: boolean;
@@ -42,6 +43,7 @@ interface AutoWhatsAppModalProps {
 }
 
 export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: AutoWhatsAppModalProps) {
+  const { t } = useLanguage();
   const [message, setMessage] = useState(data?.defaultMessage || '');
   const [copied, setCopied] = useState(false);
   const [messengerCopiedToast, setMessengerCopiedToast] = useState(false);
@@ -113,7 +115,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
             type="button"
             onClick={onClose}
             className="absolute top-4 right-4 p-2 text-white/80 hover:text-white hover:bg-white/20 rounded-full transition cursor-pointer"
-            aria-label="Sluiten"
+            aria-label={t('Sluiten', 'Close')}
           >
             <X size={18} />
           </button>
@@ -121,7 +123,9 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
           <div className="flex items-center gap-2 mb-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-white/20 text-white border border-white/30">
               <CheckCircle2 size={12} className="text-emerald-300" />
-              {isPersonalShiftChange ? 'Bevestigde shift gewijzigd/verwijderd' : 'Direct in app geplaatst!'}
+              {isPersonalShiftChange
+                ? t('Bevestigde shift gewijzigd/verwijderd', 'Confirmed shift modified/removed')
+                : t('Direct in app geplaatst!', 'Posted in app!')}
             </span>
           </div>
 
@@ -136,7 +140,6 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
 
         {/* Content Body */}
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
-          {/* Target recipient banner if personal */}
           {data.targetName && (
             <div className={`border rounded-2xl p-3 flex items-center justify-between text-xs ${
               missingPhoneForPersonal
@@ -151,7 +154,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                 ) : (
                   <Smartphone size={16} className="text-emerald-600 shrink-0" />
                 )}
-                <span>Gericht aan: <strong>{data.targetName}</strong></span>
+                <span>{t('Gericht aan:', 'To:')} <strong>{data.targetName}</strong></span>
               </div>
               {data.targetPhone ? (
                 <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-full">
@@ -159,7 +162,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                 </span>
               ) : (
                 <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
-                  Geen GSM-nummer
+                  {t('Geen GSM-nummer', 'No phone number')}
                 </span>
               )}
             </div>
@@ -167,16 +170,21 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
 
           {missingPhoneForPersonal && (
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-[11px] font-semibold text-amber-900">
-              ⚠️ {data.targetName} heeft nog geen GSM-nummer in het profiel. Je kunt in WhatsApp zelf de ontvanger kiezen of de tekst kopiëren.
+              {t(
+                `⚠️ ${data.targetName} heeft nog geen GSM-nummer in het profiel. Je kunt in WhatsApp zelf de ontvanger kiezen of de tekst kopiëren.`,
+                `⚠️ ${data.targetName} has no phone number in their profile yet. You can select the recipient in WhatsApp or copy the message.`
+              )}
             </div>
           )}
 
-          {/* Toast alert if Messenger was clicked */}
           {messengerCopiedToast && (
             <div className="bg-blue-50 border-2 border-blue-400 text-blue-900 rounded-2xl p-3 text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200 shadow-sm">
               <CheckCircle2 size={16} className="text-blue-600 shrink-0" />
               <span>
-                📋 Bericht gekopieerd! Plak de tekst nu simpelweg in het geopende Messenger venster (Ctrl+V of lang ingedrukt houden).
+                {t(
+                  '📋 Bericht gekopieerd! Plak de tekst nu simpelweg in het geopende Messenger venster (Ctrl+V of lang ingedrukt houden).',
+                  '📋 Message copied! Paste it into the Messenger window (Ctrl+V or long-press).'
+                )}
               </span>
             </div>
           )}
@@ -185,9 +193,9 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                <span>Berichttekst</span>
+                <span>{t('Berichttekst', 'Message text')}</span>
                 <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.2 rounded-full border border-emerald-150">
-                  Kant-en-klaar
+                  {t('Kant-en-klaar', 'Ready to send')}
                 </span>
               </label>
               <button
@@ -198,12 +206,12 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                 {copied ? (
                   <>
                     <Check size={12} className="text-emerald-600" />
-                    <span className="text-emerald-600 font-bold">Gekopieerd!</span>
+                    <span className="text-emerald-600 font-bold">{t('Gekopieerd!', 'Copied!')}</span>
                   </>
                 ) : (
                   <>
                     <Copy size={12} />
-                    <span>Kopieer tekst</span>
+                    <span>{t('Kopieer tekst', 'Copy text')}</span>
                   </>
                 )}
               </button>
@@ -215,18 +223,17 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                 onChange={(e) => setMessage(e.target.value)}
                 rows={7}
                 className="w-full text-xs font-sans p-3.5 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-200 text-slate-800 leading-relaxed resize-none transition"
-                placeholder="Typ een bericht..."
+                placeholder={t('Typ een bericht...', 'Type a message...')}
               />
             </div>
             <p className="text-[10px] text-slate-500 flex items-center gap-1">
               <Info size={11} className="text-slate-400" />
-              <span>Je kunt deze tekst nog aanpassen voordat je verstuurt.</span>
+              <span>{t('Je kunt deze tekst nog aanpassen voordat je verstuurt.', 'You can edit this text before sending.')}</span>
             </p>
           </div>
 
           {/* Primary Action Buttons: WhatsApp & Messenger */}
           <div className="space-y-2 pt-1">
-            {/* 1. WhatsApp Direct Anchor Link */}
             <a
               href={waUrl}
               target="_blank"
@@ -241,13 +248,12 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
               <Send size={18} />
               <span>
                 {data.targetName 
-                  ? `Stuur via WhatsApp naar ${data.targetName}` 
-                  : '📲 Deel via WhatsApp'}
+                  ? t(`Stuur via WhatsApp naar ${data.targetName}`, `Send via WhatsApp to ${data.targetName}`)
+                  : t('📲 Deel via WhatsApp', '📲 Share via WhatsApp')}
               </span>
               <ExternalLink size={14} className="opacity-70" />
             </a>
 
-            {/* 2. Facebook Messenger Link */}
             <a
               href={messengerUrl}
               target="_blank"
@@ -258,8 +264,8 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
               <Facebook size={18} />
               <span>
                 {data.targetName
-                  ? `Stuur via Messenger naar ${data.targetName}`
-                  : '💬 Deel via Facebook Messenger'}
+                  ? t(`Stuur via Messenger naar ${data.targetName}`, `Send via Messenger to ${data.targetName}`)
+                  : t('💬 Deel via Facebook Messenger', '💬 Share via Facebook Messenger')}
               </span>
               <ExternalLink size={14} className="opacity-70" />
             </a>
@@ -274,19 +280,18 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
             >
               <span className="flex items-center gap-1.5">
                 <Settings size={13} className="text-slate-400" />
-                <span>Vaste groepslinks instellen (WhatsApp & Messenger)</span>
+                <span>{t('Vaste groepslinks instellen (WhatsApp & Messenger)', 'Configure group links (WhatsApp & Messenger)')}</span>
               </span>
               <span className="text-[10px] text-blue-600 font-bold">
-                {showSettings ? 'Verberg' : 'Instellen'}
+                {showSettings ? t('Verberg', 'Hide') : t('Instellen', 'Settings')}
               </span>
             </button>
 
             {showSettings && (
               <div className="mt-2.5 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-3 animate-in fade-in duration-150">
-                {/* WhatsApp Group Link */}
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-700 block">
-                    WhatsApp Groepslink (bijv. https://chat.whatsapp.com/...)
+                    {t('WhatsApp Groepslink (bijv. https://chat.whatsapp.com/...)', 'WhatsApp Group Link (e.g. https://chat.whatsapp.com/...)')}
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -301,15 +306,14 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                       onClick={handleSaveGroupLink}
                       className="px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
                     >
-                      {groupLinkSaved ? 'Opgeslagen!' : 'Opslaan'}
+                      {groupLinkSaved ? t('Opgeslagen!', 'Saved!') : t('Opslaan', 'Save')}
                     </button>
                   </div>
                 </div>
 
-                {/* Facebook Messenger Group / Chat Link */}
                 <div className="space-y-1 pt-2 border-t border-slate-200">
                   <label className="text-[11px] font-bold text-slate-700 block">
-                    Facebook Messenger Groep of Pagina (bijv. https://m.me/... of chatlink)
+                    {t('Facebook Messenger Groep of Pagina (bijv. https://m.me/...)', 'Facebook Messenger Group or Page (e.g. https://m.me/...)')}
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -324,7 +328,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
                       onClick={handleSaveMessengerLink}
                       className="px-3 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
                     >
-                      {messengerLinkSaved ? 'Opgeslagen!' : 'Opslaan'}
+                      {messengerLinkSaved ? t('Opgeslagen!', 'Saved!') : t('Opslaan', 'Save')}
                     </button>
                   </div>
                 </div>
@@ -335,7 +339,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
           {/* Auto-Prompt Preference */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center justify-between text-xs">
             <span className="text-slate-600 text-[11px] font-medium pr-2">
-              Toon dit venster automatisch bij updates en berichten
+              {t('Toon dit venster automatisch bij updates en berichten', 'Show this window automatically for updates & notices')}
             </span>
             <input
               type="checkbox"
@@ -353,7 +357,7 @@ export default function AutoWhatsAppModal({ data, onClose, onSentWhatsApp }: Aut
             onClick={onClose}
             className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
           >
-            Sluiten
+            {t('Sluiten', 'Close')}
           </button>
         </div>
       </div>

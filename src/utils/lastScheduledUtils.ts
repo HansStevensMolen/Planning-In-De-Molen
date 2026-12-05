@@ -284,3 +284,42 @@ export function computeLastScheduledMap(
 
   return result;
 }
+
+const DAYS_FULL_EN_LS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const MONTHS_EN_LS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+const MONTHS_SHORT_EN_LS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatLastScheduledLabels(
+  info: LastScheduledInfo,
+  lang: 'nl' | 'en' = 'nl'
+): { dayLabel: string; shortLabel: string; fullLabel: string } {
+  if (lang === 'nl') {
+    return {
+      dayLabel: info.dayLabel,
+      shortLabel: info.shortLabel,
+      fullLabel: info.fullLabel
+    };
+  }
+  const parts = (info.isoDate || '').split('-');
+  if (parts.length !== 3) {
+    return { dayLabel: info.dayLabel, shortLabel: info.shortLabel, fullLabel: info.fullLabel };
+  }
+  const year = Number(parts[0]);
+  const monthIdx = Number(parts[1]) - 1;
+  const dayOfMonth = Number(parts[2]);
+  const utc = new Date(Date.UTC(year, monthIdx, dayOfMonth));
+  const dayIdx = Number.isNaN(utc.getTime()) ? info.day : (utc.getUTCDay() + 6) % 7;
+  const dayFull = DAYS_FULL_EN_LS[dayIdx] || '';
+  const mFull = MONTHS_EN_LS[monthIdx] || '';
+  const mShort = MONTHS_SHORT_EN_LS[monthIdx] || '';
+  const deptEn = info.department === 'keuken' ? 'Kitchen' : 'Front of House';
+  const dayLabel = `${dayFull}, ${mFull} ${dayOfMonth}, ${year}`;
+  const shortLabel = `${dayFull} ${dayOfMonth} ${mShort} (W${info.weekNumber})`;
+  const fullLabel = info.source === 'manual'
+    ? `${dayLabel} (Week ${info.weekNumber}) • Manually entered`
+    : `${dayLabel} (Week ${info.weekNumber}) • ${info.startTime} - ${info.endTime} (${deptEn})`;
+  return { dayLabel, shortLabel, fullLabel };
+}

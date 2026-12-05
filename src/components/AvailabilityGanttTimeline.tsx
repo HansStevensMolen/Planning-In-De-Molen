@@ -48,6 +48,7 @@ import {
 import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability, DayAvailability } from '../types';
 import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeAvailability } from '../utils/weekUtils';
 import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
+import { getSluitOptionLabel } from '../utils/availabilityTimeOptions';
 import { sortEmployeesByDayAvailability, deduplicateEmployees, canEmployeeWorkSluitOrHulpsluit } from '../utils/employeeSortUtils';
 
 export interface AvailabilityGanttTimelineProps {
@@ -72,9 +73,9 @@ const DAYS_OF_WEEK = [
   'Zondag'
 ];
 
-// Timeline boundaries: 10:00 to 02:30 (next day, i.e. 26.5 decimal)
-const TIMELINE_START = 10.0;
-const TIMELINE_END = 27.0; // 03:00 to give breathing room for 02:30 closing shifts
+// Timeline boundaries: 09:30 to 03:00 (next day)
+const TIMELINE_START = 9.5;
+const TIMELINE_END = 27.0; // 03:00 to give breathing room for 02:00 closing shifts
 const TOTAL_HOURS = TIMELINE_END - TIMELINE_START;
 
 // Hours for the timeline ruler and chart (10:00 to 02:00)
@@ -142,20 +143,21 @@ export default function AvailabilityGanttTimeline({
     const isUnavailable = dayAvail?.status === 'unavailable';
 
     // Start time resolution
-    let startStr = dayAvail?.startTime || (dayIdx === 6 ? '10:00' : dayIdx >= 4 ? '11:00' : '16:00');
+    const isSpecialHoliday = selectedWeek === 99 && dayIdx !== 6;
+    let startStr = dayAvail?.startTime || (dayIdx === 6 || isSpecialHoliday ? '10:00' : dayIdx >= 4 ? '11:30' : '16:00');
     if (!dayAvail?.startTime) {
-      if (emp.statuut === 'Vast') startStr = '11:00';
+      if (emp.statuut === 'Vast') startStr = (dayIdx === 6 || isSpecialHoliday) ? '10:00' : '11:30';
       else startStr = '16:00';
     }
 
     // End time resolution
-    let endStr = dayAvail?.endTime || 'Sluit';
+    let endStr = dayAvail?.endTime || getSluitOptionLabel(dayIdx, selectedWeek === 99);
     if (isMinorStudent(emp)) {
       endStr = '23:00'; // Belgian law: no minor work past 23:00
     }
 
-    const startDec = timeStringToDecimalHours(startStr, false, dayIdx, dayAvail?.notes);
-    let endDec = timeStringToDecimalHours(endStr, true, dayIdx, dayAvail?.notes);
+    const startDec = timeStringToDecimalHours(startStr, false, dayIdx, dayAvail?.notes, selectedWeek);
+    let endDec = timeStringToDecimalHours(endStr, true, dayIdx, dayAvail?.notes, selectedWeek);
     if (isMinorStudent(emp) && endDec > 23.0) {
       endDec = 23.0;
     }
@@ -206,8 +208,8 @@ export default function AvailabilityGanttTimeline({
       const scheduledThisHour = availableEmployeesThisHour.filter(emp => {
         const empShifts = weekShifts.filter(s => s.employeeId === emp.id && s.day === dayIndex);
         return empShifts.some(s => {
-          const sStart = timeStringToDecimalHours(s.startTime, false, dayIndex, s.notes);
-          const sEnd = timeStringToDecimalHours(s.endTime, true, dayIndex, s.notes);
+          const sStart = timeStringToDecimalHours(s.startTime, false, dayIndex, s.notes, s.weekNumber ?? selectedWeek);
+          const sEnd = timeStringToDecimalHours(s.endTime, true, dayIndex, s.notes, s.weekNumber ?? selectedWeek);
           return sStart < hourEnd && sEnd > hourStart;
         });
       });
@@ -932,8 +934,8 @@ export default function AvailabilityGanttTimeline({
 
                         {/* 2. Scheduled Shift Bars on top (Foreground) */}
                         {windowInfo.empDayShifts.map((shift) => {
-                          const sStart = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes);
-                          const sEnd = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes);
+                          const sStart = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                          const sEnd = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
 
                           const clampedStart = Math.max(TIMELINE_START, sStart);
                           const clampedEnd = Math.min(TIMELINE_END, sEnd);

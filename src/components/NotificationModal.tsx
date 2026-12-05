@@ -60,6 +60,7 @@ interface NotificationModalProps {
   onMarkNotified: (employeeIds: string[], type: 'email' | 'whatsapp' | 'both') => void;
   onPostNotice?: (notice: Omit<Notice, 'id' | 'date'>) => void;
   onUpdateAppSettings?: (settings: Partial<AppSettings>) => void;
+  initialDepartment?: 'all' | Department;
 }
 
 export default function NotificationModal({
@@ -73,17 +74,24 @@ export default function NotificationModal({
   appSettings,
   onMarkNotified,
   onPostNotice,
-  onUpdateAppSettings
+  onUpdateAppSettings,
+  initialDepartment = 'all'
 }: NotificationModalProps) {
   const [selectedWeek, setSelectedWeek] = useState<number>(weekNumber);
   const [activeTab, setActiveTab] = useState<'individual' | 'team_whatsapp' | 'outlook_calendar' | 'availability_reminders'>('individual');
-  const [deptFilter, setDeptFilter] = useState<'all' | Department>('all');
+  const [deptFilter, setDeptFilter] = useState<'all' | Department>(initialDepartment);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [batchSuccessMessage, setBatchSuccessMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedWeek(weekNumber);
   }, [weekNumber]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDeptFilter(initialDepartment);
+    }
+  }, [isOpen, initialDepartment]);
 
   if (!isOpen) return null;
 
@@ -761,7 +769,12 @@ export default function NotificationModal({
 
             // 1. Post group notice
             if (onPostNotice) {
-              const groupNotice = createGroupAvailabilityReminderNotice(missingEmployees.length, targetWeekNumber);
+              const groupNotice = createGroupAvailabilityReminderNotice(
+                missingEmployees.length,
+                targetWeekNumber,
+                'Hans Stevens',
+                deptFilter === 'keuken' ? 'keuken' : deptFilter === 'zaal' ? 'zaal' : 'all'
+              );
               onPostNotice(groupNotice);
 
               // 2. Post personal notices to each missing employee

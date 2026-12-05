@@ -7,21 +7,20 @@ import {
   MessageSquare, 
   ShieldCheck, 
   Cloud, 
-  Users, 
   Smartphone, 
-  Calendar,
   X,
   RefreshCw,
-  Info,
-  Apple,
-  Download
+  Info
 } from 'lucide-react';
 import SmartphoneInstallModal from './SmartphoneInstallModal';
+import { useLanguage } from '../contexts/LanguageContext';
+import { AppMode } from '../utils/i18n';
 
 interface ShareTeamModalProps {
   isOpen: boolean;
   onClose: () => void;
   sharedUrl: string;
+  appMode?: AppMode;
   cloudSyncStatus: 'synced' | 'syncing' | 'error' | 'idle';
   lastSyncTime?: string | null;
   onForceCloudSync?: () => Promise<void>;
@@ -33,12 +32,19 @@ export default function ShareTeamModal({
   isOpen,
   onClose,
   sharedUrl,
+  appMode: propAppMode,
   cloudSyncStatus,
   lastSyncTime,
   onForceCloudSync,
   employeesCount,
   shiftsCount
 }: ShareTeamModalProps) {
+  const { lang, t, appMode: ctxAppMode } = useLanguage();
+  const initialMode = propAppMode || ctxAppMode;
+
+  const [shareTarget, setShareTarget] = useState<'zaal' | 'keuken_nl' | 'keuken_en'>(() =>
+    initialMode === 'keuken' ? (lang === 'en' ? 'keuken_en' : 'keuken_nl') : 'zaal'
+  );
   const [copied, setCopied] = useState(false);
   const [syncingManual, setSyncingManual] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
@@ -46,15 +52,22 @@ export default function ShareTeamModal({
 
   if (!isOpen) return null;
 
+  const cleanBase = sharedUrl.replace(/\/$/, '').split('?')[0];
+  const targetUrl =
+    shareTarget === 'keuken_en'
+      ? `${cleanBase}/?app=keuken&lang=en`
+      : shareTarget === 'keuken_nl'
+      ? `${cleanBase}/?app=keuken`
+      : cleanBase;
+
   const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(sharedUrl);
+      await navigator.clipboard.writeText(targetUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
-      // Fallback
       const input = document.createElement('input');
-      input.value = sharedUrl;
+      input.value = targetUrl;
       document.body.appendChild(input);
       input.select();
       document.execCommand('copy');
@@ -64,10 +77,14 @@ export default function ShareTeamModal({
     }
   };
 
-  const whatsappMessage = encodeURIComponent(
-    `Hallo team In De Molen! ☕\n\nHier is de link naar ons digitale weekrooster en personeelsportaal:\n${sharedUrl}\n\n👉 Bekijk je ingeplande diensten voor de komende weken.\n👉 Bevestig je diensten als 'Gezien'.\n👉 Geef je beschikbaarheden tijdig door!\n\nGroeten,\nHans`
-  );
-  const whatsappUrl = `https://wa.me/?text=${whatsappMessage}`;
+  const whatsappText =
+    shareTarget === 'keuken_en' || shareTarget === 'keuken_nl'
+      ? `🍳 *In De Molen — Keuken / Kitchen Staff Portal*\n\nNL: Bekijk je keukenrooster, uren en geef je beschikbaarheid door:\nEN: View your kitchen schedule, hours & submit your availability:\n👉 ${targetUrl}\n\nGroeten / Best,\nHans`
+      : lang === 'en'
+      ? `Hi In De Molen team! ☕\n\nHere is the link to our digital schedule and staff portal:\n${targetUrl}\n\n👉 View your upcoming shifts.\n👉 Confirm your shifts as 'Seen'.\n👉 Submit your availability on time!\n\nBest,\nHans`
+      : `Hallo team In De Molen! ☕\n\nHier is de link naar ons digitale weekrooster en personeelsportaal:\n${targetUrl}\n\n👉 Bekijk je ingeplande diensten voor de komende weken.\n👉 Bevestig je diensten als 'Gezien'.\n👉 Geef je beschikbaarheden tijdig door!\n\nGroeten,\nHans`;
+
+  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
 
   const handleManualSync = async () => {
     if (!onForceCloudSync) return;
@@ -75,7 +92,10 @@ export default function ShareTeamModal({
       setSyncingManual(true);
       setSyncSuccessMsg(null);
       await onForceCloudSync();
-      setSyncSuccessMsg('Alle roosters en personeelsgegevens succesvol geüpload naar Google Cloud!');
+      setSyncSuccessMsg(t(
+        'Alle roosters en personeelsgegevens succesvol geüpload naar Google Cloud!',
+        'All schedules and staff data uploaded successfully to Google Cloud!'
+      ));
       setTimeout(() => setSyncSuccessMsg(null), 4000);
     } catch (e) {
       console.error(e);
@@ -109,10 +129,10 @@ export default function ShareTeamModal({
           </div>
           <div>
             <h2 className="text-xl md:text-2xl font-black text-slate-800 tracking-tight">
-              Delen met het Team & Cloud Opslag
+              {t('Delen met het Team & Cloud Opslag', 'Share with Team & Cloud Storage')}
             </h2>
             <p className="text-xs md:text-sm text-slate-500">
-              Hoe teamleden de planning bekijken en hoe gegevens veilig bewaard blijven
+              {t('Hoe teamleden de planning bekijken en hoe gegevens veilig bewaard blijven', 'How staff view schedules and how data is safely synced')}
             </p>
           </div>
         </div>
@@ -128,12 +148,15 @@ export default function ShareTeamModal({
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
                   <span className="text-sm font-black text-emerald-950 uppercase tracking-tight">
-                    Google Cloud Firestore Verbonden
+                    {t('Google Cloud Firestore Verbonden', 'Google Cloud Firestore Connected')}
                   </span>
                 </div>
                 <p className="text-xs text-emerald-800 mt-0.5">
-                  Alle gegevens ({employeesCount} personeelsleden, {shiftsCount} diensten) worden veilig gesynchroniseerd.
-                  {lastSyncTime && <span className="font-semibold ml-1">• Laatste sync: {lastSyncTime}</span>}
+                  {t(
+                    `Alle gegevens (${employeesCount} personeelsleden, ${shiftsCount} diensten) worden veilig gesynchroniseerd.`,
+                    `All data (${employeesCount} staff members, ${shiftsCount} shifts) is safely synchronized.`
+                  )}
+                  {lastSyncTime && <span className="font-semibold ml-1">• {t('Laatste sync:', 'Last sync:')} {lastSyncTime}</span>}
                 </p>
               </div>
             </div>
@@ -146,7 +169,7 @@ export default function ShareTeamModal({
                 className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition active:scale-95 shrink-0 shadow-sm disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw size={13} className={syncingManual ? 'animate-spin' : ''} />
-                <span>{syncingManual ? 'Synchroniseren...' : 'Nu Synchroniseren'}</span>
+                <span>{syncingManual ? t('Synchroniseren...', 'Syncing...') : t('Nu Synchroniseren', 'Sync Now')}</span>
               </button>
             )}
           </div>
@@ -159,78 +182,79 @@ export default function ShareTeamModal({
           )}
         </div>
 
-        {/* AI Studio Publication Notice Banner */}
-        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 mb-5 text-amber-950">
-          <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 font-bold text-sm shadow-sm mt-0.5">
-              💡
-            </div>
-            <div className="space-y-1.5 text-xs leading-relaxed">
-              <div className="font-black uppercase tracking-tight text-amber-900 text-sm flex items-center gap-2">
-                <span>Hoe zet u deze link online voor het team?</span>
-                <span className="bg-amber-200 text-amber-800 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase">1-Klik Publiceren</span>
-              </div>
-              <p className="text-amber-900 font-medium">
-                De app bevindt zich nu in uw persoonlijke werkomgeving. Om de deelbare link voor iedereen toegankelijk te maken:
-              </p>
-              <ol className="list-decimal list-inside space-y-1 pl-1 text-amber-950 font-semibold">
-                <li>
-                  Klik <strong>rechtsboven in het scherm van Google AI Studio</strong> op de knop <strong className="bg-white border border-amber-300 px-1.5 py-0.5 rounded text-slate-800">"Share"</strong> (of "Delen").
-                </li>
-                <li>
-                  Selecteer <strong>"Share app"</strong> en bevestig.
-                </li>
-                <li>
-                  Google publiceert de app dan direct naar het web. Vanaf dat moment werkt onderstaande link voor ieder teamlid op elke smartphone of pc!
-                </li>
-              </ol>
-            </div>
+        {/* Target Link Selector: Zaal vs Kitchen NL vs Kitchen EN */}
+        <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4 mb-5 space-y-2.5">
+          <div className="text-xs font-black uppercase tracking-tight text-amber-950">
+            {t('Welke app-link wil je delen?', 'Which app link would you like to share?')}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setShareTarget('zaal')}
+              className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
+                shareTarget === 'zaal'
+                  ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                  : 'bg-white text-slate-700 border-amber-200 hover:bg-orange-50'
+              }`}
+            >
+              🍽️ {t('Zaal / Algemeen', 'Floor / General')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareTarget('keuken_nl')}
+              className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
+                shareTarget === 'keuken_nl'
+                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                  : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/50'
+              }`}
+            >
+              🍳 {t('Keuken (NL/EN)', 'Kitchen (NL/EN)')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShareTarget('keuken_en')}
+              className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
+                shareTarget === 'keuken_en'
+                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                  : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/50'
+              }`}
+            >
+              🇬🇧 {t('Keuken Direct Engels', 'Kitchen Direct EN')}
+            </button>
           </div>
         </div>
 
         {/* Share Link Section */}
         <div className="space-y-2 mb-6">
           <label className="text-xs font-black uppercase text-slate-600 tracking-wider flex items-center justify-between">
-            <span>Deelbare Team-Link (Directe Toegang)</span>
-            <span className="text-[11px] font-normal text-slate-400">Voor smartphone, tablet & pc</span>
+            <span>{t('Deelbare Team-Link (Directe Toegang)', 'Shareable Team Link (Direct Access)')}</span>
+            <span className="text-[11px] font-normal text-slate-400">{t('Voor smartphone, tablet & pc', 'For phone, tablet & desktop')}</span>
           </label>
           <div className="flex items-center gap-2">
             <input
               type="text"
               readOnly
-              value={sharedUrl}
+              value={targetUrl}
               className="flex-1 bg-slate-50 border-2 border-slate-200 rounded-xl px-3.5 py-2.5 text-xs md:text-sm font-mono text-slate-700 select-all focus:outline-none focus:border-orange-500"
             />
             <button
               type="button"
               onClick={handleCopyLink}
-              className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase rounded-xl flex items-center gap-1.5 shadow-md transition active:scale-95 shrink-0"
+              className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase rounded-xl flex items-center gap-1.5 shadow-md transition active:scale-95 shrink-0 cursor-pointer"
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
-              <span>{copied ? 'Gekopieerd!' : 'Kopieer'}</span>
+              <span>{copied ? t('Gekopieerd!', 'Copied!') : t('Kopieer', 'Copy')}</span>
             </button>
             <a
-              href={sharedUrl}
+              href={targetUrl}
               target="_blank"
               rel="noreferrer"
               className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition shrink-0"
-              title="Open link in nieuw venster"
+              title={t('Open link in nieuw venster', 'Open link in new tab')}
             >
               <ExternalLink size={16} />
             </a>
           </div>
-          <p className="text-[11px] text-slate-500 flex items-center justify-between pt-1">
-            <span>🔗 Directe link: <span className="font-mono text-slate-700 font-bold">{sharedUrl}</span></span>
-            <a 
-              href={sharedUrl} 
-              target="_blank" 
-              rel="noreferrer" 
-              className="text-orange-600 hover:text-orange-700 font-bold hover:underline flex items-center gap-1"
-            >
-              <span>Test link in nieuw tabblad</span>
-              <ExternalLink size={11} />
-            </a>
-          </p>
         </div>
 
         {/* WhatsApp Instant Share Button & Smartphone PWA Guide */}
@@ -242,7 +266,7 @@ export default function ShareTeamModal({
             className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm uppercase rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition active:scale-95"
           >
             <MessageSquare size={18} />
-            <span>Deel direct in de Team WhatsApp-Groep 💬</span>
+            <span>{t('Deel direct in de Team WhatsApp-Groep 💬', 'Share directly in Team WhatsApp Group 💬')}</span>
           </a>
 
           <button
@@ -252,49 +276,43 @@ export default function ShareTeamModal({
           >
             <div className="flex items-center gap-2">
               <Smartphone size={17} />
-              <span>Hoe zet personeel dit als app op hun smartphone? (Android & iOS)</span>
+              <span>{t('Hoe zet personeel dit als app op hun smartphone? (Android & iOS)', 'How staff install this as an app on their phone (Android & iOS)')}</span>
             </div>
             <span className="bg-white/20 px-2 py-0.5 rounded-lg text-[10px] tracking-normal font-bold">
-              Bekijk Gids 📲
+              {t('Bekijk Gids 📲', 'View Guide 📲')}
             </span>
           </button>
         </div>
 
-        {/* Step-by-Step Explanation for Team Members */}
+        {/* Step-by-Step Explanation */}
         <div className="bg-slate-50 rounded-2xl p-4 md:p-5 border border-slate-200 space-y-3.5">
           <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
             <Info size={14} className="text-orange-600" />
-            <span>Hoe werkt het in de praktijk?</span>
+            <span>{t('Hoe werkt het in de praktijk?', 'How does it work?')}</span>
           </h3>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-1.5">
-              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">
-                1
-              </div>
-              <h4 className="text-xs font-black text-slate-800">Team opent de link</h4>
+              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">1</div>
+              <h4 className="text-xs font-black text-slate-800">{t('Team opent de link', 'Team opens the link')}</h4>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Elk teamlid kan de link op hun smartphone openen zonder dat zij iets hoeven te installeren.
+                {t('Elk teamlid kan de link op hun smartphone openen zonder dat zij iets hoeven te installeren.', 'Every team member can open the link on their phone with zero installation needed.')}
               </p>
             </div>
 
             <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-1.5">
-              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">
-                2
-              </div>
-              <h4 className="text-xs font-black text-slate-800">Personeel Portal</h4>
+              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">2</div>
+              <h4 className="text-xs font-black text-slate-800">{t('Personeel Portaal', 'Staff Portal')}</h4>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Zij selecteren hun eigen naam. Daar zien ze hun uren, bevestigen ze diensten en vullen ze beschikbaarheid in.
+                {t('Zij selecteren hun eigen naam en schakelen moeiteloos tussen NL en EN.', 'They select their name and switch effortlessly between NL and EN.')}
               </p>
             </div>
 
             <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-1.5">
-              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">
-                3
-              </div>
-              <h4 className="text-xs font-black text-slate-800">Beheerder Beveiligd</h4>
+              <div className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-black text-xs">3</div>
+              <h4 className="text-xs font-black text-slate-800">{t('Beheerder Beveiligd', 'Manager Protected')}</h4>
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Het beheerpaneel is vergrendeld met je manager-e-mail en pincode <code className="font-mono text-orange-600 bg-orange-50 px-1 py-0.5 rounded">1234</code>.
+                {t('Het beheerpaneel is vergrendeld met je manager-e-mail en pincode', 'The manager dashboard is locked with your manager email and PIN')} <code className="font-mono text-orange-600 bg-orange-50 px-1 py-0.5 rounded">1234</code>.
               </p>
             </div>
           </div>
@@ -302,7 +320,7 @@ export default function ShareTeamModal({
           <div className="flex items-center gap-2 pt-2 border-t border-slate-200 text-xs text-slate-600">
             <ShieldCheck size={16} className="text-emerald-600 shrink-0" />
             <span>
-              <strong>Gegevensveiligheid:</strong> Alle wijzigingen worden automatisch realtime in de Cloud opgeslagen. Geen risico op dataverlies bij het wissen van browsergeschiedenis.
+              <strong>{t('Gegevensveiligheid:', 'Data safety:')}</strong> {t('Alle wijzigingen worden automatisch realtime in de Cloud opgeslagen.', 'All changes are saved automatically in real time to the Cloud.')}
             </span>
           </div>
         </div>
@@ -312,9 +330,9 @@ export default function ShareTeamModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-black uppercase rounded-xl transition active:scale-95"
+            className="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-xs font-black uppercase rounded-xl transition active:scale-95 cursor-pointer"
           >
-            Sluiten
+            {t('Sluiten', 'Close')}
           </button>
         </div>
 
@@ -322,7 +340,7 @@ export default function ShareTeamModal({
         <SmartphoneInstallModal
           isOpen={showSmartphoneModal}
           onClose={() => setShowSmartphoneModal(false)}
-          sharedUrl={sharedUrl}
+          sharedUrl={targetUrl}
         />
       </div>
     </div>

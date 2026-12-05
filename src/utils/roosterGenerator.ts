@@ -1,6 +1,7 @@
 import { Shift, Employee, EmployeeAvailability, Department } from '../types';
 import { isMinorStudent, isShiftEndingAfter23, calculateShiftDurationHours } from './employeeAgeUtils';
-import { getEffectiveEmployeeAvailability } from './weekUtils';
+import { getEffectiveEmployeeAvailability, SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
+import { getOpenOptionLabel, getSluitOptionLabel } from './availabilityTimeOptions';
 
 export interface RequiredSlot {
   period: 'overdag' | 'avond';
@@ -47,7 +48,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         period: 'overdag',
         roleType: 'dag',
         department: 'zaal',
-        defaultStart: '10u00',
+        defaultStart: 'Open (10u00)',
         defaultEnd: '18u00',
         notes: 'Overdag Zaal (Opening 10u)'
       },
@@ -55,7 +56,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         period: 'overdag',
         roleType: 'dag',
         department: 'keuken',
-        defaultStart: '10u00',
+        defaultStart: 'Open (10u00)',
         defaultEnd: '18u00',
         notes: 'Overdag Keuken (Brunch & lunch)'
       }
@@ -67,7 +68,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         period: 'overdag',
         roleType: 'dag',
         department: 'zaal',
-        defaultStart: 'Open',
+        defaultStart: 'Open (11u30)',
         defaultEnd: '18u00',
         notes: 'Overdag Zaal (Dagdienst)'
       },
@@ -75,7 +76,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         period: 'overdag',
         roleType: 'dag',
         department: 'keuken',
-        defaultStart: 'Open',
+        defaultStart: 'Open (11u30)',
         defaultEnd: '18u00',
         notes: 'Overdag Keuken (Dagdienst)'
       }
@@ -99,7 +100,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
     roleType: 'sluit',
     department: 'zaal',
     defaultStart: isSunday ? '15u30' : '16u00',
-    defaultEnd: 'Sluit',
+    defaultEnd: getSluitOptionLabel(day),
     notes: 'Avonddienst • Sluit'
   });
 
@@ -353,10 +354,10 @@ export function generateSmartAutoPlan(
 
         // Wetgeving controle voor minderjarigen (<18): mag niet na 23u00 & max 8u/dag
         if (isEmpMinor) {
-          if (isShiftEndingAfter23(candidateEnd, day, slot.notes)) {
+          if (isShiftEndingAfter23(candidateEnd, day, slot.notes, weekNumber)) {
             candidateEnd = '23u00';
           }
-          const duration = calculateShiftDurationHours(candidateStart, candidateEnd, day, slot.notes);
+          const duration = calculateShiftDurationHours(candidateStart, candidateEnd, day, slot.notes, weekNumber);
           if (duration > 8) {
             continue; // Overschrijdt 8 uur per dag limiet
           }
@@ -415,13 +416,16 @@ export function generateSmartAutoPlan(
           matchedStartTime = candidateStart;
           // Keep canonical role end times for Sluit and Hulpsluit
           if (slot.roleType === 'sluit') {
-            matchedEndTime = 'Sluit';
+            matchedEndTime = getSluitOptionLabel(day, weekNumber === SPECIAL_DAYS_WEEK_NUMBER);
           } else if (slot.roleType === 'hulpsluit') {
             matchedEndTime = 'Hulpsluit';
           } else if (slot.roleType === 'dag') {
             matchedEndTime = '18u00';
           } else {
             matchedEndTime = candidateEnd;
+          }
+          if (candidateStart === 'Open') {
+            matchedStartTime = getOpenOptionLabel(day, weekNumber === SPECIAL_DAYS_WEEK_NUMBER);
           }
         }
       }
@@ -439,7 +443,7 @@ export function generateSmartAutoPlan(
       if (bestCandidate) {
         // Double-check: If candidate is minor student, never end past 23:00
         if (isMinorStudent(bestCandidate)) {
-          if (isShiftEndingAfter23(matchedEndTime, day)) {
+          if (isShiftEndingAfter23(matchedEndTime, day, slot.notes, weekNumber)) {
             matchedEndTime = '23u00';
           }
         }

@@ -104,11 +104,66 @@ export function generateScheduleUpdateWhatsAppText(params: {
   department?: Department | 'alles';
   appUrl?: string;
   notes?: string;
+  lang?: 'nl' | 'en';
 }): string {
-  const { weekNumber, shiftsCount, shifts, employees, department, appUrl, notes } = params;
+  const { weekNumber, shiftsCount, shifts, employees, department, appUrl, notes, lang = 'nl' } = params;
   const meta = getWeekMeta(weekNumber);
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
+
+  if (lang === 'en') {
+    const deptTitle = department === 'keuken' ? '🍳 KITCHEN' : department === 'zaal' ? '🍽️ FRONT OF HOUSE' : 'SCHEDULE';
+    let msg = `📋 *SCHEDULE WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n`;
+    msg += `══════════════════════════\n\n`;
+    msg += `Hi team! 👋\n\n`;
+    msg += `Here is the work schedule for *Week ${weekNumber}*${dateRangeStr}.\n\n`;
+    if (notes) {
+      msg += `ℹ️ *Notes:* ${notes}\n\n`;
+    }
+    if (shifts && shifts.length > 0 && employees && employees.length > 0) {
+      const DAYS_EN = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+      const filteredShifts = shifts.filter(s => {
+        if (s.status !== 'published') return false;
+        if (!department || department === 'alles') return true;
+        const emp = employees.find(e => e.id === s.employeeId);
+        const shiftDept = s.department || emp?.department || 'zaal';
+        return shiftDept === department;
+      });
+
+      DAYS_EN.forEach((dayName, dayIndex) => {
+        const dayShifts = filteredShifts
+          .filter(s => Number(s.day) === dayIndex)
+          .sort((a, b) => {
+            const timeA = (a.startTime || '00:00').replace(':', '');
+            const timeB = (b.startTime || '00:00').replace(':', '');
+            return parseInt(timeA, 10) - parseInt(timeB, 10);
+          });
+        const dateInfo = getDayDateInfo(weekNumber, dayIndex);
+        msg += `📅 *${dayName.toUpperCase()} (${dateInfo.shortDate})*\n`;
+        if (dayShifts.length === 0) {
+          msg += `  _No shifts scheduled_\n\n`;
+        } else {
+          dayShifts.forEach(s => {
+            const emp = employees.find(e => e.id === s.employeeId);
+            const name = emp ? emp.name : 'Staff member';
+            const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
+            const deptLabel = (s.department || emp?.department) === 'keuken' ? '🍳 Kitchen' : '🍽️ Floor';
+            msg += `  • ${name}${roleBadge}: ${s.startTime} - ${s.endTime} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
+          });
+          msg += `\n`;
+        }
+      });
+      msg += `📊 *Total:* ${filteredShifts.length} shift(s)\n\n`;
+    } else if (shiftsCount && shiftsCount > 0) {
+      msg += `📊 *Scheduled shifts:* ${shiftsCount}\n\n`;
+    }
+    msg += `📱 *View your hours & confirm your shifts in the staff portal:*\n`;
+    msg += `👉 ${effectiveAppUrl}\n\n`;
+    msg += `⚠️ _Please review your shifts ASAP and mark them as 'Seen' in the app._\n`;
+    msg += `Questions or want to swap a shift? Use the swap board in the portal!\n\n`;
+    msg += `See you soon! 🍻\nBest,\nHans`;
+    return msg;
+  }
 
   const deptTitle = department === 'keuken' ? '🍳 KEUKEN' : department === 'zaal' ? '🍽️ ZAAL' : 'PLANNING';
 
@@ -176,10 +231,23 @@ export function generateScheduleUpdateWhatsAppText(params: {
 /**
  * Generates WhatsApp message for 6-weeks schedule update
  */
-export function generateSixWeeksUpdateWhatsAppText(targetWeeks: number[], appUrl?: string): string {
+export function generateSixWeeksUpdateWhatsAppText(targetWeeks: number[], appUrl?: string, lang: 'nl' | 'en' = 'nl'): string {
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const firstWeek = targetWeeks[0];
   const lastWeek = targetWeeks[targetWeeks.length - 1];
+
+  if (lang === 'en') {
+    let msg = `📅 *6-WEEK SCHEDULE PUBLISHED!*\n`;
+    msg += `*In De Molen*\n`;
+    msg += `══════════════════════════\n\n`;
+    msg += `Hi everyone! 👋\n\n`;
+    msg += `The schedule for the next 6 weeks (*Week ${firstWeek} to Week ${lastWeek}*) is now live in our staff portal!\n\n`;
+    msg += `📱 *Open the app to view your shifts:*\n`;
+    msg += `👉 ${effectiveAppUrl}\n\n`;
+    msg += `💡 *Tip:* You can sync your shifts to Google, Apple, or Outlook Calendar in 1 click.\n\n`;
+    msg += `Best,\nHans`;
+    return msg;
+  }
 
   let msg = `📅 *6 WEKEN PLANNING GEPUBLICEERD!*\n`;
   msg += `*In De Molen*\n`;
@@ -197,12 +265,26 @@ export function generateSixWeeksUpdateWhatsAppText(targetWeeks: number[], appUrl
 /**
  * Generates WhatsApp message for a bulletin notice (mededeling)
  */
-export function generateNoticeWhatsAppText(notice: Notice, appUrl?: string): string {
+export function generateNoticeWhatsAppText(notice: Notice, appUrl?: string, lang: 'nl' | 'en' = 'nl'): string {
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const categoryEmoji = 
     notice.category === 'belangrijk' ? '🚨' :
     notice.category === 'planning' ? '📅' :
     notice.category === 'wijziging' ? '🔄' : '📢';
+
+  if (lang === 'en') {
+    let msg = `${categoryEmoji} *NEW NOTICE: ${notice.title.toUpperCase()}*\n`;
+    msg += `*In De Molen*\n`;
+    msg += `══════════════════════════\n\n`;
+    msg += `${notice.content}\n\n`;
+    msg += `──────────────────────────\n`;
+    msg += `👤 *Posted by:* ${notice.author}\n`;
+    msg += `📅 *Date:* ${notice.date}\n\n`;
+    msg += `📱 *Reply & read more in the staff portal:*\n`;
+    msg += `👉 ${effectiveAppUrl}\n\n`;
+    msg += `Best, Hans`;
+    return msg;
+  }
 
   let msg = `${categoryEmoji} *NIEUW BERICHT: ${notice.title.toUpperCase()}*\n`;
   msg += `*In De Molen*\n`;
@@ -233,6 +315,7 @@ export function generateShiftModificationWhatsAppText(params: {
   previousSummary?: string;
   reasonNote?: string;
   appUrl?: string;
+  lang?: 'nl' | 'en';
 }): string {
   const {
     employeeName,
@@ -245,16 +328,44 @@ export function generateShiftModificationWhatsAppText(params: {
     changeType,
     previousSummary,
     reasonNote,
-    appUrl
+    appUrl,
+    lang = 'nl'
   } = params;
   const effectiveAppUrl = appUrl || getShareableAppUrl();
   const icon = changeType === 'verwijderd' ? '❌' : changeType === 'toegevoegd' ? '➕' : '🔄';
   const isSpecial = isSpecialDaysWeek(weekNumber);
-  const weekHeading = isSpecial ? 'SPECIALE DAGEN' : `WEEK ${weekNumber}`;
-  const weekLabel = isSpecial ? 'Speciale dagen' : `Week ${weekNumber}`;
   const dateDisplay = dateStr && !dayName.toLowerCase().includes(dateStr.toLowerCase())
     ? `${dayName} ${dateStr}`
     : dayName;
+
+  if (lang === 'en') {
+    const weekHeading = isSpecial ? 'SPECIAL DAYS' : `WEEK ${weekNumber}`;
+    const weekLabel = isSpecial ? 'Special Days' : `Week ${weekNumber}`;
+    const changeEn = changeType === 'verwijderd' ? 'REMOVED' : changeType === 'toegevoegd' ? 'ADDED' : 'UPDATED';
+    let msg = `${icon} *CONFIRMED SHIFT ${changeEn}: ${weekHeading}*\n`;
+    msg += `*In De Molen*\n`;
+    msg += `══════════════════════════\n\n`;
+    msg += `Hi ${employeeName},\n\n`;
+    if (changeType === 'verwijderd') {
+      msg += `Your confirmed shift on *${dateDisplay}* (${startTime} - ${endTime}, ${department}) for *${weekLabel}* has been *${reasonNote || 'cancelled / removed'}* by the manager.\n\n`;
+    } else {
+      msg += `Your confirmed shift for *${weekLabel}* has been *${changeEn.toLowerCase()}* by the manager:\n`;
+      if (previousSummary) {
+        msg += `• *Previously:* ${previousSummary}\n`;
+      }
+      msg += `• *New day:* ${dateDisplay}\n`;
+      msg += `• *New hours:* ${startTime} to ${endTime}\n`;
+      msg += `• *Department:* ${department}\n\n`;
+      msg += `⚠️ _Please review this updated shift and confirm it as 'Seen' in the portal._\n\n`;
+    }
+    msg += `📱 *Check your current schedule in the portal:*\n`;
+    msg += `👉 ${effectiveAppUrl}\n\n`;
+    msg += `Best regards,\nHans`;
+    return msg;
+  }
+
+  const weekHeading = isSpecial ? 'SPECIALE DAGEN' : `WEEK ${weekNumber}`;
+  const weekLabel = isSpecial ? 'Speciale dagen' : `Week ${weekNumber}`;
 
   let msg = `${icon} *BEVESTIGDE SHIFT ${changeType.toUpperCase()}: ${weekHeading}*\n`;
   msg += `*In De Molen*\n`;

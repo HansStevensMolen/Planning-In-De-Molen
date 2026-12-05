@@ -54,6 +54,7 @@ import {
   normalizeEmployeeName,
   filterOutDeletedEmployees
 } from '../utils/employeeSortUtils';
+import { pruneExpiredNotices } from '../utils/noticeUtils';
 
 // 1. Initialize Firebase App
 let app: FirebaseApp;
@@ -832,9 +833,10 @@ export async function saveEmployeeAvatarToCloud(employeeId: string, avatarUrl: s
 export async function saveNoticesToCloud(notices: Notice[]): Promise<void> {
   if (isWriteQuotaPaused()) return;
   try {
+    const { activeNotices } = pruneExpiredNotices(notices);
     const docRef = doc(db, 'bulletin', 'notices_list');
     const sanitizedPayload = sanitizeForFirestore({
-      notices,
+      notices: activeNotices,
       updatedAt: Date.now()
     });
     await setDoc(docRef, sanitizedPayload);

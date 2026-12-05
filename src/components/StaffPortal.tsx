@@ -44,11 +44,14 @@ import {
   Volume2,
   Bell,
   AlertOctagon,
-  MoreHorizontal
+  MoreHorizontal,
+  ChefHat,
+  UtensilsCrossed
 } from 'lucide-react';
 import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailability, Department, RecurringAvailability, RecurringShiftPreference, RecurringFrequency, AppSettings, WorkedHoursEntry, ScheduleBackup } from '../types';
 import { fetchScheduleBackupsFromCloud } from '../services/firebase';
-import { computeLastScheduledMap } from '../utils/lastScheduledUtils';
+import { computeLastScheduledMap, formatLastScheduledLabels } from '../utils/lastScheduledUtils';
+import { isKitchenRelatedNotice, doesNoticeMatchDepartmentFilter, resolveNoticeDepartment } from '../utils/noticeUtils';
 import StaffProfileModal from './StaffProfileModal';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import StaffLogin from './StaffLogin';
@@ -108,6 +111,20 @@ import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees
 import StaffHoursTracker from './StaffHoursTracker';
 import { calculateShiftDurationHours, getShiftTimingDetails } from '../utils/employeeAgeUtils';
 import { buildMessengerUrl } from '../utils/whatsappNotificationUtils';
+import { useLanguage } from '../contexts/LanguageContext';
+import {
+  AppLanguage,
+  AppMode,
+  formatShiftTimeDisplay,
+  getDayName,
+  getDeptLabel,
+  getLocalizedDayDateInfo,
+  getLocalizedWeekLabel,
+  getNoticeCategoryLabel,
+  getShortDayName,
+  getStatuutLabel,
+  SPECIAL_DAYS_EN
+} from '../utils/i18n';
 
 import StaffHandbookModal from './StaffHandbookModal';
 
@@ -141,6 +158,7 @@ interface StaffPortalProps {
   onSaveWorkedHours?: (entry: WorkedHoursEntry) => void;
   onDeleteWorkedHours?: (entryId: string) => void;
   onAuthChange?: (employeeId: string | null) => void;
+  appMode?: AppMode;
 }
 
 const DAYS_OF_WEEK = [
@@ -158,10 +176,14 @@ import {
   getEndTimes as getEndTimesUtil,
   getSpecialDayBeginTimes,
   getSpecialDayEndTimes,
-  normalizeAvailabilityTime
+  getOpenOptionLabel,
+  getSluitOptionLabel,
+  normalizeAvailabilityTime,
+  getKitchenAvailabilityFormChoices,
+  formatStartTimeOptionLabel
 } from '../utils/availabilityTimeOptions';
 
-export const getBeginTimes = (day: number): string[] => getBeginTimesUtil(day);
+export const getBeginTimes = (day: number, department?: Department): string[] => getBeginTimesUtil(day, department);
 export const getEndTimes = (day: number, startTime: string): string[] => getEndTimesUtil(day, startTime);
 
 
@@ -194,9 +216,14 @@ export interface Shift24HourAlert {
  * Calculates whether a shift starts within 24 hours, within 1 hour, or is currently ongoing,
  * providing rich Dutch countdown information for visual indicators.
  */
-export const getShift24HourDetails = (shift: Shift, now: Date = new Date()): Shift24HourAlert | null => {
+export const getShift24HourDetails = (
+  shift: Shift,
+  now: Date = new Date(),
+  lang: AppLanguage = 'nl'
+): Shift24HourAlert | null => {
   if (!shift.startTime) return null;
 
+  const isEn = lang === 'en';
   const currentISOWeek = shift.weekNumber || CURRENT_WEEK_NUMBER;
   const { startDate: shiftDate, endDate } = getShiftStartAndEndDates(shift, currentISOWeek);
 
@@ -211,19 +238,20 @@ export const getShift24HourDetails = (shift: Shift, now: Date = new Date()): Shi
     return null;
   }
 
+  const endDisplay = formatShiftTimeDisplay(shift.endTime, lang);
   let timeRemainingText = '';
   if (isOngoing) {
-    timeRemainingText = `Nu actief (tot ${shift.endTime})`;
+    timeRemainingText = isEn ? `Active now (until ${endDisplay})` : `Nu actief (tot ${endDisplay})`;
   } else {
     const totalMinutes = Math.max(0, Math.floor(msToStart / (1000 * 60)));
     const h = Math.floor(totalMinutes / 60);
     const m = totalMinutes % 60;
     if (h === 0) {
-      timeRemainingText = `Begint over ${m} min`;
+      timeRemainingText = isEn ? `Starts in ${m} min` : `Begint over ${m} min`;
     } else if (m === 0) {
-      timeRemainingText = `Begint over ${h} uur`;
+      timeRemainingText = isEn ? `Starts in ${h}h` : `Begint over ${h} uur`;
     } else {
-      timeRemainingText = `Begint over ${h}u en ${m}m`;
+      timeRemainingText = isEn ? `Starts in ${h}h ${m}m` : `Begint over ${h}u en ${m}m`;
     }
   }
 
@@ -235,16 +263,16 @@ export const getShift24HourDetails = (shift: Shift, now: Date = new Date()): Shi
   const isTomorrow = shiftDate.toDateString() === tomorrow.toDateString();
 
   const baseDayLabel = isSpecialDaysWeek(currentISOWeek)
-    ? (SPECIAL_DAYS_LIST[shift.day]?.title || DAYS_OF_WEEK[shift.day] || 'Dienst')
-    : (DAYS_OF_WEEK[shift.day] || 'Dienst');
+    ? ((isEn ? SPECIAL_DAYS_EN[shift.day]?.title : SPECIAL_DAYS_LIST[shift.day]?.title) || getDayName(shift.day, lang))
+    : getDayName(shift.day, lang);
   let dayLabel = baseDayLabel;
   if (isToday) {
-    dayLabel = `Vandaag (${baseDayLabel})`;
+    dayLabel = isEn ? `Today (${baseDayLabel})` : `Vandaag (${baseDayLabel})`;
   } else if (isTomorrow) {
-    dayLabel = `Morgen (${baseDayLabel})`;
+    dayLabel = isEn ? `Tomorrow (${baseDayLabel})` : `Morgen (${baseDayLabel})`;
   }
 
-  const formattedDate = shiftDate.toLocaleDateString('nl-BE', {
+  const formattedDate = shiftDate.toLocaleDateString(isEn ? 'en-GB' : 'nl-BE', {
     weekday: 'long',
     day: 'numeric',
     month: 'long'
@@ -301,8 +329,15 @@ export default function StaffPortal({
   workedHours = [],
   onSaveWorkedHours,
   onDeleteWorkedHours,
-  onAuthChange
+  onAuthChange,
+  appMode: propAppMode
 }: StaffPortalProps) {
+  const { lang, t, appMode: contextAppMode } = useLanguage();
+  const activeAppMode: AppMode = propAppMode || contextAppMode;
+  const isKitchenMode = activeAppMode === 'keuken';
+  const isEn = lang === 'en';
+  const hoursUnit = isEn ? 'h' : 'u';
+
   // Staff notice replies & self-assign confirmation state
   const [staffNoticeReplyText, setStaffNoticeReplyText] = useState<{ [noticeId: string]: string }>({});
   const [selfAssignConfirmShift, setSelfAssignConfirmShift] = useState<Shift | null>(null);
@@ -331,16 +366,19 @@ export default function StaffPortal({
     }
   }, [loggedInStaffId, onAuthChange]);
 
-  // Keep loggedInStaffId in sync if the list of employees changes
+  // Keep loggedInStaffId in sync if the list of employees changes or mode switches to kitchen
   React.useEffect(() => {
-    if (loggedInStaffId && !employees.some(e => e.id === loggedInStaffId)) {
+    if (!loggedInStaffId) return;
+    const emp = employees.find(e => e.id === loggedInStaffId);
+    const invalidForKitchen = isKitchenMode && emp && emp.department !== 'keuken' && emp.role !== 'beheerder';
+    if (!emp || invalidForKitchen) {
       setLoggedInStaffId(null);
       try {
         localStorage.removeItem('staff_logged_in_id');
         sessionStorage.removeItem('staff_logged_in_id');
       } catch {}
     }
-  }, [employees, loggedInStaffId]);
+  }, [employees, loggedInStaffId, isKitchenMode]);
 
   const activeEmployeeId = loggedInStaffId || '';
 
@@ -426,6 +464,8 @@ export default function StaffPortal({
     setSwapReason('');
     setTargetColleagueId('');
     setShowStaffMobileMoreSheet(false);
+    setCustomKitchenStartDays({});
+    setCustomKitchenRecurringDays({});
   };
 
   const handleStaffLoginSuccess = (employee: Employee, rememberMe: boolean) => {
@@ -440,7 +480,12 @@ export default function StaffPortal({
         localStorage.removeItem('staff_logged_in_id');
       }
     } catch {}
-    setSuccessMsg(`Welkom terug, ${employee.name}! Je bent veilig ingelogd in je persoonlijke portaal.`);
+    setSuccessMsg(
+      t(
+        `Welkom terug, ${employee.name}! Je bent veilig ingelogd in je persoonlijke portaal.`,
+        `Welcome back, ${employee.name}! You are safely logged into your personal portal.`
+      )
+    );
     setTimeout(() => setSuccessMsg(null), 4500);
   };
 
@@ -451,7 +496,7 @@ export default function StaffPortal({
       sessionStorage.removeItem('staff_logged_in_id');
     } catch {}
     setLoggedInStaffId(null);
-    setSuccessMsg('Je bent veilig uitgelogd. Tot de volgende dienst!');
+    setSuccessMsg(t('Je bent veilig uitgelogd. Tot de volgende dienst!', 'You have safely logged out. See you next shift!'));
     setTimeout(() => setSuccessMsg(null), 4000);
   };
   
@@ -474,26 +519,39 @@ export default function StaffPortal({
     if (selectedColleagueForModal?.id === updated.id) {
       setSelectedColleagueForModal(updated);
     }
-    setSuccessMsg(`✅ Jouw gegevens (${updated.name}) zijn succesvol opgeslagen!`);
+    setSuccessMsg(t(`✅ Jouw gegevens (${updated.name}) zijn succesvol opgeslagen!`, `✅ Your details (${updated.name}) have been saved successfully!`));
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
   const handleAddNewEmployeeProfile = (newEmpData: Omit<Employee, 'id'>) => {
     if (onAddEmployee) {
-      const created = onAddEmployee(newEmpData);
+      const created = onAddEmployee({
+        ...newEmpData,
+        department: isKitchenMode ? 'keuken' : newEmpData.department
+      });
       setShowProfileModal(false);
       if (created) {
         handleStaffLoginSuccess(created, true);
-        setSuccessMsg(`🎉 Welkom bij Café In De Molen, ${created.name}! Je bent succesvol toegevoegd en direct ingelogd. Duid nu jouw beschikbaarheid aan.`);
+        setSuccessMsg(
+          t(
+            `🎉 Welkom bij Café In De Molen, ${created.name}! Je bent succesvol toegevoegd en direct ingelogd. Duid nu jouw beschikbaarheid aan.`,
+            `🎉 Welcome to Café In De Molen, ${created.name}! You have been added and logged in automatically. Please enter your availability now.`
+          )
+        );
       } else {
-        setSuccessMsg(`🎉 Welkom, ${newEmpData.name}! Je bent geregistreerd in het personeelssysteem.`);
+        setSuccessMsg(
+          t(
+            `🎉 Welkom, ${newEmpData.name}! Je bent geregistreerd in het personeelssysteem.`,
+            `🎉 Welcome, ${newEmpData.name}! You are now registered in the staff portal.`
+          )
+        );
       }
       setTimeout(() => setSuccessMsg(null), 6000);
     }
   };
   
   // Tabs within Staff Portal
-  const [activeSubTab, setActiveSubTab] = useState<'rooster' | 'uren' | 'beschikbaarheid' | 'ruilen' | 'berichten' | 'collegas' | 'instellingen'>('rooster');
+  const [activeSubTab, setActiveSubTab] = useState<'rooster' | 'keuken' | 'uren' | 'beschikbaarheid' | 'ruilen' | 'berichten' | 'collegas' | 'instellingen'>('rooster');
   const [showNotificationSettingsModal, setShowNotificationSettingsModal] = useState<boolean>(false);
   const [showStaffMobileMoreSheet, setShowStaffMobileMoreSheet] = useState<boolean>(false);
   const [mobileTeamRosterDayIdx, setMobileTeamRosterDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
@@ -531,6 +589,9 @@ export default function StaffPortal({
   const [showLateNoticeModal, setShowLateNoticeModal] = useState<boolean>(false);
   const [lateNoticeWeek, setLateNoticeWeek] = useState<number>(CURRENT_WEEK_NUMBER);
   const [rosterDeptFilter, setRosterDeptFilter] = useState<'all' | 'zaal' | 'keuken'>('all');
+  const [noticesDeptFilter, setNoticesDeptFilter] = useState<'all' | 'zaal' | 'keuken'>('all');
+  const [customKitchenStartDays, setCustomKitchenStartDays] = useState<Record<number, boolean>>({});
+  const [customKitchenRecurringDays, setCustomKitchenRecurringDays] = useState<Record<number, boolean>>({});
 
   // Colleagues directory state
   const [selectedColleagueForModal, setSelectedColleagueForModal] = useState<Employee | null>(null);
@@ -553,6 +614,8 @@ export default function StaffPortal({
 
   // Active Employee object
   const currentEmployee = employees.find(e => e.id === activeEmployeeId);
+  const availDepartment: Department = isKitchenMode || currentEmployee?.department === 'keuken' ? 'keuken' : 'zaal';
+  const isKitchenAvailMode = availDepartment === 'keuken';
 
   const [scheduleBackups, setScheduleBackups] = useState<ScheduleBackup[]>(() => {
     try {
@@ -580,12 +643,101 @@ export default function StaffPortal({
     [employees, shifts, scheduleBackups]
   );
 
-  // Filter open shifts that are available to be claimed by staff
+  // Filter open shifts that are available to be claimed by staff (scoped to kitchen in kitchen mode)
   const availableOpenShifts = shifts.filter(s => 
     (s.isOpenShift || s.employeeId === 'open_shift') && 
     s.status === 'published' &&
-    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER)
+    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER) &&
+    (!isKitchenMode || (s.department || 'zaal') === 'keuken')
   );
+
+  const scopedPortalShifts = React.useMemo(
+    () => (isKitchenMode ? shifts.filter(s => (s.department || 'zaal') === 'keuken') : shifts),
+    [shifts, isKitchenMode]
+  );
+
+  const scopedColleagues = React.useMemo(
+    () => (isKitchenMode ? employees.filter(e => e.department === 'keuken') : employees),
+    [employees, isKitchenMode]
+  );
+
+  // Sync default department filters when mode or logged-in employee changes
+  React.useEffect(() => {
+    if (isKitchenMode || currentEmployee?.department === 'keuken') {
+      setRosterDeptFilter('keuken');
+      setNoticesDeptFilter('keuken');
+    } else {
+      setRosterDeptFilter('all');
+      setNoticesDeptFilter('all');
+    }
+  }, [isKitchenMode, currentEmployee?.id, currentEmployee?.department]);
+
+  // Scoped notices for the logged-in portal (strictly kitchen in kitchen mode, never leaking zaal-only notices to kitchen staff)
+  const scopedPortalNotices = React.useMemo(() => {
+    return notices.filter(n => {
+      if (n.targetEmployeeId && n.targetEmployeeId !== activeEmployeeId) return false;
+      if (isKitchenMode) {
+        return isKitchenRelatedNotice(n, shifts, employees);
+      }
+      if (currentEmployee?.department === 'keuken') {
+        const resolved = resolveNoticeDepartment(n, shifts, employees);
+        if (resolved === 'zaal') return false;
+      }
+      return true;
+    });
+  }, [notices, activeEmployeeId, isKitchenMode, currentEmployee?.department, shifts, employees]);
+
+  // Dedicated Kitchen ('keuken') derived data for the Kitchen portal tab
+  const kitchenStaff = React.useMemo(
+    () => sortEmployeesByFirstName(deduplicateEmployees(employees.filter(e => e.department === 'keuken'))),
+    [employees]
+  );
+
+  const kitchenShiftsAll = React.useMemo(
+    () => shifts.filter(s => (s.department || 'zaal') === 'keuken'),
+    [shifts]
+  );
+
+  const kitchenWeekShifts = React.useMemo(
+    () =>
+      kitchenShiftsAll
+        .filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek && s.status === 'published')
+        .sort((a, b) => {
+          if (a.day !== b.day) return a.day - b.day;
+          const diff = parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
+          if (diff !== 0) return diff;
+          return (a.startTime || '').localeCompare(b.startTime || '');
+        }),
+    [kitchenShiftsAll, selectedRosterWeek]
+  );
+
+  const myKitchenWeekShifts = React.useMemo(
+    () => kitchenWeekShifts.filter(s => s.employeeId === activeEmployeeId),
+    [kitchenWeekShifts, activeEmployeeId]
+  );
+
+  const kitchenOpenShifts = React.useMemo(
+    () =>
+      kitchenShiftsAll.filter(
+        s =>
+          (s.isOpenShift || s.employeeId === 'open_shift') &&
+          s.status === 'published' &&
+          isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER)
+      ),
+    [kitchenShiftsAll]
+  );
+
+  const kitchenNotices = React.useMemo(
+    () =>
+      notices.filter(
+        n =>
+          (!n.targetEmployeeId || n.targetEmployeeId === activeEmployeeId) &&
+          isKitchenRelatedNotice(n, shifts, employees)
+      ),
+    [notices, activeEmployeeId, shifts, employees]
+  );
+
+  const unreadKitchenNoticesCount = kitchenNotices.filter(n => !isNoticeViewed(n)).length;
 
   // Flexi, Student, Extra (and Vast) can enter fixed/recurring availability
   const isFlexiStudentExtra = Boolean(
@@ -604,8 +756,8 @@ export default function StaffPortal({
     return Array.from({ length: 7 }, (_, i) => ({
       day: i,
       status: 'unavailable' as const,
-      startTime: 'Open',
-      endTime: 'Sluit',
+      startTime: getOpenOptionLabel(i),
+      endTime: getSluitOptionLabel(i),
       notes: ''
     }));
   });
@@ -618,7 +770,11 @@ export default function StaffPortal({
       setRecurringActive(currentEmployee.recurringAvailability.active !== false);
       setRecurringNotes(currentEmployee.recurringAvailability.notes || '');
       if (currentEmployee.recurringAvailability.days && currentEmployee.recurringAvailability.days.length === 7) {
-        setRecurringDays(currentEmployee.recurringAvailability.days);
+        setRecurringDays(currentEmployee.recurringAvailability.days.map(rd => ({
+          ...rd,
+          startTime: normalizeAvailabilityTime(rd.startTime, rd.day) || getOpenOptionLabel(rd.day),
+          endTime: normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day)
+        })));
       }
     } else {
       setRecurringFrequency('every_week');
@@ -628,8 +784,8 @@ export default function StaffPortal({
       setRecurringDays(Array.from({ length: 7 }, (_, i) => ({
         day: i,
         status: 'unavailable' as const,
-        startTime: 'Open',
-        endTime: 'Sluit',
+        startTime: getOpenOptionLabel(i),
+        endTime: getSluitOptionLabel(i),
         notes: ''
       })));
     }
@@ -667,9 +823,9 @@ export default function StaffPortal({
             return {
               day: dIdx,
               status: 'unavailable',
-              startTime: 'Open',
-              endTime: 'Sluit',
-              notes: 'Niet inzetbaar in deze week (vaste cyclus)'
+              startTime: getOpenOptionLabel(dIdx),
+              endTime: getSluitOptionLabel(dIdx),
+              notes: t('Niet inzetbaar in deze week (vaste cyclus)', 'Not available this week (fixed cycle)')
             };
           }
           const rd = recurringDays.find(x => x.day === dIdx);
@@ -682,16 +838,16 @@ export default function StaffPortal({
               return {
                 day: dIdx,
                 status: 'unavailable',
-                startTime: 'Open',
-                endTime: 'Sluit',
-                notes: existingDay.notes || 'Afgemeld voor deze vaste dag'
+                startTime: getOpenOptionLabel(dIdx),
+                endTime: getSluitOptionLabel(dIdx),
+                notes: existingDay.notes || t('Afgemeld voor deze vaste dag', 'Cancelled for this fixed day')
               };
             }
             return {
               day: dIdx,
               status: rd!.status,
-              startTime: normalizeAvailabilityTime(rd!.startTime) || 'Open',
-              endTime: normalizeAvailabilityTime(rd!.endTime) || 'Sluit',
+              startTime: normalizeAvailabilityTime(rd!.startTime, dIdx) || getOpenOptionLabel(dIdx),
+              endTime: normalizeAvailabilityTime(rd!.endTime, dIdx) || getSluitOptionLabel(dIdx),
               notes: rd!.notes || ''
             };
           }
@@ -700,8 +856,8 @@ export default function StaffPortal({
           return {
             day: dIdx,
             status: 'unavailable',
-            startTime: 'Open',
-            endTime: 'Sluit',
+            startTime: getOpenOptionLabel(dIdx),
+            endTime: getSluitOptionLabel(dIdx),
             notes: ''
           };
         });
@@ -714,8 +870,8 @@ export default function StaffPortal({
     const recDaysArray: DayAvailability[] = (recurringDays || []).map(rd => ({
       day: rd.day,
       status: rd.status,
-      startTime: normalizeAvailabilityTime(rd.startTime) || 'Open',
-      endTime: normalizeAvailabilityTime(rd.endTime) || 'Sluit',
+      startTime: normalizeAvailabilityTime(rd.startTime, rd.day) || getOpenOptionLabel(rd.day),
+      endTime: normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day),
       notes: rd.notes || ''
     }));
 
@@ -730,7 +886,12 @@ export default function StaffPortal({
     setShowAvailConfirmModal(true);
     playAlertChime();
 
-    setSuccessMsg('🔁 Je vaste beschikbaarheid is succesvol opgeslagen! In alle weken staan nu enkel jouw vaste werkdag(en) op beschikbaar.');
+    setSuccessMsg(
+      t(
+        '🔁 Je vaste beschikbaarheid is succesvol opgeslagen! In alle weken staan nu enkel jouw vaste werkdag(en) op beschikbaar.',
+        '🔁 Your recurring availability has been saved! Only your fixed workday(s) are marked available across all weeks.'
+      )
+    );
     setTimeout(() => setSuccessMsg(null), 6000);
   };
 
@@ -738,6 +899,7 @@ export default function StaffPortal({
     const rec = currentEmployee?.recurringAvailability;
     if (!rec?.days) return;
     const isApplicableWeek = isRecurringApplicableToWeek(rec.frequency, selectedWeek);
+    const isSpecialDays = selectedWeek === SPECIAL_DAYS_WEEK_NUMBER;
     const newTemp: Record<number, { status: DayAvailability['status'], notes: string, startTime?: string, endTime?: string }> = {};
 
     for (let d = 0; d < 7; d++) {
@@ -747,29 +909,34 @@ export default function StaffPortal({
           newTemp[d] = {
             status: rd.status,
             notes: rd.notes || '',
-            startTime: normalizeAvailabilityTime(rd.startTime) || 'Open',
-            endTime: normalizeAvailabilityTime(rd.endTime) || 'Sluit'
+            startTime: normalizeAvailabilityTime(rd.startTime, d, isSpecialDays) || getOpenOptionLabel(d, isSpecialDays),
+            endTime: normalizeAvailabilityTime(rd.endTime, d, isSpecialDays) || getSluitOptionLabel(d, isSpecialDays)
           };
         } else {
           newTemp[d] = {
             status: 'unavailable',
             notes: '',
-            startTime: 'Open',
-            endTime: 'Sluit'
+            startTime: getOpenOptionLabel(d, isSpecialDays),
+            endTime: getSluitOptionLabel(d, isSpecialDays)
           };
         }
       } else {
         newTemp[d] = {
           status: 'unavailable',
-          notes: 'Niet inzetbaar in deze week (vaste cyclus)',
-          startTime: 'Open',
-          endTime: 'Sluit'
+          notes: t('Niet inzetbaar in deze week (vaste cyclus)', 'Not available this week (fixed cycle)'),
+          startTime: getOpenOptionLabel(d, isSpecialDays),
+          endTime: getSluitOptionLabel(d, isSpecialDays)
         };
       }
     }
 
     setTempAvailability(newTemp);
-    setSuccessMsg(`⚡ Jouw vaste beschikbaarheid is overgenomen voor Week ${selectedWeek}! Enkel je vaste dag(en) staan op beschikbaar. Klik hieronder op "Opslaan & Versturen" om te bevestigen.`);
+    setSuccessMsg(
+      t(
+        `⚡ Jouw vaste beschikbaarheid is overgenomen voor Week ${selectedWeek}! Enkel je vaste dag(en) staan op beschikbaar. Klik hieronder op "Opslaan & Versturen" om te bevestigen.`,
+        `⚡ Your recurring availability was applied to Week ${selectedWeek}! Only your fixed day(s) are set to available. Click "Save & Send" below to confirm.`
+      )
+    );
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
@@ -793,7 +960,7 @@ export default function StaffPortal({
     onUpdateEmployee(updated);
     setSelectedColleagueForModal(updated);
     setIsEditingMyContact(false);
-    setSuccessMsg('Jouw contactgegevens en Facebook-profiel zijn succesvol bijgewerkt!');
+    setSuccessMsg(t('Jouw contactgegevens en Facebook-profiel zijn succesvol bijgewerkt!', 'Your contact details and Facebook profile have been updated!'));
     setTimeout(() => setSuccessMsg(null), 4000);
   };
 
@@ -813,12 +980,15 @@ export default function StaffPortal({
     const rec = currentEmployee?.recurringAvailability;
     const hasRecurring = Boolean(rec?.active && rec.days && rec.days.length > 0);
     const isApplicableWeek = hasRecurring && isRecurringApplicableToWeek(rec?.frequency, selectedWeek);
+    const isSpecialDays = selectedWeek === SPECIAL_DAYS_WEEK_NUMBER;
 
     // Initialiseer de 7 dagen van de week:
     // Als personeel vaste beschikbaarheid heeft ingesteld:
     // Staan in ALLE weken ENKEL de dag(en) van hun vaste beschikbaarheid aangeduid als beschikbaar!
     // Alle overige dagen zijn standaard 'unavailable' (Niet-beschikbaar).
     for (let d = 0; d < 7; d++) {
+      const defOpen = getOpenOptionLabel(d, isSpecialDays);
+      const defSluit = getSluitOptionLabel(d, isSpecialDays);
       if (hasRecurring) {
         if (isApplicableWeek) {
           const recDay = rec!.days.find(rd => rd.day === d);
@@ -826,23 +996,23 @@ export default function StaffPortal({
             initialTemp[d] = {
               status: recDay.status,
               notes: recDay.notes || '',
-              startTime: normalizeAvailabilityTime(recDay.startTime) || 'Open',
-              endTime: normalizeAvailabilityTime(recDay.endTime) || 'Sluit'
+              startTime: normalizeAvailabilityTime(recDay.startTime, d, isSpecialDays) || defOpen,
+              endTime: normalizeAvailabilityTime(recDay.endTime, d, isSpecialDays) || defSluit
             };
           } else {
             initialTemp[d] = {
               status: 'unavailable',
               notes: '',
-              startTime: 'Open',
-              endTime: 'Sluit'
+              startTime: defOpen,
+              endTime: defSluit
             };
           }
         } else {
           initialTemp[d] = {
             status: 'unavailable',
-            notes: 'Niet inzetbaar in deze week (vaste cyclus)',
-            startTime: 'Open',
-            endTime: 'Sluit'
+            notes: t('Niet inzetbaar in deze week (vaste cyclus)', 'Not available this week (fixed cycle)'),
+            startTime: defOpen,
+            endTime: defSluit
           };
         }
       } else {
@@ -850,8 +1020,8 @@ export default function StaffPortal({
         initialTemp[d] = {
           status: 'available',
           notes: '',
-          startTime: 'Open',
-          endTime: 'Sluit'
+          startTime: defOpen,
+          endTime: defSluit
         };
       }
     }
@@ -859,6 +1029,8 @@ export default function StaffPortal({
     // Als er al een expliciete opgave voor deze week is ingediend (bijv. een eerdere afmelding voor een vaste werkdag):
     if (existing && existing.days) {
       existing.days.forEach(dayAvail => {
+        const defOpen = getOpenOptionLabel(dayAvail.day, isSpecialDays);
+        const defSluit = getSluitOptionLabel(dayAvail.day, isSpecialDays);
         if (hasRecurring) {
           const recDay = rec!.days.find(rd => rd.day === dayAvail.day);
           const isFixed = Boolean(recDay && (recDay.status === 'available' || recDay.status === 'preferred'));
@@ -867,16 +1039,16 @@ export default function StaffPortal({
             if (dayAvail.status === 'unavailable') {
               initialTemp[dayAvail.day] = {
                 status: 'unavailable',
-                notes: dayAvail.notes || 'Afgemeld voor deze vaste dag',
-                startTime: 'Open',
-                endTime: 'Sluit'
+                notes: dayAvail.notes || t('Afgemeld voor deze vaste dag', 'Cancelled for this fixed day'),
+                startTime: defOpen,
+                endTime: defSluit
               };
             } else {
               initialTemp[dayAvail.day] = {
                 status: dayAvail.status,
                 notes: dayAvail.notes || '',
-                startTime: normalizeAvailabilityTime(dayAvail.startTime) || normalizeAvailabilityTime(recDay?.startTime) || 'Open',
-                endTime: normalizeAvailabilityTime(dayAvail.endTime) || normalizeAvailabilityTime(recDay?.endTime) || 'Sluit'
+                startTime: normalizeAvailabilityTime(dayAvail.startTime, dayAvail.day, isSpecialDays) || normalizeAvailabilityTime(recDay?.startTime, dayAvail.day, isSpecialDays) || defOpen,
+                endTime: normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || normalizeAvailabilityTime(recDay?.endTime, dayAvail.day, isSpecialDays) || defSluit
               };
             }
           }
@@ -885,8 +1057,8 @@ export default function StaffPortal({
           initialTemp[dayAvail.day] = {
             status: dayAvail.status,
             notes: dayAvail.notes || '',
-            startTime: normalizeAvailabilityTime(dayAvail.startTime) || 'Open',
-            endTime: normalizeAvailabilityTime(dayAvail.endTime) || 'Sluit'
+            startTime: normalizeAvailabilityTime(dayAvail.startTime, dayAvail.day, isSpecialDays) || defOpen,
+            endTime: normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || defSluit
           };
         }
       });
@@ -903,7 +1075,7 @@ export default function StaffPortal({
   const isSelectedAvailWeekArchived = isWeekArchived(selectedWeek, CURRENT_WEEK_NUMBER);
 
   // Filters for the selected roster week
-  const rosterWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek);
+  const rosterWeekShifts = scopedPortalShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek);
   const isRosterWeekDraft = React.useMemo(() => {
     const publishedCount = rosterWeekShifts.filter(s => s.status === 'published').length;
     return publishedCount === 0;
@@ -917,10 +1089,10 @@ export default function StaffPortal({
       return (a.startTime || '').localeCompare(b.startTime || '');
     });
   const personalWeekHours = React.useMemo(() => {
-    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes), 0) * 10) / 10;
-  }, [personalShifts]);
+    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek), 0) * 10) / 10;
+  }, [personalShifts, selectedRosterWeek]);
   const unconfirmedShifts = personalShifts.filter(s => !s.acknowledged);
-  const otherEmployees = sortEmployeesByFirstName(deduplicateEmployees(employees.filter(e => e.id !== activeEmployeeId)));
+  const otherEmployees = sortEmployeesByFirstName(deduplicateEmployees(scopedColleagues.filter(e => e.id !== activeEmployeeId)));
 
   // Live timer to update countdown for shifts within 24 hours
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
@@ -933,9 +1105,9 @@ export default function StaffPortal({
   }, []);
 
   // Compute shifts starting within 24 hours or ongoing for active employee (checked across all published shifts)
-  const allPersonalPublishedShifts = shifts.filter(s => s.employeeId === activeEmployeeId && s.status === 'published');
+  const allPersonalPublishedShifts = scopedPortalShifts.filter(s => s.employeeId === activeEmployeeId && s.status === 'published');
   const upcomingShifts24h = allPersonalPublishedShifts
-    .map(sh => getShift24HourDetails(sh, currentTime))
+    .map(sh => getShift24HourDetails(sh, currentTime, lang))
     .filter((d): d is Shift24HourAlert => d !== null && d.isWithin24Hours)
     .sort((a, b) => {
       if (a.isOngoing && !b.isOngoing) return -1;
@@ -956,8 +1128,8 @@ export default function StaffPortal({
       .map(sh => {
         const week = sh.weekNumber || CURRENT_WEEK_NUMBER;
         const { startDate, endDate } = getShiftStartAndEndDates(sh, week);
-        const alert24 = getShift24HourDetails(sh, currentTime);
-        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes);
+        const alert24 = getShift24HourDetails(sh, currentTime, lang);
+        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? week);
         const isPast = endDate.getTime() < currentTime.getTime();
         const isOngoing = startDate.getTime() <= currentTime.getTime() && endDate.getTime() > currentTime.getTime();
         return {
@@ -969,7 +1141,7 @@ export default function StaffPortal({
           durationHours,
           isPast,
           isOngoing,
-          formattedDate: startDate.toLocaleDateString('nl-BE', {
+          formattedDate: startDate.toLocaleDateString(isEn ? 'en-GB' : 'nl-BE', {
             weekday: 'long',
             day: 'numeric',
             month: 'long'
@@ -978,18 +1150,18 @@ export default function StaffPortal({
       })
       .filter(item => !item.isPast)
       .sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
-  }, [allPersonalPublishedShifts, currentTime]);
+  }, [allPersonalPublishedShifts, currentTime, lang, isEn]);
 
   // Berichten & meldingen gericht aan deze medewerker (gewijzigd, geannuleerd of vrijgekomen shift waarvoor men beschikbaar is)
   // Verdwijnt direct zodra het 1 keer bekeken of gesloten is!
-  const shiftChangeNotices = notices.filter(n => 
+  const shiftChangeNotices = scopedPortalNotices.filter(n => 
     n.targetEmployeeId === activeEmployeeId && 
     (n.category === 'wijziging' || (n.category === 'planning' && n.title.includes('Vrijgekomen'))) &&
     !isNoticeViewed(n)
   );
 
   // Aantal ongelezen mededelingen voor deze medewerker (ongelezen verdwijnen zodra bekeken)
-  const unreadNoticesCount = notices.filter(n => {
+  const unreadNoticesCount = scopedPortalNotices.filter(n => {
     if (n.targetEmployeeId && n.targetEmployeeId !== activeEmployeeId) return false;
     return !isNoticeViewed(n);
   }).length;
@@ -1028,8 +1200,8 @@ export default function StaffPortal({
 
   // Notificatie wanneer de beheerder een nieuw werkrooster heeft gepubliceerd (1 keer weergeven)
   React.useEffect(() => {
-    if (!currentEmployee || notices.length === 0) return;
-    const latestPlanningNotice = notices.find(n =>
+    if (!currentEmployee || scopedPortalNotices.length === 0) return;
+    const latestPlanningNotice = scopedPortalNotices.find(n =>
       n.category === 'planning' &&
       (!n.targetEmployeeId || n.targetEmployeeId === currentEmployee.id) &&
       !isNoticeViewed(n)
@@ -1055,12 +1227,12 @@ export default function StaffPortal({
         }
       }
     }
-  }, [notices, currentEmployee?.id]);
+  }, [scopedPortalNotices, currentEmployee?.id]);
 
   // Notificatie wanneer er een herinnering binnenkomt over ontbrekende beschikbaarheid (1 keer weergeven)
   React.useEffect(() => {
-    if (!currentEmployee || notices.length === 0) return;
-    const availNotice = notices.find(n =>
+    if (!currentEmployee || scopedPortalNotices.length === 0) return;
+    const availNotice = scopedPortalNotices.find(n =>
       (n.targetEmployeeId === currentEmployee.id || (!n.targetEmployeeId && n.category === 'planning')) &&
       n.title.toLowerCase().includes('beschikbaarheid') &&
       !isNoticeViewed(n)
@@ -1086,7 +1258,7 @@ export default function StaffPortal({
         }
       }
     }
-  }, [notices, currentEmployee?.id]);
+  }, [scopedPortalNotices, currentEmployee?.id]);
 
   // Automatische Push-Notificatie & Automatisch Herinneringsbericht bij diensten die binnen 24 uur of 1 uur beginnen (1 keer weergeven)
   React.useEffect(() => {
@@ -1102,16 +1274,16 @@ export default function StaffPortal({
           if (!sent1h) {
             localStorage.setItem(key1h, 'true');
             sessionStorage.setItem(key1h, 'true');
-            send1HourShiftNotification(currentEmployee, alert);
+            send1HourShiftNotification(currentEmployee, alert, lang);
           }
         }
 
         if (!hasShiftNotificationBeenSent(alert.shift.id, currentEmployee.id)) {
           let sent = false;
           if (!alert.shift.acknowledged) {
-            sent = sendShiftReminderNotification(currentEmployee, alert);
+            sent = sendShiftReminderNotification(currentEmployee, alert, lang);
           } else {
-            sent = sendUpcomingShiftNotification(currentEmployee, alert);
+            sent = sendUpcomingShiftNotification(currentEmployee, alert, lang);
           }
           if (sent) {
             markShiftNotificationAsSent(alert.shift.id, currentEmployee.id);
@@ -1142,8 +1314,10 @@ export default function StaffPortal({
   // All published shifts for the team view (filter by Zaal / Keuken / Alle for the selected week)
   const publishedTeamShifts = rosterWeekShifts.filter(s => {
     if (s.status !== 'published') return false;
+    const dept = s.department || 'zaal';
+    if (isKitchenMode) return dept === 'keuken';
     if (rosterDeptFilter === 'all') return true;
-    return (s.department || 'zaal') === rosterDeptFilter;
+    return dept === rosterDeptFilter;
   });
 
   const handleSelectEmployee = (id: string) => {
@@ -1155,7 +1329,7 @@ export default function StaffPortal({
   const handleSaveFirstLogin = (e: React.FormEvent) => {
     e.preventDefault();
     if (!firstLoginEmail.trim() || !firstLoginPhone.trim()) {
-      setSuccessMsg('Vul a.u.b. zowel je e-mailadres als je mobiele nummer (GSM) in.');
+      setSuccessMsg(t('Vul a.u.b. zowel je e-mailadres als je mobiele nummer (GSM) in.', 'Please enter both your email address and mobile phone number.'));
       setTimeout(() => setSuccessMsg(null), 5000);
       return;
     }
@@ -1165,25 +1339,33 @@ export default function StaffPortal({
       phone: firstLoginPhone.trim(),
       firstLoginComplete: true
     });
-    setSuccessMsg('Je contactgegevens zijn opgeslagen en je portal is nu ontgrendeld! Welkom.');
+    setSuccessMsg(t('Je contactgegevens zijn opgeslagen en je portal is nu ontgrendeld! Welkom.', 'Your contact details are saved and your portal is now unlocked! Welcome.'));
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
   const handleSaveAvailability = () => {
     if (isWeekAvailabilityLocked(selectedWeek, CURRENT_WEEK_NUMBER, appSettings)) {
-      setSuccessMsg(`🔒 Week ${selectedWeek} is momenteel vergrendeld door de beheerder. Beschikbaarheden voor deze week kunnen niet meer gewijzigd worden.`);
+      setSuccessMsg(t(`🔒 Week ${selectedWeek} is momenteel vergrendeld door de beheerder. Beschikbaarheden voor deze week kunnen niet meer gewijzigd worden.`, `🔒 Week ${selectedWeek} is currently locked by the manager. Availability for this week can no longer be changed.`));
       setTimeout(() => setSuccessMsg(null), 6000);
       return;
     }
 
+    const isSpec = selectedWeek === SPECIAL_DAYS_WEEK_NUMBER;
     const daysArray: DayAvailability[] = Object.entries(tempAvailability).map(([dayStr, info]) => {
       const typedInfo = info as { status: DayAvailability['status']; notes: string, startTime?: string, endTime?: string };
+      const dNum = parseInt(dayStr, 10);
+      const normStart = typedInfo.status !== 'unavailable'
+        ? (normalizeAvailabilityTime(typedInfo.startTime, dNum, isSpec) || getOpenOptionLabel(dNum, isSpec))
+        : undefined;
+      const normEnd = typedInfo.status !== 'unavailable'
+        ? (normalizeAvailabilityTime(typedInfo.endTime, dNum, isSpec) || getSluitOptionLabel(dNum, isSpec))
+        : undefined;
       return {
-        day: parseInt(dayStr, 10),
+        day: dNum,
         status: typedInfo.status,
         notes: typedInfo.notes,
-        startTime: typedInfo.status !== 'unavailable' ? (typedInfo.startTime || 'Open') : undefined,
-        endTime: typedInfo.status !== 'unavailable' ? (typedInfo.endTime || 'Sluit') : undefined
+        startTime: normStart,
+        endTime: normEnd
       };
     });
 
@@ -1200,7 +1382,7 @@ export default function StaffPortal({
     setShowAvailConfirmModal(true);
     playAlertChime();
 
-    setSuccessMsg(`✅ Bedankt! Je beschikbaarheid voor Week ${selectedWeek} is netjes opgeslagen & veilig gesynchroniseerd!`);
+    setSuccessMsg(t(`✅ Bedankt! Je beschikbaarheid voor Week ${selectedWeek} is netjes opgeslagen & veilig gesynchroniseerd!`, `✅ Thank you! Your availability for Week ${selectedWeek} has been saved & synced safely!`));
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
@@ -1216,7 +1398,7 @@ export default function StaffPortal({
   const handleAcknowledgeClick = (shiftId: string) => {
     onAcknowledgeShift(shiftId);
     playAlertChime();
-    setSuccessMsg('✅ Dienst succesvol gelezen & bevestigd ("Gezien")! De beheerder ziet nu een groen vinkje.');
+    setSuccessMsg(t('✅ Dienst succesvol gelezen & bevestigd ("Gezien")! De beheerder ziet nu een groen vinkje.', '✅ Shift confirmed as "Seen"! The manager now sees a green checkmark.'));
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
@@ -1224,7 +1406,7 @@ export default function StaffPortal({
     const ids = shiftIds || unconfirmedShifts24h.map(u => u.shift.id);
     ids.forEach(id => onAcknowledgeShift(id));
     playAlertChime();
-    setSuccessMsg('🎉 Alle aankomende diensten binnen 24 uur zijn succesvol bevestigd als "Gezien"!');
+    setSuccessMsg(t('🎉 Alle aankomende diensten binnen 24 uur zijn succesvol bevestigd als "Gezien"!', '🎉 All upcoming shifts within 24 hours have been confirmed as "Seen"!'));
     setShowReminderModal(false);
     setTimeout(() => setSuccessMsg(null), 5000);
   };
@@ -1244,12 +1426,12 @@ export default function StaffPortal({
     setPushStatus(res);
     playAlertChime();
     if (res === 'granted') {
-      setSuccessMsg('🔔 Push-notificaties succesvol ingeschakeld! Je ontvangt direct meldingen bij diensten < 24u.');
+      setSuccessMsg(t('🔔 Push-notificaties succesvol ingeschakeld! Je ontvangt direct meldingen bij diensten < 24u.', '🔔 Push notifications enabled! You will receive alerts for shifts within 24h.'));
       if (currentEmployee && unconfirmedShifts24h.length > 0) {
-        sendShiftReminderNotification(currentEmployee, unconfirmedShifts24h[0]);
+        sendShiftReminderNotification(currentEmployee, unconfirmedShifts24h[0], lang);
       }
     } else if (res === 'denied') {
-      setSuccessMsg('⚠️ Push-notificaties zijn geblokkeerd in je browser-instellingen.');
+      setSuccessMsg(t('⚠️ Push-notificaties zijn geblokkeerd in je browser-instellingen.', '⚠️ Push notifications are blocked in your browser settings.'));
     }
     setTimeout(() => setSuccessMsg(null), 5000);
   };
@@ -1259,14 +1441,14 @@ export default function StaffPortal({
     playAlertChime();
     if (pushStatus === 'granted') {
       if (unconfirmedShifts24h.length > 0) {
-        sendShiftReminderNotification(currentEmployee, unconfirmedShifts24h[0]);
+        sendShiftReminderNotification(currentEmployee, unconfirmedShifts24h[0], lang);
       } else {
-        new Notification('🔔 Café In De Molen - Push Test', {
-          body: `Beste ${currentEmployee.name}, push-notificaties werken uitstekend op jouw toestel!`,
+        new Notification(t('🔔 Café In De Molen - Push Test', '🔔 Café In De Molen - Push Test'), {
+          body: t(`Beste ${currentEmployee.name}, push-notificaties werken uitstekend op jouw toestel!`, `Hi ${currentEmployee.name}, push notifications are working great on your device!`),
           icon: '/favicon.ico'
         });
       }
-      setSuccessMsg('🔔 Test-notificatie is verstuurd naar je browser/toestel!');
+      setSuccessMsg(t('🔔 Test-notificatie is verstuurd naar je browser/toestel!', '🔔 Test notification sent to your browser/device!'));
     } else {
       handleRequestPushPermission();
     }
@@ -1276,7 +1458,8 @@ export default function StaffPortal({
   const handleSubmitSwap = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedShiftForSwap || !swapReason) {
-      alert('Vul a.u.be. alle velden in.');
+      setSuccessMsg(t('Vul a.u.b. alle velden in om het ruilverzoek in te dienen.', 'Please fill in all fields to submit your swap request.'));
+      setTimeout(() => setSuccessMsg(null), 4000);
       return;
     }
 
@@ -1287,7 +1470,7 @@ export default function StaffPortal({
       targetEmployeeId: targetColleagueId || undefined
     });
 
-    setSuccessMsg('Je ruilverzoek is ingediend! De manager heeft een melding ontvangen.');
+    setSuccessMsg(t('Je ruilverzoek is ingediend! De manager heeft een melding ontvangen.', 'Your swap request has been submitted! The manager has been notified.'));
     setSelectedShiftForSwap('');
     setSwapReason('');
     setTargetColleagueId('');
@@ -1302,6 +1485,7 @@ export default function StaffPortal({
           employees={employees}
           onLoginSuccess={handleStaffLoginSuccess}
           onRegisterNewEmployee={handleOpenCreateNewProfile}
+          appMode={activeAppMode}
         />
         {showProfileModal && (
           <StaffProfileModal
@@ -1311,6 +1495,7 @@ export default function StaffPortal({
             onSaveEmployee={handleSaveEmployeeProfile}
             onAddEmployee={handleAddNewEmployeeProfile}
             allEmployeesCount={employees.length}
+            defaultDepartment={isKitchenMode ? 'keuken' : 'zaal'}
           />
         )}
       </div>
@@ -1346,25 +1531,28 @@ export default function StaffPortal({
                 <h2 className="text-lg font-black text-slate-900 tracking-tight">{currentEmployee.name}</h2>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 whitespace-nowrap">
                   <ShieldCheck size={11} className="text-emerald-600" />
-                  <span>Ingelogd</span>
+                  <span>{t('Ingelogd', 'Logged in')}</span>
                 </span>
               </div>
               <div className="text-xs text-slate-500 font-semibold flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="px-2 py-0.5 rounded-lg bg-orange-50 text-orange-800 border border-orange-200">
-                  {currentEmployee.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                  {getDeptLabel(currentEmployee.department, lang, true)}
                 </span>
                 <span>•</span>
-                <span className="text-slate-700 font-bold">{currentEmployee.statuut}</span>
+                <span className="text-slate-700 font-bold">{getStatuutLabel(currentEmployee.statuut, lang)}</span>
               </div>
-              {staffLastScheduledMap[currentEmployee.id] && (
-                <div
-                  className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-bold"
-                  title={`Laatst ingeplande dag: ${staffLastScheduledMap[currentEmployee.id].fullLabel}`}
-                >
-                  <CalendarIcon size={11} className="text-indigo-600 shrink-0" />
-                  <span>Laatst ingeplande dag: {staffLastScheduledMap[currentEmployee.id].dayLabel}</span>
-                </div>
-              )}
+              {staffLastScheduledMap[currentEmployee.id] && (() => {
+                const lsLabels = formatLastScheduledLabels(staffLastScheduledMap[currentEmployee.id], lang);
+                return (
+                  <div
+                    className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-bold"
+                    title={`${t('Laatst ingeplande dag', 'Last scheduled day')}: ${lsLabels.fullLabel}`}
+                  >
+                    <CalendarIcon size={11} className="text-indigo-600 shrink-0" />
+                    <span>{t('Laatst ingeplande dag', 'Last scheduled day')}: {lsLabels.dayLabel}</span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -1373,28 +1561,28 @@ export default function StaffPortal({
               type="button"
               onClick={handleOpenEditMyProfile}
               className="flex-1 sm:flex-none min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer whitespace-nowrap"
-              title="Naam, GSM, Facebookprofiel en pincode aanpassen"
+              title={t('Naam, GSM, Facebookprofiel en pincode aanpassen', 'Edit name, mobile number, Facebook profile & PIN')}
             >
               <Edit3 size={14} />
-              <span>Gegevens &amp; PIN</span>
+              <span>{t('Gegevens & PIN', 'Details & PIN')}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowNotificationSettingsModal(true)}
               className="min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-white hover:bg-orange-50 text-orange-700 border border-orange-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Notificatievoorkeuren beheren"
+              title={t('Notificatievoorkeuren beheren', 'Manage notification preferences')}
             >
               <BellRing size={14} className="text-orange-600" />
-              <span>Notificaties</span>
+              <span>{t('Notificaties', 'Notifications')}</span>
             </button>
             <button
               type="button"
               onClick={handleStaffLogout}
               className="min-h-[42px] sm:min-h-0 px-3.5 py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Log uit van dit apparaat"
+              title={t('Log uit van dit apparaat', 'Log out of this device')}
             >
               <LogOut size={14} />
-              <span>Uitloggen</span>
+              <span>{t('Uitloggen', 'Log out')}</span>
             </button>
           </div>
         </div>
@@ -1405,7 +1593,7 @@ export default function StaffPortal({
               <a
                 href={`tel:${currentEmployee.phone.replace(/\s+/g, '')}`}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-50 hover:bg-orange-50 text-slate-800 border border-slate-200 font-bold transition whitespace-nowrap"
-                title="Bellen"
+                title={t('Bellen', 'Call')}
               >
                 <Phone size={12} className="text-orange-500" />
                 <span>{currentEmployee.phone}</span>
@@ -1436,10 +1624,10 @@ export default function StaffPortal({
             </div>
             <div>
               <span className="font-bold text-xs block text-indigo-950">
-                Meldingen voor komende diensten inschakelen
+                {t('Meldingen voor komende diensten inschakelen', 'Enable alerts for upcoming shifts')}
               </span>
               <p className="text-[11px] text-indigo-800">
-                Ontvang een melding zodra je dienst binnen 24 uur begint.
+                {t('Ontvang een melding zodra je dienst binnen 24 uur begint.', 'Receive an alert when your shift starts within 24 hours.')}
               </p>
             </div>
           </div>
@@ -1451,14 +1639,14 @@ export default function StaffPortal({
                 setPushStatus(res);
                 if (res === 'granted') {
                   playAlertChime();
-                  setSuccessMsg('🔔 Push-notificaties geactiveerd.');
+                  setSuccessMsg(t('🔔 Push-notificaties geactiveerd.', '🔔 Push notifications enabled.'));
                   setTimeout(() => setSuccessMsg(null), 5000);
                 }
               }}
               className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <BellRing size={13} />
-              <span>Notificaties Inschakelen</span>
+              <span>{t('Notificaties Inschakelen', 'Enable Notifications')}</span>
             </button>
           </div>
         </div>
@@ -1473,13 +1661,13 @@ export default function StaffPortal({
             </div>
             <div>
               <h3 className="font-black text-sm sm:text-base text-slate-900 uppercase tracking-tight flex items-center gap-2">
-                <span>Jouw Aankomende Diensten</span>
+                <span>{t('Jouw Aankomende Diensten', 'Your Upcoming Shifts')}</span>
                 <span className="text-[10px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200">
-                  {myUpcomingShifts.length} {myUpcomingShifts.length === 1 ? 'dienst' : 'diensten'}
+                  {myUpcomingShifts.length} {isEn ? (myUpcomingShifts.length === 1 ? 'shift' : 'shifts') : (myUpcomingShifts.length === 1 ? 'dienst' : 'diensten')}
                 </span>
               </h3>
               <p className="text-xs text-slate-500 font-medium">
-                Overzicht van je ingeplande shifts in Café In De Molen
+                {t('Overzicht van je ingeplande shifts in Café In De Molen', 'Overview of your scheduled shifts at Café In De Molen')}
               </p>
             </div>
           </div>
@@ -1487,7 +1675,7 @@ export default function StaffPortal({
           {unconfirmedShifts24h.length > 0 && (
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-red-100 border border-red-300 text-red-800 text-xs font-black uppercase tracking-tight animate-pulse shadow-xs">
               <span className="w-2 h-2 rounded-full bg-red-600 animate-ping" />
-              <span>🚨 {unconfirmedShifts24h.length} dienst(en) &lt;24u nog te bevestigen!</span>
+              <span>🚨 {unconfirmedShifts24h.length} {t('dienst(en) <24u nog te bevestigen!', 'shift(s) <24h still to confirm!')}</span>
             </div>
           )}
         </div>
@@ -1495,10 +1683,10 @@ export default function StaffPortal({
         {myUpcomingShifts.length === 0 ? (
           <div className="p-6 rounded-2xl bg-slate-50 border-2 border-dashed border-slate-200 text-center space-y-1.5">
             <p className="text-xs font-bold text-slate-600">
-              📅 Je hebt momenteel geen aankomende diensten ingepland.
+              {t('📅 Je hebt momenteel geen aankomende diensten ingepland.', '📅 You currently have no upcoming shifts scheduled.')}
             </p>
             <p className="text-[11px] text-slate-400">
-              Zodra de beheerder (Hans Stevens) nieuwe shiften voor jou inplant, verschijnen ze hier meteen.
+              {t('Zodra de beheerder (Hans Stevens) nieuwe shiften voor jou inplant, verschijnen ze hier meteen.', 'As soon as the manager (Hans Stevens) schedules new shifts for you, they will appear here right away.')}
             </p>
           </div>
         ) : (
@@ -1507,7 +1695,10 @@ export default function StaffPortal({
               const { shift, week, durationHours, formattedDate, alert24, isOngoing } = item;
               const isUrgent = Boolean(alert24?.isWithin24Hours);
               const isConfirmed = shift.acknowledged;
-              const dept = (shift.department || currentEmployee.department) === 'keuken' ? 'Keuken' : 'Zaal';
+              const shiftDeptKey = (shift.department || currentEmployee.department || 'zaal') as Department;
+              const dayTitle = isSpecialDaysWeek(week)
+                ? `⭐ ${t('Speciale dagen', 'Special Days')} • ${(isEn ? SPECIAL_DAYS_EN[shift.day]?.title : SPECIAL_DAYS_LIST[shift.day]?.title) || getDayName(shift.day, lang)}`
+                : `Week ${week} • ${getDayName(shift.day, lang)}`;
 
               return (
                 <div
@@ -1523,14 +1714,12 @@ export default function StaffPortal({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-1 flex-wrap">
                       <span className="text-[10px] font-black uppercase tracking-wider text-orange-700 bg-orange-100 px-2 py-0.5 rounded-md">
-                        {isSpecialDaysWeek(week)
-                          ? `⭐ Speciale dagen • ${SPECIAL_DAYS_LIST[shift.day]?.title || DAYS_OF_WEEK[shift.day]}`
-                          : `Week ${week} • ${DAYS_OF_WEEK[shift.day]}`}
+                        {dayTitle}
                       </span>
                       <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
-                        dept === 'Keuken' ? 'bg-amber-100 text-amber-900 border border-amber-200' : 'bg-blue-100 text-blue-900 border border-blue-200'
+                        shiftDeptKey === 'keuken' ? 'bg-amber-100 text-amber-900 border border-amber-200' : 'bg-blue-100 text-blue-900 border border-blue-200'
                       }`}>
-                        {dept === 'Keuken' ? '👨‍🍳 Keuken' : '🍽️ Zaal'}
+                        {getDeptLabel(shiftDeptKey, lang, true)}
                       </span>
                     </div>
 
@@ -1540,13 +1729,13 @@ export default function StaffPortal({
 
                     <div className="text-sm font-black text-slate-900 flex items-center gap-1.5 mt-0.5">
                       <Clock size={14} className="text-orange-500" />
-                      <span>{shift.startTime} – {shift.endTime}</span>
-                      <span className="text-xs font-bold text-slate-500">({durationHours}u)</span>
+                      <span>{formatShiftTimeDisplay(shift.startTime, lang)} – {formatShiftTimeDisplay(shift.endTime, lang)}</span>
+                      <span className="text-xs font-bold text-slate-500">({durationHours}{hoursUnit})</span>
                     </div>
 
                     {isOngoing ? (
                       <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-600 text-white animate-pulse">
-                        Nu bezig (tot {shift.endTime})
+                        {t(`Nu bezig (tot ${formatShiftTimeDisplay(shift.endTime, lang)})`, `Active now (until ${formatShiftTimeDisplay(shift.endTime, lang)})`)}
                       </span>
                     ) : alert24?.timeRemainingText ? (
                       <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-orange-100 text-orange-900 border border-orange-300">
@@ -1565,7 +1754,7 @@ export default function StaffPortal({
                     {isConfirmed ? (
                       <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-xl border border-emerald-300">
                         <CheckCheck size={12} className="stroke-[3]" />
-                        <span>Gezien &amp; Bevestigd ✓</span>
+                        <span>{t('Gezien & Bevestigd ✓', 'Seen & Confirmed ✓')}</span>
                       </span>
                     ) : (
                       <button
@@ -1577,7 +1766,7 @@ export default function StaffPortal({
                         className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1"
                       >
                         <Check size={13} className="stroke-[3]" />
-                        <span>Bevestigen</span>
+                        <span>{t('Bevestigen', 'Confirm')}</span>
                       </button>
                     )}
 
@@ -1590,7 +1779,7 @@ export default function StaffPortal({
                           setShowCalendarModal(true);
                         }}
                         className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs transition cursor-pointer"
-                        title="Zet in agenda"
+                        title={t('Zet in agenda', 'Add to calendar')}
                       >
                         <CalendarIcon size={13} className="text-indigo-600" />
                       </button>
@@ -1602,7 +1791,7 @@ export default function StaffPortal({
                           setSuccessMsg(null);
                         }}
                         className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs transition cursor-pointer"
-                        title="Dienst ruilen"
+                        title={t('Dienst ruilen', 'Swap shift')}
                       >
                         <ArrowLeftRight size={13} className="text-orange-600" />
                       </button>
@@ -1616,7 +1805,7 @@ export default function StaffPortal({
       </div>
 
       {/* Eenvoudige, duidelijke navigatiebalk (Desktop/Tablet - op smartphone via vaste onderbalk) */}
-      <nav aria-label="Personeelsmenu" className="hidden md:flex bg-slate-100 p-1 rounded-2xl flex-wrap gap-1 shadow-2xs">
+      <nav aria-label={t('Personeelsmenu', 'Staff menu')} className="hidden md:flex bg-slate-100 p-1 rounded-2xl flex-wrap gap-1 shadow-2xs">
         <button
           type="button"
           id="staff-btn-planning"
@@ -1626,7 +1815,24 @@ export default function StaffPortal({
           }`}
         >
           <CalendarIcon size={15} />
-          <span>Planning</span>
+          <span>{t('Planning', 'Schedule')}</span>
+        </button>
+
+        <button
+          type="button"
+          id="staff-btn-keuken"
+          onClick={() => { setActiveSubTab('keuken'); setSuccessMsg(null); }}
+          className={`flex-1 min-w-[95px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'keuken' ? 'bg-white text-amber-800 shadow-xs ring-1 ring-amber-300' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ChefHat size={15} className="text-amber-600" />
+          <span>{t('Keuken', 'Kitchen')}</span>
+          {(kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white">
+              {kitchenOpenShifts.length + unreadKitchenNoticesCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -1638,7 +1844,7 @@ export default function StaffPortal({
           }`}
         >
           <Sparkles size={15} />
-          <span>Beschikbaarheid</span>
+          <span>{t('Beschikbaarheid', 'Availability')}</span>
         </button>
 
         <button
@@ -1649,7 +1855,7 @@ export default function StaffPortal({
           }`}
         >
           <ArrowLeftRight size={15} />
-          <span>Ruilen</span>
+          <span>{t('Ruilen', 'Swaps')}</span>
         </button>
 
         <button
@@ -1660,7 +1866,7 @@ export default function StaffPortal({
           }`}
         >
           <Clock size={15} />
-          <span>Uren</span>
+          <span>{t('Uren', 'Hours')}</span>
         </button>
 
         <button
@@ -1672,7 +1878,7 @@ export default function StaffPortal({
           }`}
         >
           <Megaphone size={15} />
-          <span>Berichten</span>
+          <span>{t('Berichten', 'Notices')}</span>
           {unreadNoticesCount > 0 && (
             <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white">
               {unreadNoticesCount}
@@ -1688,7 +1894,7 @@ export default function StaffPortal({
           }`}
         >
           <Users size={15} />
-          <span>Collega&apos;s</span>
+          <span>{t("Collega's", 'Team')}</span>
         </button>
 
         <button
@@ -1701,7 +1907,7 @@ export default function StaffPortal({
           className="flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-slate-600 hover:text-slate-900 hover:bg-white/70 whitespace-nowrap"
         >
           <BookOpen size={15} />
-          <span>Richtlijnen</span>
+          <span>{t('Richtlijnen', 'Guidelines')}</span>
         </button>
       </nav>
 
@@ -1719,13 +1925,16 @@ export default function StaffPortal({
                 </div>
                 <div>
                   <h4 className="font-black text-sm uppercase tracking-tight flex items-center gap-2">
-                    <span>⏰ Shift Begint Binnen 1 Uur!</span>
+                    <span>{t('⏰ Shift Begint Binnen 1 Uur!', '⏰ Shift Starts Within 1 Hour!')}</span>
                     <span className="text-[10px] bg-white text-red-700 px-2 py-0.5 rounded-full font-black uppercase">
                       {upcomingShifts1h[0].timeRemainingText}
                     </span>
                   </h4>
                   <p className="text-xs text-white/95 mt-0.5 font-medium">
-                    Je dienst ({upcomingShifts1h[0].shift.department === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️'}) start om <strong>{upcomingShifts1h[0].shift.startTime}</strong> ({upcomingShifts1h[0].dayLabel}). Sta paraat voor Eet-staminée In De Molen!
+                    {isEn
+                      ? <>Your shift ({getDeptLabel((upcomingShifts1h[0].shift.department || currentEmployee.department || 'zaal') as Department, lang, true)}) starts at <strong>{formatShiftTimeDisplay(upcomingShifts1h[0].shift.startTime, lang)}</strong> ({upcomingShifts1h[0].dayLabel}). Get ready for Eet-staminée In De Molen!</>
+                      : <>Je dienst ({getDeptLabel((upcomingShifts1h[0].shift.department || currentEmployee.department || 'zaal') as Department, lang, true)}) start om <strong>{formatShiftTimeDisplay(upcomingShifts1h[0].shift.startTime, lang)}</strong> ({upcomingShifts1h[0].dayLabel}). Sta paraat voor Eet-staminée In De Molen!</>
+                    }
                   </p>
                 </div>
               </div>
@@ -1735,7 +1944,7 @@ export default function StaffPortal({
                   onClick={() => onAcknowledgeShift(upcomingShifts1h[0].shift.id)}
                   className="px-3.5 py-2 bg-white text-red-700 hover:bg-red-50 rounded-xl font-black text-xs uppercase tracking-tight shadow-md transition active:scale-95 cursor-pointer shrink-0"
                 >
-                  ✓ Bevestig Aanwezig
+                  {t('✓ Bevestig Aanwezig', '✓ Confirm Attendance')}
                 </button>
               )}
             </div>
@@ -1749,12 +1958,12 @@ export default function StaffPortal({
               </div>
               <div>
                 <span className="text-[11px] font-black uppercase text-slate-500 tracking-wider block">
-                  Rooster Week Kiezen:
+                  {t('Rooster Week Kiezen:', 'Select Schedule Week:')}
                 </span>
                 <span className="text-sm font-black text-slate-900">
                   {selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER
-                    ? '⭐ Speciale dagen (Feestdagen & Evenementen)'
-                    : `Week ${selectedRosterWeek}: ${getWeekMeta(selectedRosterWeek).dateRange}`}
+                    ? t('⭐ Speciale dagen (Feestdagen & Evenementen)', '⭐ Special Days (Holidays & Events)')
+                    : `Week ${selectedRosterWeek}: ${getLocalizedWeekLabel(selectedRosterWeek, lang, CURRENT_WEEK_NUMBER).dateRange}`}
                 </span>
               </div>
             </div>
@@ -1770,7 +1979,7 @@ export default function StaffPortal({
                 }}
                 disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER || selectedRosterWeek <= CURRENT_WEEK_NUMBER}
                 className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition"
-                title="Vorige week"
+                title={t('Vorige week', 'Previous week')}
               >
                 <ChevronLeft size={16} />
               </button>
@@ -1784,7 +1993,7 @@ export default function StaffPortal({
               >
                 {/* 1. SPECIALE DAGEN BOVENAAN VOLGENS WENS GEBRUIKER */}
                 <option value={SPECIAL_DAYS_WEEK_NUMBER}>
-                  ⭐ Speciale dagen (Feestdagen &amp; Evenementen)
+                  {t('⭐ Speciale dagen (Feestdagen & Evenementen)', '⭐ Special Days (Holidays & Events)')}
                 </option>
 
                 {/* 2. HUIDIGE EN ACTIEVE KOMENDE WEKEN */}
@@ -1793,22 +2002,31 @@ export default function StaffPortal({
                   .map(w => {
                     const isCurrent = w.weekNumber === CURRENT_WEEK_NUMBER;
                     const isNext = w.weekNumber === NEXT_WEEK_NUMBER;
-                    const weekHasPublishedShifts = shifts.some(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber && s.status === 'published');
+                    const weekHasPublishedShifts = scopedPortalShifts.some(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber && s.status === 'published');
+                    const loc = getLocalizedWeekLabel(w.weekNumber, lang, CURRENT_WEEK_NUMBER);
+                    const tag = isCurrent
+                      ? t('• Huidige week', '• Current week')
+                      : isNext
+                        ? t('• Volgende week', '• Next week')
+                        : '';
                     return (
                       <option key={w.weekNumber} value={w.weekNumber}>
-                        Week {w.weekNumber} ({w.dateRange}) {isCurrent ? '• Huidige week' : isNext ? '• Volgende week' : ''} {weekHasPublishedShifts ? '✓ Live' : '🔒 In opmaak'}
+                        Week {w.weekNumber} ({loc.dateRange}) {tag} {weekHasPublishedShifts ? '✓ Live' : t('🔒 In opmaak', '🔒 Draft')}
                       </option>
                     );
                   })}
 
                 {/* 3. GEARCHIVEERDE WEKEN */}
                 {staffArchivedWeeks.length > 0 && (
-                  <optgroup label="📦 Gearchiveerde weken (verleden)">
-                    {staffArchivedWeeks.map(aw => (
-                      <option key={aw.weekNumber} value={aw.weekNumber}>
-                        Week {aw.weekNumber} ({aw.dateRange})
-                      </option>
-                    ))}
+                  <optgroup label={t('📦 Gearchiveerde weken (verleden)', '📦 Archived weeks (past)')}>
+                    {staffArchivedWeeks.map(aw => {
+                      const loc = getLocalizedWeekLabel(aw.weekNumber, lang, CURRENT_WEEK_NUMBER);
+                      return (
+                        <option key={aw.weekNumber} value={aw.weekNumber}>
+                          Week {aw.weekNumber} ({loc.dateRange})
+                        </option>
+                      );
+                    })}
                   </optgroup>
                 )}
               </select>
@@ -1821,7 +2039,7 @@ export default function StaffPortal({
                 }}
                 disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER}
                 className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition"
-                title="Volgende week"
+                title={t('Volgende week', 'Next week')}
               >
                 <ChevronRight size={16} />
               </button>
@@ -1834,7 +2052,10 @@ export default function StaffPortal({
               <div className="flex items-center gap-2">
                 <Archive size={16} className="text-amber-700 shrink-0" />
                 <span>
-                  📦 Je bekijkt een gearchiveerde week: Week {selectedRosterWeek} ({getWeekMeta(selectedRosterWeek).dateRange}).
+                  {t(
+                    `📦 Je bekijkt een gearchiveerde week: Week ${selectedRosterWeek} (${getLocalizedWeekLabel(selectedRosterWeek, lang, CURRENT_WEEK_NUMBER).dateRange}).`,
+                    `📦 You are viewing an archived week: Week ${selectedRosterWeek} (${getLocalizedWeekLabel(selectedRosterWeek, lang, CURRENT_WEEK_NUMBER).dateRange}).`
+                  )}
                 </span>
               </div>
               <button
@@ -1842,7 +2063,7 @@ export default function StaffPortal({
                 onClick={() => setSelectedRosterWeek(CURRENT_WEEK_NUMBER)}
                 className="px-2.5 py-1 bg-amber-600 text-white hover:bg-amber-700 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer"
               >
-                Naar Huidige Week ({CURRENT_WEEK_NUMBER})
+                {t(`Naar Huidige Week (${CURRENT_WEEK_NUMBER})`, `Go to Current Week (${CURRENT_WEEK_NUMBER})`)}
               </button>
             </div>
           )}
@@ -1856,8 +2077,8 @@ export default function StaffPortal({
                 <Clock size={16} className="text-orange-500" />
                 <span>
                   {isSpecialDaysWeek(selectedRosterWeek)
-                    ? 'Jouw diensten (Speciale dagen)'
-                    : `Jouw diensten in Week ${selectedRosterWeek}`}
+                    ? t('Jouw diensten (Speciale dagen)', 'Your shifts (Special Days)')
+                    : t(`Jouw diensten in Week ${selectedRosterWeek}`, `Your shifts in Week ${selectedRosterWeek}`)}
                 </span>
               </h3>
               {personalShifts.length > 0 && (
@@ -1865,9 +2086,9 @@ export default function StaffPortal({
                   type="button"
                   onClick={() => { setActiveSubTab('uren'); setSuccessMsg(null); }}
                   className="text-xs font-black text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-2.5 py-1 rounded-xl border border-orange-200 transition cursor-pointer flex items-center gap-1"
-                  title="Bekijk de volledige uren-tracker voor deze week"
+                  title={t('Bekijk de volledige uren-tracker voor deze week', 'View full hours tracker for this week')}
                 >
-                  <span>⏱️ {personalWeekHours}u</span>
+                  <span>⏱️ {personalWeekHours}{hoursUnit}</span>
                   <ChevronRight size={12} />
                 </button>
               )}
@@ -1876,7 +2097,7 @@ export default function StaffPortal({
             {/* Directe Agenda / Delen balk */}
             {personalShifts.length > 0 && (
               <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-600">Diensten delen of opslaan:</span>
+                <span className="text-[11px] font-bold text-slate-600">{t('Diensten delen of opslaan:', 'Share or save shifts:')}</span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
@@ -1886,26 +2107,26 @@ export default function StaffPortal({
                       setShowCalendarModal(true);
                     }}
                     className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
-                    title="Opslaan in Google, Apple of Outlook Agenda"
+                    title={t('Opslaan in Google, Apple of Outlook Agenda', 'Save to Google, Apple or Outlook Calendar')}
                   >
                     <CalendarIcon size={12} className="text-indigo-600" />
-                    <span>Agenda</span>
+                    <span>{t('Agenda', 'Calendar')}</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => openWhatsAppForEmployee(currentEmployee, personalShifts, selectedRosterWeek)}
+                    onClick={() => openWhatsAppForEmployee(currentEmployee, personalShifts, selectedRosterWeek, undefined, lang)}
                     className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
-                    title="Verstuur overzicht via WhatsApp"
+                    title={t('Verstuur overzicht via WhatsApp', 'Send overview via WhatsApp')}
                   >
                     <span>💬 WhatsApp</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => openEmailForEmployee(currentEmployee, personalShifts, selectedRosterWeek)}
+                    onClick={() => openEmailForEmployee(currentEmployee, personalShifts, selectedRosterWeek, undefined, lang)}
                     className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
-                    title="Verstuur naar e-mail"
+                    title={t('Verstuur naar e-mail', 'Send to email')}
                   >
                     <Mail size={12} />
                   </button>
@@ -1915,7 +2136,7 @@ export default function StaffPortal({
 
             {/* Openstaande Diensten in de Planning: Direct Zelf Invullen */}
             {(() => {
-              const weekOpenShifts = shifts.filter(s =>
+              const weekOpenShifts = scopedPortalShifts.filter(s =>
                 (s.isOpenShift || s.employeeId === 'open_shift') &&
                 (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek &&
                 s.status === 'published'
@@ -1934,15 +2155,15 @@ export default function StaffPortal({
                         <h4 className="text-xs font-black uppercase tracking-tight text-amber-950 flex items-center gap-1.5">
                           <span>
                             {isSpecialDaysWeek(selectedRosterWeek)
-                              ? 'Openstaande Diensten (Speciale dagen)'
-                              : `Openstaande Diensten in Week ${selectedRosterWeek}`}
+                              ? t('Openstaande Diensten (Speciale dagen)', 'Open Shifts (Special Days)')
+                              : t(`Openstaande Diensten in Week ${selectedRosterWeek}`, `Open Shifts in Week ${selectedRosterWeek}`)}
                           </span>
                           <span className="bg-amber-300 text-amber-950 px-2 py-0.5 rounded-full text-[10px] font-black uppercase">
-                            {weekOpenShifts.length} {weekOpenShifts.length === 1 ? 'dienst' : 'diensten'}
+                            {weekOpenShifts.length} {isEn ? (weekOpenShifts.length === 1 ? 'shift' : 'shifts') : (weekOpenShifts.length === 1 ? 'dienst' : 'diensten')}
                           </span>
                         </h4>
                         <p className="text-[11px] font-medium text-amber-800">
-                          Deze diensten staan open in de planning. Schrijf jezelf direct in om in te springen!
+                          {t('Deze diensten staan open in de planning. Schrijf jezelf direct in om in te springen!', 'These shifts are open on the schedule. Sign up right away to cover!')}
                         </p>
                       </div>
                     </div>
@@ -1953,19 +2174,21 @@ export default function StaffPortal({
                       className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black uppercase tracking-tight shadow-xs transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Sparkles size={13} />
-                      <span>Open in Pop-up Venster 📢</span>
+                      <span>{t('Open in Pop-up Venster 📢', 'Open Pop-up View 📢')}</span>
                     </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {weekOpenShifts.map((sh) => {
                       const shiftWeek = sh.weekNumber || selectedRosterWeek;
-                      const dayDateInfo = getDayDateInfo(shiftWeek, sh.day);
+                      const dayDateInfo = getLocalizedDayDateInfo(shiftWeek, sh.day, lang);
                       const isSpecial = isSpecialDaysWeek(shiftWeek);
                       const dayDateLabel = isSpecial
                         ? dayDateInfo.formattedWithDay
-                        : `${DAYS_OF_WEEK[sh.day]} (${dayDateInfo.shortDate})`;
+                        : `${getDayName(sh.day, lang)} (${dayDateInfo.shortDate})`;
                       const isOwnShift = sh.employeeId === activeEmployeeId;
+                      const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                      const eTime = formatShiftTimeDisplay(sh.endTime, lang);
 
                       return (
                         <div
@@ -1980,13 +2203,13 @@ export default function StaffPortal({
                               <span className={`px-2 py-0.5 rounded-full font-black text-[9px] uppercase tracking-wider ${
                                 sh.department === 'keuken' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'
                               }`}>
-                                {sh.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                {getDeptLabel(sh.department, lang, true)}
                               </span>
                             </div>
 
                             <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
                               <Clock size={12} className="text-amber-600" />
-                              <span>{sh.startTime} - {sh.endTime}</span>
+                              <span>{sTime} - {eTime}</span>
                             </div>
 
                             {sh.notes && (
@@ -2002,12 +2225,17 @@ export default function StaffPortal({
                               disabled={isOwnShift}
                               onClick={() => {
                                 onSelfAssignOpenShift(sh.id, activeEmployeeId);
-                                setSuccessMsg(`🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${sh.startTime} - ${sh.endTime}) direct aangenomen en bent ingepland.`);
+                                setSuccessMsg(
+                                  t(
+                                    `🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${sTime} - ${eTime}) direct aangenomen en bent ingepland.`,
+                                    `🎉 Awesome! You claimed the open shift on ${dayDateLabel} (${sTime} - ${eTime}) and have been scheduled.`
+                                  )
+                                );
                                 setTimeout(() => setSuccessMsg(null), 5000);
                               }}
                               className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
                             >
-                              <span>⚡ Ik wil deze dienst werken (Zelf invullen)</span>
+                              <span>{t('⚡ Ik wil deze dienst werken (Zelf invullen)', '⚡ Claim this shift (Sign up)')}</span>
                             </button>
                           )}
                         </div>
@@ -2036,10 +2264,10 @@ export default function StaffPortal({
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-[10px] font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                          {isFreedShift ? 'Shift Vrijgekomen' : 'Shift Gewijzigd'}
+                          {isFreedShift ? t('Shift Vrijgekomen', 'Shift Opened Up') : t('Shift Gewijzigd', 'Shift Updated')}
                         </span>
                         <span className="text-xs font-bold text-white/90">
-                          {isFreedShift ? 'Jij bent beschikbaar!' : 'Melding van beheerder'}
+                          {isFreedShift ? t('Jij bent beschikbaar!', 'You are available!') : t('Melding van beheerder', 'Notice from manager')}
                         </span>
                       </div>
                       <p className="text-xs font-black text-white mt-0.5">
@@ -2060,7 +2288,7 @@ export default function StaffPortal({
                         }}
                         className="px-3.5 py-1.5 bg-white text-emerald-800 hover:bg-emerald-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
                       >
-                        Claim Dienst 🙋
+                        {t('Claim Dienst 🙋', 'Claim Shift 🙋')}
                       </button>
                     ) : (
                       <button
@@ -2071,14 +2299,14 @@ export default function StaffPortal({
                         }}
                         className="px-3.5 py-1.5 bg-white text-orange-700 hover:bg-orange-50 font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition active:scale-95 cursor-pointer shrink-0"
                       >
-                        Bekijk Bericht 💬
+                        {t('Bekijk Bericht 💬', 'View Message 💬')}
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => handleMarkNoticeAsViewed(notice.id)}
                       className="p-1.5 bg-black/25 hover:bg-black/40 text-white rounded-xl transition cursor-pointer flex items-center justify-center"
-                      title="Sluit melding (verdwijnt direct zodra bekeken)"
+                      title={t('Sluit melding (verdwijnt direct zodra bekeken)', 'Dismiss notice (disappears immediately)')}
                     >
                       <X size={16} />
                     </button>
@@ -2095,25 +2323,28 @@ export default function StaffPortal({
                   </div>
                   <div className="max-w-md mx-auto space-y-1">
                     <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-200 text-amber-950 border border-amber-300 inline-block">
-                      Planning in opmaak (Concept)
+                      {t('Planning in opmaak (Concept)', 'Schedule in progress (Draft)')}
                     </span>
                     <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
                       {isSpecialDaysWeek(selectedRosterWeek)
-                        ? 'Planning Speciale dagen is nog niet gepubliceerd'
-                        : `Planning Week ${selectedRosterWeek} is nog niet gepubliceerd`}
+                        ? t('Planning Speciale dagen is nog niet gepubliceerd', 'Special Days schedule is not published yet')
+                        : t(`Planning Week ${selectedRosterWeek} is nog niet gepubliceerd`, `Week ${selectedRosterWeek} schedule is not published yet`)}
                     </h4>
                     <p className="text-xs text-slate-650 leading-relaxed font-medium">
-                      De beheerder (Hans Stevens) is dit rooster momenteel nog aan het voorbereiden. Diensten zijn tijdelijk onzichtbaar totdat de planning definitief wordt vrijgegeven.
+                      {t(
+                        'De beheerder (Hans Stevens) is dit rooster momenteel nog aan het voorbereiden. Diensten zijn tijdelijk onzichtbaar totdat de planning definitief wordt vrijgegeven.',
+                        'The manager (Hans Stevens) is currently preparing this schedule. Shifts stay hidden until the schedule is published.'
+                      )}
                     </p>
                     <div className="p-2.5 bg-white/90 rounded-xl border border-amber-200 text-[11px] text-amber-900 font-bold flex items-center justify-center gap-2 mt-2">
                       <BellRing size={13} className="text-amber-600 animate-pulse" />
-                      <span>Je ontvangt direct een automatische melding zodra het rooster live staat!</span>
+                      <span>{t('Je ontvangt direct een automatische melding zodra het rooster live staat!', 'You will get a notification right away once the schedule goes live!')}</span>
                     </div>
                   </div>
                 </div>
               ) : (
                 <div className="bg-white p-8 text-center rounded-2xl border border-slate-150 shadow-sm text-slate-400 text-xs">
-                  Geen geplande diensten voor jou deze week! Geniet van je vrije tijd.
+                  {t('Geen geplande diensten voor jou deze week! Geniet van je vrije tijd.', 'No scheduled shifts for you this week! Enjoy your free time.')}
                 </div>
               )
             ) : (
@@ -2122,29 +2353,28 @@ export default function StaffPortal({
                 <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 px-1">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
-                    <span>Bevestigd</span>
+                    <span>{t('Bevestigd', 'Confirmed')}</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                    <span>Niet bevestigd</span>
+                    <span>{t('Niet bevestigd', 'Unconfirmed')}</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-red-600"></span>
-                    <span>Geannuleerd</span>
+                    <span>{t('Geannuleerd', 'Cancelled')}</span>
                   </span>
                 </div>
 
                 {personalShifts.map((sh) => {
-                  const alertDetails = getShift24HourDetails(sh, currentTime);
+                  const alertDetails = getShift24HourDetails(sh, currentTime, lang);
                   const isUrgent = !!alertDetails?.isWithin24Hours;
                   const isUrgentUnconfirmed = isUrgent && !sh.acknowledged;
                     const isConfirmed = sh.acknowledged;
                     const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
+                    const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                    const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                    const dayInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
                     
-                    // Exacte kleur-indicatoren volgens gebruikerswens:
-                    // 'bevestigd' -> groene achtergrond
-                    // 'niet bevestigd' -> gele achtergrond
-                    // 'geannuleerd' -> rode tekstkleur
                     let cardBgClass = '';
                     if (isCancelled) {
                       cardBgClass = 'bg-rose-50 border-2 border-rose-300 text-red-600';
@@ -2164,16 +2394,16 @@ export default function StaffPortal({
                       {/* Status Badge */}
                       {isCancelled ? (
                         <span className="absolute top-0 right-0 px-2.5 py-0.5 rounded-bl-xl bg-red-600 text-[10px] text-white font-black tracking-wider uppercase flex items-center gap-1 shadow-xs">
-                          ✕ Geannuleerd
+                          {t('✕ Geannuleerd', '✕ Cancelled')}
                         </span>
                       ) : isConfirmed ? (
                         <span className="absolute top-0 right-0 px-2.5 py-0.5 rounded-bl-xl bg-emerald-600 text-[10px] text-white font-black tracking-wider uppercase flex items-center gap-1 shadow-xs">
                           <CheckCheck size={11} className="stroke-[3]" />
-                          <span>✓ Bevestigd (Gezien)</span>
+                          <span>{t('✓ Bevestigd (Gezien)', '✓ Confirmed (Seen)')}</span>
                         </span>
                       ) : (
                         <span className="absolute top-0 right-0 px-2.5 py-0.5 rounded-bl-xl bg-amber-500 text-[10px] text-amber-950 font-black tracking-wider uppercase flex items-center gap-1 shadow-xs border-b border-l border-amber-400">
-                          <span>⏳ Niet bevestigd</span>
+                          <span>{t('⏳ Niet bevestigd', '⏳ Unconfirmed')}</span>
                         </span>
                       )}
 
@@ -2182,26 +2412,26 @@ export default function StaffPortal({
                           <h4 className={`font-black text-sm flex items-center gap-1.5 ${isCancelled ? 'text-red-600 line-through font-bold' : 'text-slate-900'}`}>
                             <span>
                               {isSpecialDaysWeek(selectedRosterWeek)
-                                ? (SPECIAL_DAYS_LIST[sh.day]?.title || DAYS_OF_WEEK[sh.day])
-                                : DAYS_OF_WEEK[sh.day]}
+                                ? ((isEn ? SPECIAL_DAYS_EN[sh.day]?.title : SPECIAL_DAYS_LIST[sh.day]?.title) || getDayName(sh.day, lang))
+                                : getDayName(sh.day, lang)}
                             </span>
                             <span className="text-[11px] font-black text-orange-950 bg-orange-100/90 border border-orange-200 px-2 py-0.5 rounded-md shadow-2xs">
                               {isSpecialDaysWeek(selectedRosterWeek)
-                                ? getDayDateInfo(selectedRosterWeek, sh.day).dayNameShort
-                                : getDayDateInfo(selectedRosterWeek, sh.day).shortDate}
+                                ? dayInfo.dayNameShort
+                                : dayInfo.shortDate}
                             </span>
-                            {isCancelled && <span className="text-red-600 font-black text-xs uppercase ml-1">(Geannuleerd)</span>}
+                            {isCancelled && <span className="text-red-600 font-black text-xs uppercase ml-1">({t('Geannuleerd', 'Cancelled')})</span>}
                           </h4>
                           <div className="flex flex-wrap items-center gap-1.5 mt-1">
                             <div className={`flex items-center space-x-1.5 text-[10px] font-black px-2.5 py-1 rounded-lg w-fit border-2 uppercase tracking-tight ${
                               isCancelled ? 'bg-rose-100 border-rose-300 text-red-600 font-bold' : 'bg-white border-orange-200 text-orange-950'
                             }`}>
                               <Clock size={12} className={isCancelled ? 'text-red-600' : 'text-orange-500'} />
-                              <span>{sh.startTime} - {sh.endTime}</span>
-                              <span className="font-extrabold ml-1">({calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes)}u)</span>
+                              <span>{sTime} - {eTime}</span>
+                              <span className="font-extrabold ml-1">({calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek)}{hoursUnit})</span>
                             </div>
                             {(() => {
-                              const timing = getShiftTimingDetails(sh);
+                              const timing = getShiftTimingDetails({ ...sh, weekNumber: sh.weekNumber ?? selectedRosterWeek }, lang);
                               return timing.badgeLabel ? (
                                 <span 
                                   className="text-[9.5px] font-black px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-200"
@@ -2215,8 +2445,8 @@ export default function StaffPortal({
                         </div>
 
                       <div className="text-right">
-                        <span className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">Afdeling</span>
-                        <p className="text-xs font-black text-slate-800 capitalize">{(sh.department || currentEmployee.department) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}</p>
+                        <span className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">{t('Afdeling', 'Department')}</span>
+                        <p className="text-xs font-black text-slate-800">{getDeptLabel((sh.department || currentEmployee.department || 'zaal') as Department, lang, true)}</p>
                       </div>
                     </div>
 
@@ -2238,16 +2468,16 @@ export default function StaffPortal({
                           }`}
                         >
                           <Check size={14} className="stroke-[3]" />
-                          <span>{isUrgentUnconfirmed ? '🚨 Nu Bevestigen ("Gezien")' : 'Dienst Bevestigen (Naar Groen)'}</span>
+                          <span>{isUrgentUnconfirmed ? t('🚨 Nu Bevestigen ("Gezien")', '🚨 Confirm Now ("Seen")') : t('Dienst Bevestigen (Naar Groen)', 'Confirm Shift (Mark Green)')}</span>
                         </button>
                       ) : isConfirmed ? (
                         <div className="flex-1 bg-emerald-100 text-emerald-950 border-2 border-emerald-300 rounded-xl p-2 text-[10px] font-black uppercase tracking-tight flex items-center justify-center gap-1.5 shadow-2xs">
                           <CheckCheck size={14} className="text-emerald-700 shrink-0 stroke-[3]" />
-                          <span>Bevestigd als Gezien ✓</span>
+                          <span>{t('Bevestigd als Gezien ✓', 'Confirmed as Seen ✓')}</span>
                         </div>
                       ) : (
                         <div className="flex-1 bg-red-100 text-red-700 border-2 border-red-300 rounded-xl p-2 text-[10px] font-black uppercase tracking-tight flex items-center justify-center gap-1.5">
-                          <span>Dienst Geannuleerd</span>
+                          <span>{t('Dienst Geannuleerd', 'Shift Cancelled')}</span>
                         </div>
                       )}
 
@@ -2259,10 +2489,10 @@ export default function StaffPortal({
                           setShowCalendarModal(true);
                         }}
                         className="px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                        title="Zet deze specifieke dienst direct in Google Agenda, Apple Agenda of Outlook"
+                        title={t('Zet deze specifieke dienst direct in Google Agenda, Apple Agenda of Outlook', 'Add this shift directly to Google, Apple or Outlook Calendar')}
                       >
                         <CalendarIcon size={14} className="text-indigo-600" />
-                        <span className="hidden sm:inline">Agenda</span>
+                        <span className="hidden sm:inline">{t('Agenda', 'Calendar')}</span>
                       </button>
                     </div>
                   </div>
@@ -2274,9 +2504,51 @@ export default function StaffPortal({
           {/* Right panel: Whole team roster view - Vibrant Palette Style */}
           <div className="lg:col-span-2 space-y-4">
             <div className="flex flex-wrap justify-between items-center gap-2 bg-orange-50/40 p-2.5 rounded-2xl border border-orange-100">
-              <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
-                Algemene Planning
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
+                  {isKitchenMode || rosterDeptFilter === 'keuken'
+                    ? t('Keuken Planning', 'Kitchen Schedule')
+                    : rosterDeptFilter === 'zaal'
+                      ? t('Zaal Planning', 'Floor Schedule')
+                      : t('Algemene Planning', 'Team Schedule')}
+                </h3>
+
+                {/* Department Filter Toggle */}
+                {isKitchenMode ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black uppercase">
+                    <span>🍳</span>
+                    <span>{t('Keuken', 'Kitchen')}</span>
+                  </span>
+                ) : (
+                  <div className="inline-flex items-center bg-white p-0.5 rounded-xl border border-orange-200 shadow-2xs" role="group" aria-label={t('Afdeling filter', 'Department filter')}>
+                    {(['all', 'zaal', 'keuken'] as const).map((deptOpt) => {
+                      const active = rosterDeptFilter === deptOpt;
+                      const label =
+                        deptOpt === 'all'
+                          ? t('Alle', 'All')
+                          : deptOpt === 'zaal'
+                            ? `🍽️ ${t('Zaal', 'Floor')}`
+                            : `🍳 ${t('Keuken', 'Kitchen')}`;
+                      return (
+                        <button
+                          key={deptOpt}
+                          type="button"
+                          onClick={() => setRosterDeptFilter(deptOpt)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase transition cursor-pointer whitespace-nowrap ${
+                            active
+                              ? deptOpt === 'keuken'
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'bg-orange-500 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               <div className="flex items-center gap-2">
                 {publishedTeamShifts.length > 0 && (
@@ -2290,7 +2562,7 @@ export default function StaffPortal({
                           : 'text-slate-600'
                       }`}
                     >
-                      Dagkaarten
+                      {t('Dagkaarten', 'Day Cards')}
                     </button>
                     <button
                       type="button"
@@ -2301,7 +2573,7 @@ export default function StaffPortal({
                           : 'text-slate-600'
                       }`}
                     >
-                      7-Dagen
+                      {t('7-Dagen', '7-Days')}
                     </button>
                   </div>
                 )}
@@ -2309,11 +2581,13 @@ export default function StaffPortal({
                 <button
                   type="button"
                   onClick={() => {
-                    const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek && s.status === 'published');
-                    downloadInDeMolenPdf(selectedRosterWeek, employees, weekShifts);
+                    const targetEmps = isKitchenMode || rosterDeptFilter === 'keuken'
+                      ? employees.filter(e => e.department === 'keuken')
+                      : employees;
+                    downloadInDeMolenPdf(selectedRosterWeek, targetEmps, publishedTeamShifts, undefined, lang);
                   }}
                   className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-                  title="Download het weekrooster als PDF"
+                  title={t('Download het weekrooster als PDF', 'Download weekly schedule as PDF')}
                 >
                   <Download size={13} />
                   <span>PDF</span>
@@ -2328,19 +2602,22 @@ export default function StaffPortal({
                 </div>
                 <div className="max-w-md mx-auto space-y-1.5">
                   <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-200 text-amber-950 border border-amber-300 inline-block">
-                    {isRosterWeekDraft ? 'Planning in opmaak (Concept)' : 'Geen gepubliceerde diensten'}
+                    {isRosterWeekDraft ? t('Planning in opmaak (Concept)', 'Schedule in progress (Draft)') : t('Geen gepubliceerde diensten', 'No published shifts')}
                   </span>
                   <h4 className="text-base font-black text-slate-900 uppercase tracking-tight">
                     {isSpecialDaysWeek(selectedRosterWeek)
-                      ? 'Teamrooster Speciale dagen is nog niet gepubliceerd'
-                      : `Teamrooster Week ${selectedRosterWeek} is nog niet gepubliceerd`}
+                      ? t('Teamrooster Speciale dagen is nog niet gepubliceerd', 'Special Days team schedule is not published yet')
+                      : t(`Teamrooster Week ${selectedRosterWeek} is nog niet gepubliceerd`, `Team schedule for Week ${selectedRosterWeek} is not published yet`)}
                   </h4>
                   <p className="text-xs text-slate-650 leading-relaxed font-medium">
-                    De beheerder (Hans Stevens) is het weekrooster voor {isSpecialDaysWeek(selectedRosterWeek) ? 'Speciale dagen' : `Week ${selectedRosterWeek}`} momenteel nog aan het samenstellen. Diensten zijn onzichtbaar totdat de beheerder de planning definitief publiceert.
+                    {t(
+                      `De beheerder (Hans Stevens) is het weekrooster voor ${isSpecialDaysWeek(selectedRosterWeek) ? 'Speciale dagen' : `Week ${selectedRosterWeek}`} momenteel nog aan het samenstellen. Diensten zijn onzichtbaar totdat de beheerder de planning definitief publiceert.`,
+                      `The manager (Hans Stevens) is currently putting together the schedule for ${isSpecialDaysWeek(selectedRosterWeek) ? 'Special Days' : `Week ${selectedRosterWeek}`}. Shifts remain hidden until published.`
+                    )}
                   </p>
                   <div className="p-2.5 bg-white/90 rounded-xl border border-amber-200 text-[11px] text-amber-900 font-bold flex items-center justify-center gap-2 mt-2">
                     <BellRing size={13} className="text-amber-600 animate-pulse" />
-                    <span>Zodra de planning online staat, ontvangt iedereen direct een melding!</span>
+                    <span>{t('Zodra de planning online staat, ontvangt iedereen direct een melding!', 'As soon as the schedule goes live, everyone gets notified!')}</span>
                   </div>
                 </div>
               </div>
@@ -2352,10 +2629,9 @@ export default function StaffPortal({
                     {/* 7-Dagen Chips */}
                     <div className="grid grid-cols-7 gap-1 bg-white p-1.5 rounded-2xl border-2 border-orange-100 shadow-2xs">
                       {DAYS_OF_WEEK.map((_, idx) => {
-                        const dayDateInfo = getDayDateInfo(selectedRosterWeek, idx);
+                        const dayDateInfo = getLocalizedDayDateInfo(selectedRosterWeek, idx, lang);
                         const isSpecial = isSpecialDaysWeek(selectedRosterWeek);
-                        const specialDay = isSpecial ? SPECIAL_DAYS_LIST[idx] : null;
-                        const dayShortLabel = specialDay ? specialDay.dayNameShort.split(' ')[0] : DAYS_SHORT_NL[idx];
+                        const dayShortLabel = isSpecial ? dayDateInfo.dayNameShort.split(' ')[0] : getShortDayName(idx, lang);
                         const dayShiftsForChip = publishedTeamShifts.filter(s => s.day === idx);
                         const selfWorks = dayShiftsForChip.some(s => s.employeeId === activeEmployeeId);
                         const isSel = mobileTeamRosterDayIdx === idx;
@@ -2396,15 +2672,15 @@ export default function StaffPortal({
                         <div>
                           <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight">
                             {isSpecialDaysWeek(selectedRosterWeek)
-                              ? (SPECIAL_DAYS_LIST[mobileTeamRosterDayIdx]?.title || DAYS_OF_WEEK[mobileTeamRosterDayIdx])
-                              : DAYS_OF_WEEK[mobileTeamRosterDayIdx]}
+                              ? ((isEn ? SPECIAL_DAYS_EN[mobileTeamRosterDayIdx]?.title : SPECIAL_DAYS_LIST[mobileTeamRosterDayIdx]?.title) || getDayName(mobileTeamRosterDayIdx, lang))
+                              : getDayName(mobileTeamRosterDayIdx, lang)}
                           </h4>
                           <p className="text-[11px] font-bold text-slate-500">
-                            {getDayDateInfo(selectedRosterWeek, mobileTeamRosterDayIdx).fullDate}
+                            {getLocalizedDayDateInfo(selectedRosterWeek, mobileTeamRosterDayIdx, lang).fullDate}
                           </p>
                         </div>
                         <span className="px-2.5 py-1 rounded-xl bg-orange-50 border border-orange-200 text-[11px] font-black text-orange-800">
-                          {publishedTeamShifts.filter(s => s.day === mobileTeamRosterDayIdx).length} collega&apos;s
+                          {publishedTeamShifts.filter(s => s.day === mobileTeamRosterDayIdx).length} {t("collega's", 'staff')}
                         </span>
                       </div>
 
@@ -2420,7 +2696,10 @@ export default function StaffPortal({
                         if (mobileDayShifts.length === 0) {
                           return (
                             <div className="py-8 text-center text-xs text-slate-400 font-semibold">
-                              Geen diensten ingepland op {DAYS_OF_WEEK[mobileTeamRosterDayIdx].toLowerCase()}.
+                              {t(
+                                `Geen diensten ingepland op ${getDayName(mobileTeamRosterDayIdx, lang).toLowerCase()}.`,
+                                `No shifts scheduled on ${getDayName(mobileTeamRosterDayIdx, lang)}.`
+                              )}
                             </div>
                           );
                         }
@@ -2431,10 +2710,12 @@ export default function StaffPortal({
                               const emp = employees.find(e => e.id === sh.employeeId);
                               if (!emp) return null;
                               const isSelf = emp.id === activeEmployeeId;
-                              const alertDetails = getShift24HourDetails(sh, currentTime);
+                              const alertDetails = getShift24HourDetails(sh, currentTime, lang);
                               const isUrgent = !!alertDetails?.isWithin24Hours;
                               const isConfirmed = sh.acknowledged;
                               const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
+                              const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                              const eTime = formatShiftTimeDisplay(sh.endTime, lang);
 
                               let cardStyle = 'bg-amber-50/70 border-amber-300 text-amber-950';
                               if (isCancelled) {
@@ -2466,14 +2747,14 @@ export default function StaffPortal({
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5 flex-wrap">
                                         <span className={`text-sm font-black truncate ${isCancelled ? 'line-through text-red-600' : 'text-slate-900'}`}>
-                                          {emp.name.split(' ')[0]} {isSelf && '(jij)'}
+                                          {emp.name.split(' ')[0]} {isSelf && t('(jij)', '(you)')}
                                         </span>
                                         <span className="text-[10px] px-1.5 py-0.5 bg-white/80 text-slate-700 font-black uppercase rounded">
-                                          {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                          {getDeptLabel(emp.department, lang, false)}
                                         </span>
                                       </div>
                                       <div className={`text-xs font-black mt-0.5 ${isCancelled ? 'line-through text-red-600' : 'text-slate-700'}`}>
-                                        {sh.startTime} - {sh.endTime}
+                                        {sTime} - {eTime}
                                       </div>
                                     </div>
                                   </div>
@@ -2481,12 +2762,12 @@ export default function StaffPortal({
                                   <div className="flex flex-col items-end gap-1 shrink-0">
                                     {isCancelled ? (
                                       <span className="px-2 py-0.5 bg-red-600 text-white rounded-lg text-[10px] font-black uppercase">
-                                        Geannuleerd
+                                        {t('Geannuleerd', 'Cancelled')}
                                       </span>
                                     ) : isConfirmed ? (
                                       <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-800 bg-white/80 px-2.5 py-1 rounded-xl border border-emerald-200">
                                         <CheckCheck size={12} className="text-emerald-700 stroke-[3]" />
-                                        <span>Gezien</span>
+                                        <span>{t('Gezien', 'Seen')}</span>
                                       </span>
                                     ) : isSelf ? (
                                       <button
@@ -2497,18 +2778,18 @@ export default function StaffPortal({
                                         }}
                                         className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black uppercase shadow-xs cursor-pointer"
                                       >
-                                        Bevestig
+                                        {t('Bevestig', 'Confirm')}
                                       </button>
                                     ) : (
                                       <span className="text-[10px] font-black text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded-lg">
-                                        Wacht
+                                        {t('Wacht', 'Pending')}
                                       </span>
                                     )}
 
                                     {!isCancelled && isUrgent && (
                                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-red-600 text-white rounded text-[9px] font-black uppercase">
                                         <AlarmClock size={9} />
-                                        <span>{alertDetails?.isOngoing ? 'Nu bezig' : '<24u'}</span>
+                                        <span>{alertDetails?.isOngoing ? t('Nu bezig', 'Now') : '<24h'}</span>
                                       </span>
                                     )}
                                   </div>
@@ -2525,10 +2806,10 @@ export default function StaffPortal({
                 {/* DESKTOP / 7-DAGEN MATRIX */}
                 <div className={`${mobileTeamRosterViewMode === 'day' ? 'hidden md:block' : 'block'} bg-white rounded-3xl border-2 border-orange-100 p-4 shadow-sm overflow-x-auto`}>
                 <div className="grid grid-cols-7 gap-2 min-w-[700px]">
-                  {DAYS_OF_WEEK.map((day, dayIdx) => {
-                    const dayDateInfo = getDayDateInfo(selectedRosterWeek, dayIdx);
+                  {DAYS_OF_WEEK.map((_, dayIdx) => {
+                    const dayDateInfo = getLocalizedDayDateInfo(selectedRosterWeek, dayIdx, lang);
                     const isSpecialCol = isSpecialDaysWeek(selectedRosterWeek);
-                    const specialCol = isSpecialCol ? SPECIAL_DAYS_LIST[dayIdx] : null;
+                    const specialColTitle = isSpecialCol ? ((isEn ? SPECIAL_DAYS_EN[dayIdx]?.title : SPECIAL_DAYS_LIST[dayIdx]?.title) || getDayName(dayIdx, lang)) : null;
 
                     // Chronologische volgorde van beginnen voor het personeel
                     const dayShifts = publishedTeamShifts
@@ -2540,13 +2821,13 @@ export default function StaffPortal({
                       });
 
                     return (
-                      <div key={day} className="space-y-3">
+                      <div key={dayIdx} className="space-y-3">
                         <div className="bg-orange-50/70 p-2 rounded-2xl text-center border-2 border-orange-200/80 shadow-2xs">
                           <div className="text-[11px] font-black text-slate-700 uppercase tracking-wider truncate">
-                            {specialCol ? specialCol.title : day.slice(0, 3)}
+                            {specialColTitle || getShortDayName(dayIdx, lang)}
                           </div>
                           <div className="text-xs font-black text-orange-950 bg-white border border-orange-200 rounded-lg py-0.5 px-1 mt-0.5 shadow-2xs">
-                            {specialCol ? dayDateInfo.dayNameShort : dayDateInfo.shortDate}
+                            {isSpecialCol ? dayDateInfo.dayNameShort : dayDateInfo.shortDate}
                           </div>
                         </div>
 
@@ -2556,12 +2837,13 @@ export default function StaffPortal({
                             if (!emp) return null;
 
                             const isSelf = emp.id === activeEmployeeId;
-                            const alertDetails = getShift24HourDetails(sh, currentTime);
+                            const alertDetails = getShift24HourDetails(sh, currentTime, lang);
                             const isUrgent = !!alertDetails?.isWithin24Hours;
                             const isConfirmed = sh.acknowledged;
                             const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
+                            const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                            const eTime = formatShiftTimeDisplay(sh.endTime, lang);
 
-                            // Kleur-indicatoren: 'bevestigd' -> groen, 'niet bevestigd' -> geel, 'geannuleerd' -> rode tekst
                             let bgAndBorder = '';
                             if (isCancelled) {
                               bgAndBorder = 'bg-rose-50 border-2 border-rose-300 text-red-600';
@@ -2593,36 +2875,36 @@ export default function StaffPortal({
                                       )}
                                     </div>
                                     <span className={`text-[10px] font-extrabold truncate ${isCancelled ? 'text-red-600 line-through font-bold' : 'text-slate-900'}`} title={emp.name}>
-                                      {emp.name.split(' ')[0]} {isSelf && '(jij)'}
+                                      {emp.name.split(' ')[0]} {isSelf && t('(jij)', '(you)')}
                                     </span>
                                   </div>
                                   <span className={`text-[9.5px] font-black block tracking-tight ${isCancelled ? 'text-red-600 line-through font-bold' : isConfirmed ? 'text-emerald-950' : 'text-amber-950'}`}>
-                                    {sh.startTime} - {sh.endTime}
+                                    {sTime} - {eTime}
                                   </span>
                                   {isCancelled ? (
                                     <span className="inline-block mt-1 px-1.5 py-0.2 bg-red-600 text-white rounded text-[7.5px] font-black uppercase">
-                                      Geannuleerd
+                                      {t('Geannuleerd', 'Cancelled')}
                                     </span>
                                   ) : isUrgent ? (
                                     <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 bg-red-600 text-white rounded text-[8px] font-black uppercase tracking-tight w-fit animate-pulse shadow-xs">
                                       <AlarmClock size={8} className="stroke-[3]" />
-                                      <span>{alertDetails?.isOngoing ? 'Nu bezig' : '<24u'}</span>
+                                      <span>{alertDetails?.isOngoing ? t('Nu bezig', 'Now') : '<24h'}</span>
                                     </span>
                                   ) : null}
                                 </div>
 
                                 <div className="mt-2 pt-1.5 border-t border-black/10 flex items-center justify-between">
                                   <span className="text-[8px] px-1.5 py-0.5 bg-white/70 text-slate-800 font-black uppercase rounded shadow-2xs">
-                                    {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                                    {getDeptLabel(emp.department, lang, false)}
                                   </span>
                                   {isConfirmed ? (
-                                    <span className="text-[8px] font-black text-emerald-800 inline-flex items-center gap-0.5" title="Gezien & Bevestigd">
+                                    <span className="text-[8px] font-black text-emerald-800 inline-flex items-center gap-0.5" title={t('Gezien & Bevestigd', 'Seen & Confirmed')}>
                                       <CheckCheck size={11} className="text-emerald-700 stroke-[3.5]" />
-                                      <span>Gezien</span>
+                                      <span>{t('Gezien', 'Seen')}</span>
                                     </span>
                                   ) : !isCancelled ? (
-                                    <span className="text-[7.5px] font-black text-amber-800 bg-amber-200/80 px-1 py-0.2 rounded" title="Nog niet bevestigd">
-                                      Wacht
+                                    <span className="text-[7.5px] font-black text-amber-800 bg-amber-200/80 px-1 py-0.2 rounded" title={t('Nog niet bevestigd', 'Not confirmed yet')}>
+                                      {t('Wacht', 'Pending')}
                                     </span>
                                   ) : null}
                                 </div>
@@ -2632,7 +2914,7 @@ export default function StaffPortal({
 
                           {dayShifts.length === 0 && (
                             <div className="text-[10px] text-slate-350 italic text-center py-12 font-semibold">
-                              Geen diensten
+                              {t('Geen diensten', 'No shifts')}
                             </div>
                           )}
                         </div>
@@ -2648,11 +2930,552 @@ export default function StaffPortal({
       </div>
       )}
 
+      {/* 1b. DEDICATED KEUKEN (KITCHEN) TAB */}
+      {activeSubTab === 'keuken' && (
+        <div className="space-y-5 font-sans text-left">
+          {/* Kitchen Header & Week Selector */}
+          <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-white p-4 sm:p-5 rounded-3xl border-2 border-amber-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <ChefHat size={24} className="stroke-[2.2]" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-black text-base sm:text-lg text-slate-900 uppercase tracking-tight">
+                    {t('🍳 Keuken Planning & Updates', '🍳 Kitchen Schedule & Updates')}
+                  </h3>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-200 text-amber-950 border border-amber-300">
+                    {t('Alleen Keuken', 'Kitchen Only')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  {t(
+                    'Gefilterd overzicht met enkel keukendiensten, open keukenshiften en keukenberichten.',
+                    'Filtered view showing strictly kitchen shifts, open kitchen shifts, and kitchen notices.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedRosterWeek > CURRENT_WEEK_NUMBER) {
+                    setSelectedRosterWeek(prev => prev - 1);
+                  }
+                }}
+                disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER || selectedRosterWeek <= CURRENT_WEEK_NUMBER}
+                className="p-2.5 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition cursor-pointer"
+                title={t('Vorige week', 'Previous week')}
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <select
+                value={selectedRosterWeek}
+                onChange={(e) => setSelectedRosterWeek(Number(e.target.value))}
+                className="w-full sm:w-auto bg-white hover:bg-amber-50/40 border-2 border-amber-200 focus:border-amber-500 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-900 shadow-2xs focus:outline-none cursor-pointer"
+              >
+                <option value={SPECIAL_DAYS_WEEK_NUMBER}>
+                  {t('⭐ Speciale dagen (Feestdagen & Evenementen)', '⭐ Special Days (Holidays & Events)')}
+                </option>
+                {staffActiveWeeks
+                  .filter(w => w.weekNumber !== SPECIAL_DAYS_WEEK_NUMBER)
+                  .map(w => {
+                    const loc = getLocalizedWeekLabel(w.weekNumber, lang, CURRENT_WEEK_NUMBER);
+                    const hasKitchenPub = kitchenShiftsAll.some(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber && s.status === 'published');
+                    return (
+                      <option key={w.weekNumber} value={w.weekNumber}>
+                        Week {w.weekNumber} ({loc.dateRange}) {hasKitchenPub ? '✓ Live' : t('🔒 In opmaak', '🔒 Draft')}
+                      </option>
+                    );
+                  })}
+                {staffArchivedWeeks.length > 0 && (
+                  <optgroup label={t('📦 Gearchiveerde weken (verleden)', '📦 Archived weeks (past)')}>
+                    {staffArchivedWeeks.map(aw => {
+                      const loc = getLocalizedWeekLabel(aw.weekNumber, lang, CURRENT_WEEK_NUMBER);
+                      return (
+                        <option key={aw.weekNumber} value={aw.weekNumber}>
+                          Week {aw.weekNumber} ({loc.dateRange})
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setSelectedRosterWeek(prev => prev + 1)}
+                disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER}
+                className="p-2.5 rounded-xl border border-amber-200 bg-white hover:bg-amber-50 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition cursor-pointer"
+                title={t('Volgende week', 'Next week')}
+              >
+                <ChevronRight size={16} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => downloadInDeMolenPdf(selectedRosterWeek, kitchenStaff, kitchenWeekShifts, undefined, lang)}
+                className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+                title={t('Download het keukenrooster als PDF', 'Download kitchen schedule as PDF')}
+              >
+                <Download size={14} />
+                <span>{t('Keuken PDF', 'Kitchen PDF')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Kitchen Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white p-4 rounded-2xl border-2 border-amber-100 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                  {t('Jouw Keukendiensten', 'Your Kitchen Shifts')}
+                </span>
+                <span className="text-xl font-black text-slate-900">{myKitchenWeekShifts.length}</span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                <UtensilsCrossed size={18} />
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded-2xl border-2 border-orange-100 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                  {t('Open Keukenshiften', 'Open Kitchen Shifts')}
+                </span>
+                <span className="text-xl font-black text-orange-700">{kitchenOpenShifts.length}</span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center text-lg">
+                📢
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded-2xl border-2 border-amber-100 shadow-xs flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                  {t('Keukenberichten', 'Kitchen Notices')}
+                </span>
+                <span className="text-xl font-black text-slate-900">
+                  {kitchenNotices.length}
+                  {unreadKitchenNoticesCount > 0 && (
+                    <span className="ml-2 text-[11px] font-black text-rose-600">
+                      ({unreadKitchenNoticesCount} {t('nieuw', 'new')})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                <Megaphone size={18} />
+              </div>
+            </div>
+          </div>
+
+          {/* Open Kitchen Shifts Banner (if any) */}
+          {kitchenOpenShifts.length > 0 && (
+            <div className="bg-gradient-to-r from-amber-50 to-orange-50 p-4 sm:p-5 rounded-3xl border-2 border-amber-300 shadow-sm space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h4 className="text-xs sm:text-sm font-black uppercase tracking-tight text-amber-950 flex items-center gap-2">
+                  <span>🍳 {t('Openstaande Keukendiensten', 'Open Kitchen Shifts')}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-300 text-amber-950">
+                    {kitchenOpenShifts.length}
+                  </span>
+                </h4>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {kitchenOpenShifts.map(sh => {
+                  const sw = sh.weekNumber || CURRENT_WEEK_NUMBER;
+                  const di = getLocalizedDayDateInfo(sw, sh.day, lang);
+                  const isSpecial = isSpecialDaysWeek(sw);
+                  const dayLabel = isSpecial ? di.formattedWithDay : `${getDayName(sh.day, lang)} (${di.shortDate})`;
+                  const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                  const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                  return (
+                    <div key={sh.id} className="bg-white p-3.5 rounded-2xl border border-amber-200 shadow-xs flex flex-col justify-between space-y-2.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-black text-slate-900">
+                            {isSpecial ? t('⭐ Speciale dagen', '⭐ Special Days') : `Week ${sw}`} • {dayLabel}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-100 text-amber-900">
+                            🍳 {t('Keuken', 'Kitchen')}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
+                          <Clock size={12} className="text-amber-600" />
+                          <span>{sTime} - {eTime}</span>
+                        </div>
+                        {sh.notes && (
+                          <p className="text-[11px] text-slate-600 italic bg-slate-50 p-2 rounded-lg">"{sh.notes}"</p>
+                        )}
+                      </div>
+                      {onSelfAssignOpenShift && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelfAssignOpenShift(sh.id, activeEmployeeId);
+                            setSuccessMsg(
+                              t(
+                                `🎉 Je hebt de keukendienst op ${dayLabel} (${sTime} - ${eTime}) direct aangenomen!`,
+                                `🎉 You claimed the kitchen shift on ${dayLabel} (${sTime} - ${eTime})!`
+                              )
+                            );
+                            setTimeout(() => setSuccessMsg(null), 5000);
+                          }}
+                          className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase rounded-xl shadow-xs transition active:scale-95 cursor-pointer"
+                        >
+                          {t('⚡ Direct Inspringen (Keuken)', '⚡ Claim Kitchen Shift')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Kitchen Shifts Grid: Personal + Kitchen Team Schedule */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Personal Kitchen Shifts */}
+            <div className="lg:col-span-1 space-y-3">
+              <h4 className="font-black text-slate-800 text-sm uppercase tracking-tight flex items-center gap-1.5">
+                <Clock size={15} className="text-amber-600" />
+                <span>
+                  {isSpecialDaysWeek(selectedRosterWeek)
+                    ? t('Jouw Keukendiensten (Speciale dagen)', 'Your Kitchen Shifts (Special Days)')
+                    : t(`Jouw Keukendiensten (Week ${selectedRosterWeek})`, `Your Kitchen Shifts (Week ${selectedRosterWeek})`)}
+                </span>
+              </h4>
+
+              {myKitchenWeekShifts.length === 0 ? (
+                <div className="bg-white p-6 rounded-3xl border-2 border-amber-100 text-center text-xs font-semibold text-slate-500">
+                  {t('Geen persoonlijke keukendiensten gepubliceerd voor deze week.', 'No personal kitchen shifts published for this week.')}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {myKitchenWeekShifts.map(sh => {
+                    const dInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
+                    const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                    const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                    const hrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek);
+                    return (
+                      <div
+                        key={sh.id}
+                        className={`p-4 rounded-2xl border-2 shadow-xs space-y-2.5 ${
+                          sh.acknowledged
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : 'bg-amber-50/70 border-amber-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-slate-900 uppercase">
+                            {isSpecialDaysWeek(selectedRosterWeek) ? dInfo.formattedWithDay : `${getDayName(sh.day, lang)} (${dInfo.shortDate})`}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-200">
+                            🍳 {t('Keuken', 'Kitchen')}
+                          </span>
+                        </div>
+                        <div className="text-sm font-black text-slate-900 flex items-center gap-1.5">
+                          <Clock size={14} className="text-amber-600" />
+                          <span>{sTime} - {eTime}</span>
+                          <span className="text-xs font-bold text-slate-500">({hrs}{hoursUnit})</span>
+                        </div>
+                        {sh.notes && (
+                          <p className="text-[11px] text-slate-600 italic bg-white/80 p-2 rounded-lg border border-amber-100">
+                            "{sh.notes}"
+                          </p>
+                        )}
+                        <div className="pt-1 flex items-center justify-between gap-2">
+                          {sh.acknowledged ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-xl border border-emerald-300">
+                              <CheckCheck size={12} className="stroke-[3]" />
+                              <span>{t('Gezien', 'Seen')}</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleAcknowledgeClick(sh.id);
+                                playAlertChime();
+                              }}
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase shadow-xs cursor-pointer flex items-center gap-1"
+                            >
+                              <Check size={12} className="stroke-[3]" />
+                              <span>{t('Bevestigen', 'Confirm')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCalendarTargetShift(sh);
+                              setCalendarTypeTab('google');
+                              setShowCalendarModal(true);
+                            }}
+                            className="p-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs cursor-pointer"
+                            title={t('Zet in agenda', 'Add to calendar')}
+                          >
+                            <CalendarIcon size={13} className="text-indigo-600" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Kitchen Colleagues Quick Card */}
+              <div className="bg-white p-4 rounded-3xl border-2 border-amber-100 shadow-xs space-y-2.5">
+                <h5 className="text-xs font-black uppercase tracking-tight text-slate-800 flex items-center gap-1.5">
+                  <Users size={14} className="text-amber-600" />
+                  <span>{t('Keukenteam', 'Kitchen Team')} ({kitchenStaff.length})</span>
+                </h5>
+                {kitchenStaff.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 italic">{t('Nog geen keukenmedewerkers toegevoegd.', 'No kitchen staff members yet.')}</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {kitchenStaff.map(emp => (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => handleOpenColleagueModal(emp)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 text-slate-800 border border-amber-200 text-[11px] font-bold transition cursor-pointer"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: emp.color }} />
+                        <span>{emp.name.split(' ')[0]}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Kitchen Team Weekly Grid */}
+            <div className="lg:col-span-2 space-y-3">
+              <div className="flex items-center justify-between gap-2 bg-amber-50/70 p-2.5 rounded-2xl border border-amber-200">
+                <h4 className="font-black text-slate-800 text-sm uppercase tracking-tight flex items-center gap-1.5">
+                  <ChefHat size={16} className="text-amber-700" />
+                  <span>{t('Keuken Weekrooster', 'Kitchen Team Schedule')}</span>
+                </h4>
+                <span className="text-[11px] font-black text-amber-900 bg-white px-2.5 py-1 rounded-xl border border-amber-200">
+                  {kitchenWeekShifts.length} {isEn ? (kitchenWeekShifts.length === 1 ? 'shift' : 'shifts') : (kitchenWeekShifts.length === 1 ? 'dienst' : 'diensten')}
+                </span>
+              </div>
+
+              {kitchenWeekShifts.length === 0 ? (
+                <div className="bg-white p-8 rounded-3xl border-2 border-amber-100 text-center space-y-2">
+                  <ChefHat size={28} className="mx-auto text-amber-400" />
+                  <h5 className="text-sm font-black text-slate-800 uppercase">
+                    {t('Geen gepubliceerde keukendiensten voor deze week', 'No published kitchen shifts for this week')}
+                  </h5>
+                  <p className="text-xs text-slate-500">
+                    {t('Zodra keukenplanning voor deze week gepubliceerd is, verschijnen alle diensten hier.', 'Once kitchen shifts are published for this week, they will appear here.')}
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-white rounded-3xl border-2 border-amber-100 p-4 shadow-sm overflow-x-auto">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-7 gap-2 md:min-w-[660px]">
+                    {DAYS_OF_WEEK.map((_, dayIdx) => {
+                      const dayDateInfo = getLocalizedDayDateInfo(selectedRosterWeek, dayIdx, lang);
+                      const isSpecialCol = isSpecialDaysWeek(selectedRosterWeek);
+                      const dayShifts = kitchenWeekShifts.filter(s => s.day === dayIdx);
+
+                      return (
+                        <div key={dayIdx} className="space-y-2">
+                          <div className="bg-amber-50 p-2 rounded-2xl text-center border border-amber-200">
+                            <div className="text-[11px] font-black text-slate-800 uppercase truncate">
+                              {isSpecialCol ? ((isEn ? SPECIAL_DAYS_EN[dayIdx]?.title : SPECIAL_DAYS_LIST[dayIdx]?.title) || getShortDayName(dayIdx, lang)) : getShortDayName(dayIdx, lang)}
+                            </div>
+                            <div className="text-[11px] font-black text-amber-950 bg-white border border-amber-200 rounded-lg py-0.5 px-1 mt-0.5">
+                              {isSpecialCol ? dayDateInfo.dayNameShort : dayDateInfo.shortDate}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 min-h-[120px] md:min-h-[240px]">
+                            {dayShifts.map(sh => {
+                              const emp = employees.find(e => e.id === sh.employeeId);
+                              const isSelf = emp?.id === activeEmployeeId;
+                              const isOpen = sh.isOpenShift || sh.employeeId === 'open_shift';
+                              const sTime = formatShiftTimeDisplay(sh.startTime, lang);
+                              const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+
+                              return (
+                                <div
+                                  key={sh.id}
+                                  className={`p-2 rounded-2xl border text-left space-y-1 ${
+                                    isOpen
+                                      ? 'bg-orange-50 border-orange-300 text-orange-950'
+                                      : sh.acknowledged
+                                        ? isSelf
+                                          ? 'bg-emerald-100 border-2 border-emerald-500 text-emerald-950'
+                                          : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                        : isSelf
+                                          ? 'bg-amber-100 border-2 border-amber-500 text-amber-950'
+                                          : 'bg-amber-50/70 border-amber-300 text-amber-950'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className="w-4 h-4 rounded-full text-[8px] font-black text-white flex items-center justify-center shrink-0 uppercase"
+                                      style={{ backgroundColor: emp?.color || '#f59e0b' }}
+                                    >
+                                      {isOpen ? '?' : (emp?.name?.charAt(0) || '?')}
+                                    </span>
+                                    <span className="text-[10px] font-extrabold truncate">
+                                      {isOpen ? t('Open Shift', 'Open Shift') : `${emp?.name.split(' ')[0] || ''}${isSelf ? ` ${t('(jij)', '(you)')}` : ''}`}
+                                    </span>
+                                  </div>
+                                  <div className="text-[9.5px] font-black">{sTime} - {eTime}</div>
+                                  <div className="flex items-center justify-between pt-0.5 border-t border-black/10 text-[8px] font-black">
+                                    <span>🍳</span>
+                                    <span>{sh.acknowledged ? t('✓ Gezien', '✓ Seen') : t('Wacht', 'Pending')}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {dayShifts.length === 0 && (
+                              <div className="text-[10px] text-slate-300 italic text-center py-6 font-semibold">
+                                {t('Geen diensten', 'No shifts')}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Kitchen Notices Section */}
+          <div className="bg-white rounded-3xl border-2 border-amber-100 p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-100 pb-3">
+              <div>
+                <h4 className="font-black text-slate-900 text-sm uppercase tracking-tight flex items-center gap-2">
+                  <Megaphone size={16} className="text-amber-600" />
+                  <span>{t('Keuken Mededelingen & Meldingen', 'Kitchen Notices & Alerts')}</span>
+                </h4>
+                <p className="text-xs text-slate-500 font-medium">
+                  {t('Enkel berichten en updates die specifiek voor de keuken bedoeld zijn.', 'Only messages and updates specifically meant for the kitchen.')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNoticesDeptFilter('keuken');
+                  setActiveSubTab('berichten');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-black uppercase transition cursor-pointer self-start sm:self-auto"
+              >
+                {t('Open in Berichten →', 'Open in Notices →')}
+              </button>
+            </div>
+
+            {kitchenNotices.length === 0 ? (
+              <div className="p-6 text-center rounded-2xl bg-amber-50/40 border border-dashed border-amber-200 text-xs font-semibold text-slate-500">
+                {t('Er zijn momenteel geen specifieke keukenberichten.', 'There are currently no kitchen-specific notices.')}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {kitchenNotices.map(not => {
+                  const isViewed = isNoticeViewed(not);
+                  const replyText = staffNoticeReplyText[not.id] || '';
+                  const comments = not.comments || [];
+                  return (
+                    <div
+                      key={not.id}
+                      className={`p-4 rounded-2xl border-2 space-y-3 flex flex-col justify-between ${
+                        not.targetEmployeeId === activeEmployeeId
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : 'bg-white border-amber-100'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-full font-black uppercase border border-current ${CATEGORY_COLORS[not.category]}`}>
+                              {CATEGORY_ICONS[not.category]} {getNoticeCategoryLabel(not.category, lang)}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                              🍳 {t('Keuken', 'Kitchen')}
+                            </span>
+                          </div>
+                          <span className="text-slate-400 font-bold uppercase">{not.date}</span>
+                        </div>
+                        <h5 className="font-black text-xs text-slate-800 uppercase">{not.title}</h5>
+                        <p className="text-xs text-slate-650 leading-relaxed font-medium">{not.content}</p>
+                      </div>
+
+                      <div className="pt-2 border-t border-amber-50 space-y-2">
+                        <div className="flex items-center justify-between text-[10px] text-slate-500 font-bold">
+                          <span>{t('Auteur:', 'Author:')} {not.author}</span>
+                          {isViewed ? (
+                            <span className="text-emerald-800 font-black flex items-center gap-0.5 bg-emerald-100 px-2 py-0.5 rounded-full">
+                              <CheckCheck size={11} className="stroke-[3]" /> {t('Bekeken', 'Seen')}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkNoticeAsViewed(not.id)}
+                              className="text-amber-950 font-black bg-amber-100 hover:bg-amber-200 px-2.5 py-1 rounded-xl border border-amber-300 cursor-pointer flex items-center gap-1"
+                            >
+                              <Check size={11} className="stroke-[3]" />
+                              <span>{t('Gelezen', 'Mark read')}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {onAddNoticeComment && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              if (!replyText.trim() || !currentEmployee) return;
+                              onAddNoticeComment(not.id, activeEmployeeId, currentEmployee.name, 'medewerker', replyText.trim());
+                              setStaffNoticeReplyText(prev => ({ ...prev, [not.id]: '' }));
+                            }}
+                            className="flex gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={replyText}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setStaffNoticeReplyText(prev => ({ ...prev, [not.id]: val }));
+                              }}
+                              placeholder={t('Reactie plaatsen...', 'Write a reply...')}
+                              className="flex-1 bg-slate-50 border border-amber-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!replyText.trim()}
+                              className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white rounded-xl text-xs font-black cursor-pointer"
+                            >
+                              <Send size={11} />
+                            </button>
+                          </form>
+                        )}
+                        {comments.length > 0 && (
+                          <p className="text-[10px] text-slate-400 font-bold">
+                            💬 {comments.length} {isEn ? (comments.length === 1 ? 'reply' : 'replies') : (comments.length === 1 ? 'reactie' : 'reacties')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 2. UREN-TRACKER VOOR MEDEWERKERS (TOTAAL GEWERKTE UREN PER WEEK OP BASIS VAN GOEDGEKEURDE DIENSTEN) */}
       {activeSubTab === 'uren' && (
         <StaffHoursTracker
           currentEmployee={currentEmployee}
-          shifts={shifts}
+          shifts={scopedPortalShifts}
           workedHours={workedHours}
           onSaveWorkedHours={onSaveWorkedHours}
           onDeleteWorkedHours={onDeleteWorkedHours}
@@ -2670,7 +3493,7 @@ export default function StaffPortal({
             const pendingOpenSwapReqs = swapRequests
               .filter(r => r.isOpenShift && r.status === 'pending')
               .map(req => {
-                const shift = shifts.find(s => s.id === req.shiftId);
+                const shift = scopedPortalShifts.find(s => s.id === req.shiftId);
                 return shift ? { req, shift } : null;
               })
               .filter((item): item is { req: SwapRequest; shift: Shift } =>
@@ -2698,15 +3521,18 @@ export default function StaffPortal({
                     </div>
                     <div>
                       <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight flex items-center gap-2">
-                        <span>Openstaande Shiften (Ruilbord)</span>
+                        <span>{t('Openstaande Shiften (Ruilbord)', 'Open Shifts (Board)')}</span>
                         {combinedOpenBoard.length > 0 && (
                           <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300">
-                            {combinedOpenBoard.length} {combinedOpenBoard.length === 1 ? 'open dienst' : 'open diensten'}
+                            {combinedOpenBoard.length} {combinedOpenBoard.length === 1 ? t('open dienst', 'open shift') : t('open diensten', 'open shifts')}
                           </span>
                         )}
                       </h3>
                       <p className="text-xs text-slate-600 font-medium">
-                        Diensten die zijn opengesteld door de beheerder of collega's. Schrijf je in om aan te geven dat je kunt inspringen!
+                        {t(
+                          'Diensten die zijn opengesteld door de beheerder of collega\'s. Schrijf je in om aan te geven dat je kunt inspringen!',
+                          'Shifts opened up by the manager or colleagues. Sign up to let everyone know you can step in!'
+                        )}
                       </p>
                     </div>
                   </div>
@@ -2714,13 +3540,16 @@ export default function StaffPortal({
 
                 {combinedOpenBoard.length === 0 ? (
                   <div className="bg-white/85 rounded-2xl p-6 text-center border-2 border-dashed border-amber-200 text-slate-500 text-xs font-semibold">
-                    ✨ Er zijn op dit moment geen openstaande shiften die ingevuld moeten worden. Alles is bezet!
+                    {t(
+                      '✨ Er zijn op dit moment geen openstaande shiften die ingevuld moeten worden. Alles is bezet!',
+                      '✨ There are currently no open shifts to fill. Everything is covered!'
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     {combinedOpenBoard.map(({ req, shift }) => {
                       const shiftWeek = shift.weekNumber || CURRENT_WEEK_NUMBER;
-                      const dayInfo = getDayDateInfo(shiftWeek, shift.day);
+                      const dayInfo = getLocalizedDayDateInfo(shiftWeek, shift.day, lang);
                       const isSpecial = isSpecialDaysWeek(shiftWeek);
                       const hasSignedUp = Boolean(req?.candidates?.some(c => c.employeeId === activeEmployeeId));
                       const candidates = req?.candidates || [];
@@ -2737,20 +3566,20 @@ export default function StaffPortal({
                             <div className="flex justify-between items-start gap-2">
                               <div>
                                 <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200 inline-block mb-1">
-                                  {isSpecial ? '⭐ Speciale dagen' : `Week ${shiftWeek}`} • {shift.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                  {isSpecial ? t('⭐ Speciale dagen', '⭐ Special days') : `Week ${shiftWeek}`} • {getDeptLabel(shift.department || 'zaal', lang, true)}
                                 </span>
                                 <h4 className="font-extrabold text-sm text-slate-800">
                                   {isSpecial ? dayInfo.formattedWithDay : `${dayInfo.dayNameFull} ${dayInfo.shortDate}`}
                                 </h4>
                               </div>
                               <span className="text-xs font-black text-slate-800 bg-orange-100/70 border border-orange-200 px-2.5 py-1 rounded-lg font-mono">
-                                {shift.startTime} - {shift.endTime}
+                                {formatShiftTimeDisplay(shift.startTime, lang)} - {formatShiftTimeDisplay(shift.endTime, lang)}
                               </span>
                             </div>
 
                             {reasonText && (
                               <p className="text-[11px] text-slate-600 italic bg-amber-50/60 p-2.5 rounded-xl border border-amber-100">
-                                "{reasonText}"
+                                &ldquo;{reasonText}&rdquo;
                               </p>
                             )}
 
@@ -2758,10 +3587,10 @@ export default function StaffPortal({
                             {req && (
                               <div className="pt-1">
                                 <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight flex items-center justify-between mb-1.5">
-                                  <span>Kandidaten ({candidates.length}):</span>
+                                  <span>{t('Kandidaten', 'Candidates')} ({candidates.length}):</span>
                                   {hasSignedUp && (
                                     <span className="text-emerald-700 font-black flex items-center gap-1 text-[10px]">
-                                      <Check size={11} className="stroke-[3]" /> Jij bent ingetekend
+                                      <Check size={11} className="stroke-[3]" /> {t('Jij bent ingetekend', 'You signed up')}
                                     </span>
                                   )}
                                 </div>
@@ -2776,12 +3605,12 @@ export default function StaffPortal({
                                             : 'bg-slate-100 text-slate-700 border-slate-200'
                                         }`}
                                       >
-                                        {c.employeeName} {c.employeeId === activeEmployeeId && '(Jij)'}
+                                        {c.employeeName} {c.employeeId === activeEmployeeId && t('(Jij)', '(You)')}
                                       </span>
                                     ))}
                                   </div>
                                 ) : (
-                                  <span className="text-[10px] text-slate-400 italic">Nog geen kandidaten ingetekend</span>
+                                  <span className="text-[10px] text-slate-400 italic">{t('Nog geen kandidaten ingetekend', 'No candidates signed up yet')}</span>
                                 )}
                               </div>
                             )}
@@ -2797,7 +3626,7 @@ export default function StaffPortal({
                                 }}
                                 className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
                               >
-                                <span>⚡ Direct Jezelf Inplannen (Dienst aannemen)</span>
+                                <span>{t('⚡ Direct Jezelf Inplannen (Dienst aannemen)', '⚡ Claim Shift Instantly')}</span>
                               </button>
                             )}
 
@@ -2808,20 +3637,20 @@ export default function StaffPortal({
                                 className="w-full py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-bold rounded-xl border border-slate-200 hover:border-rose-200 transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
                               >
                                 <X size={13} />
-                                <span>Mijn kandidaatstelling intrekken</span>
+                                <span>{t('Mijn kandidaatstelling intrekken', 'Withdraw my application')}</span>
                               </button>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => {
                                   if (onSignUpForOpenShift && currentEmployee) {
-                                    onSignUpForOpenShift(req.id, activeEmployeeId, currentEmployee.name, 'Beschikbaar voor deze shift');
+                                    onSignUpForOpenShift(req.id, activeEmployeeId, currentEmployee.name, t('Beschikbaar voor deze shift', 'Available for this shift'));
                                   }
                                 }}
                                 className="w-full py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold uppercase tracking-tight rounded-xl shadow-2xs transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
                               >
                                 <Check size={13} className="stroke-[3]" />
-                                <span>🙋 Ik kan ook inspringen (Aanmelden)</span>
+                                <span>{t('🙋 Ik kan ook inspringen (Aanmelden)', '🙋 I can also cover (Apply)')}</span>
                               </button>
                             ))}
                           </div>
@@ -2836,40 +3665,40 @@ export default function StaffPortal({
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             
-            {/* Submit swap form - Vibrant Palette Theme */}
+            {/* Submit swap form */}
             <div className="lg:col-span-1 bg-white p-5 rounded-3xl shadow-sm border-2 border-orange-100 h-fit space-y-4">
               <div>
                 <h3 className="font-extrabold text-sm text-slate-800 flex items-center gap-1.5 uppercase tracking-tight">
                   <ArrowLeftRight size={16} className="text-orange-500 shrink-0 stroke-[2.5]" />
-                  <span>Nieuw ruilverzoek indienen</span>
+                  <span>{t('Nieuw ruilverzoek indienen', 'Submit new swap request')}</span>
                 </h3>
-                <p className="text-xs text-slate-500 font-medium">Meld hier een dienst aan die je wilt ruilen of overdragen.</p>
+                <p className="text-xs text-slate-500 font-medium">{t('Meld hier een dienst aan die je wilt ruilen of overdragen.', 'Submit a shift here that you would like to swap or pass on.')}</p>
               </div>
 
               {personalShifts.length === 0 ? (
                 <div className="text-xs text-slate-500 font-black bg-orange-50/20 p-4 text-center rounded-2xl border-2 border-dashed border-orange-150">
-                  Je bent deze week niet ingepland, dus je hebt geen diensten om te ruilen.
+                  {t('Je bent deze week niet ingepland, dus je hebt geen diensten om te ruilen.', 'You are not scheduled this week, so you have no shifts to swap.')}
                 </div>
               ) : (
                 <form onSubmit={handleSubmitSwap} className="space-y-4">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Welke van jouw diensten?</label>
+                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Welke van jouw diensten?', 'Which of your shifts?')}</label>
                     <select
                       required
                       value={selectedShiftForSwap}
                       onChange={(e) => setSelectedShiftForSwap(e.target.value)}
                       className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-black uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
                     >
-                      <option value="" disabled>Selecteer dienst...</option>
+                      <option value="" disabled>{t('Selecteer dienst...', 'Select shift...')}</option>
                       {personalShifts.map((sh) => {
                         const shWeek = sh.weekNumber || selectedRosterWeek;
-                        const dInfo = getDayDateInfo(shWeek, sh.day);
+                        const dInfo = getLocalizedDayDateInfo(shWeek, sh.day, lang);
                         const label = isSpecialDaysWeek(shWeek)
                           ? dInfo.formattedWithDay
-                          : `${DAYS_OF_WEEK[sh.day]} (${dInfo.shortDate})`;
+                          : `${getDayName(sh.day, lang)} (${dInfo.shortDate})`;
                         return (
                           <option key={sh.id} value={sh.id}>
-                            {label} • {sh.startTime} - {sh.endTime}
+                            {label} • {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
                           </option>
                         );
                       })}
@@ -2877,27 +3706,27 @@ export default function StaffPortal({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Specifiek overdragen aan colleague? (Optioneel)</label>
+                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Specifiek overdragen aan collega? (Optioneel)', 'Transfer to specific colleague? (Optional)')}</label>
                     <select
                       value={targetColleagueId}
                       onChange={(e) => setTargetColleagueId(e.target.value)}
                       className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-black uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
                     >
-                      <option value="">Aanbieden aan iedereen</option>
+                      <option value="">{t('Aanbieden aan iedereen', 'Offer to everyone')}</option>
                       {otherEmployees.map((e) => (
                         <option key={e.id} value={e.id}>
-                          {e.name} ({e.department === 'keuken' ? 'Keuken' : 'Zaal'})
+                          {e.name} ({getDeptLabel(e.department, lang, false)})
                         </option>
                       ))}
                     </select>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">Reden van het ruilen</label>
+                    <label className="text-xs font-black uppercase text-slate-600 tracking-tight">{t('Reden van het ruilen', 'Reason for swap')}</label>
                     <textarea
                       required
                       rows={3}
-                      placeholder="E.g. Familie verjaardag of studieverplichting..."
+                      placeholder={t('Bijv. Familie verjaardag of studieverplichting...', 'E.g. Family birthday or study commitment...')}
                       value={swapReason}
                       onChange={(e) => setSwapReason(e.target.value)}
                       className="w-full bg-orange-50/20 border-2 border-orange-100 text-slate-850 placeholder-slate-400 rounded-xl px-3.5 py-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none animate-none"
@@ -2908,139 +3737,200 @@ export default function StaffPortal({
                     type="submit"
                     className="w-full py-3 bg-orange-500 hover:bg-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-lg transition duration-150 active:scale-95 cursor-pointer"
                   >
-                    Ruilverzoek Versturen +
+                    {t('Ruilverzoek Versturen +', 'Send Swap Request +')}
                   </button>
                 </form>
               )}
             </div>
 
             {/* Global swap requests list */}
-            <div className="lg:col-span-2 space-y-4">
-              <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">Geplaatste Ruilverzoeken van Collega's</h3>
+            {(() => {
+              const filteredColleagueSwaps = swapRequests.filter(r => {
+                if (r.isOpenShift) return false;
+                if (!isKitchenMode) return true;
+                const sh = scopedPortalShifts.find(s => s.id === r.shiftId);
+                return Boolean(sh);
+              });
+              return (
+                <div className="lg:col-span-2 space-y-4">
+                  <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">{t("Geplaatste Ruilverzoeken van Collega's", "Colleagues' Swap Requests")}</h3>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {swapRequests.filter(r => !r.isOpenShift).map((req) => {
-                  const requester = req.requesterId === 'beheerder'
-                    ? { id: 'beheerder', name: 'Beheerder', color: '#f97316' }
-                    : employees.find(e => e.id === req.requesterId);
-                  const shift = shifts.find(s => s.id === req.shiftId);
-                  const target = req.targetEmployeeId ? employees.find(e => e.id === req.targetEmployeeId) : null;
-                  
-                  if (!requester || !shift) return null;
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {filteredColleagueSwaps.map((req) => {
+                      const requester = req.requesterId === 'beheerder'
+                        ? { id: 'beheerder', name: t('Beheerder', 'Manager'), color: '#f97316' }
+                        : employees.find(e => e.id === req.requesterId);
+                      const shift = scopedPortalShifts.find(s => s.id === req.shiftId);
+                      const target = req.targetEmployeeId ? employees.find(e => e.id === req.targetEmployeeId) : null;
+                      
+                      if (!requester || !shift) return null;
 
-                  const isOwnRequest = requester.id === activeEmployeeId;
+                      const isOwnRequest = requester.id === activeEmployeeId;
 
-                  return (
-                    <div 
-                      key={req.id} 
-                      className={`bg-white rounded-3xl p-5 border-2 shadow-sm space-y-3 relative overflow-hidden transition hover:shadow-md ${
-                        isOwnRequest ? 'border-orange-550 border-orange-500 bg-orange-50/15 font-bold' : 'border-orange-100'
-                      }`}
-                    >
-                      <div className="flex justify-between items-start">
-                        <div className="flex items-center space-x-2.5">
-                          <div 
-                            className="w-8 h-8 rounded-full flex items-center justify-center font-black text-xs text-white uppercase shadow-md shrink-0 ring-1 ring-orange-200"
-                            style={{ backgroundColor: requester.color }}
-                          >
-                            {requester.name.split(' ').map(n => n[0]).join('')}
+                      return (
+                        <div 
+                          key={req.id} 
+                          className={`bg-white rounded-3xl p-5 border-2 shadow-sm space-y-3 relative overflow-hidden transition hover:shadow-md ${
+                            isOwnRequest ? 'border-orange-550 border-orange-500 bg-orange-50/15 font-bold' : 'border-orange-100'
+                          }`}
+                        >
+                          <div className="flex justify-between items-start">
+                            <div className="flex items-center space-x-2.5">
+                              <div 
+                                className="w-8 h-8 rounded-full flex items-center justify-center font-black text-xs text-white uppercase shadow-md shrink-0 ring-1 ring-orange-200"
+                                style={{ backgroundColor: requester.color }}
+                              >
+                                {requester.name.split(' ').map(n => n[0]).join('')}
+                              </div>
+                              <div>
+                                <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-tight">
+                                  {requester.name} {isOwnRequest && t('(Jij)', '(You)')}
+                                </h4>
+                                <span className="text-[9px] font-bold uppercase text-slate-400">{t('Gevraagd op:', 'Requested on:')} {req.date}</span>
+                              </div>
+                            </div>
+
+                            <span>
+                              {req.status === 'pending' ? (
+                                <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-orange-100 text-orange-950 border border-orange-200 uppercase tracking-tight">{t('Wacht op akkoord', 'Pending approval')}</span>
+                              ) : req.status === 'approved' ? (
+                                <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-100 text-emerald-950 border border-emerald-200 uppercase tracking-tight">{t('Ruil goedgekeurd', 'Swap approved')}</span>
+                              ) : (
+                                <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-tight">{t('Geweigerd', 'Declined')}</span>
+                              )}
+                            </span>
                           </div>
-                          <div>
-                            <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-tight">
-                              {requester.name} {isOwnRequest && '(Jij)'}
-                            </h4>
-                            <span className="text-[9px] font-bold uppercase text-slate-400">Gevraagd op: {req.date}</span>
+
+                          <div className="bg-orange-50/20 p-3.5 rounded-2xl border border-orange-100 text-[11px] text-slate-650 space-y-1.5 font-medium">
+                            <div className="flex justify-between font-black text-slate-800 uppercase tracking-tight text-[10px]">
+                              <span>{t('Originele Dienst:', 'Original Shift:')}</span>
+                              <span>
+                                {(() => {
+                                  const sw = shift.weekNumber || CURRENT_WEEK_NUMBER;
+                                  const di = getLocalizedDayDateInfo(sw, shift.day, lang);
+                                  return isSpecialDaysWeek(sw) ? di.formattedWithDay : `${getDayName(shift.day, lang)} (${di.shortDate})`;
+                                })()}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>{t('Tijdstip:', 'Time:')}</span>
+                              <span className="font-bold text-slate-700">{formatShiftTimeDisplay(shift.startTime, lang)} - {formatShiftTimeDisplay(shift.endTime, lang)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>{t('Bestemd voor:', 'Assigned to:')}</span>
+                              <span className="font-bold text-slate-700">{target ? target.name : t('Elke collega', 'Any colleague')}</span>
+                            </div>
                           </div>
-                        </div>
 
-                        <span>
-                          {req.status === 'pending' ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-orange-100 text-orange-950 border border-orange-200 uppercase tracking-tight">Wacht op akkoord</span>
-                          ) : req.status === 'approved' ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-100 text-emerald-950 border border-emerald-200 uppercase tracking-tight">Ruil goedgekeurd</span>
-                          ) : (
-                            <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-tight">Geweigerd</span>
-                          )}
-                        </span>
+                          <p className="text-[11px] text-slate-600 italic bg-orange-50/5 p-2.5 rounded-xl border border-orange-50/80">
+                            &ldquo;{req.reason}&rdquo;
+                          </p>
+                        </div>
+                      );
+                    })}
+
+                    {filteredColleagueSwaps.length === 0 && (
+                      <div className="bg-white p-10 text-center rounded-3xl border-2 border-orange-100 md:col-span-2 text-slate-400 text-xs font-bold uppercase">
+                        {t('Er zijn momenteel geen onderlinge ruilverzoeken ingediend.', 'There are currently no swap requests submitted.')}
                       </div>
-
-                      <div className="bg-orange-50/20 p-3.5 rounded-2xl border border-orange-100 text-[11px] text-slate-650 space-y-1.5 font-medium">
-                        <div className="flex justify-between font-black text-slate-800 uppercase tracking-tight text-[10px]">
-                          <span>Originele Dienst:</span>
-                          <span>
-                            {(() => {
-                              const sw = shift.weekNumber || CURRENT_WEEK_NUMBER;
-                              const di = getDayDateInfo(sw, shift.day);
-                              return isSpecialDaysWeek(sw) ? di.formattedWithDay : `${DAYS_OF_WEEK[shift.day]} (${di.shortDate})`;
-                            })()}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Tijdstip:</span>
-                          <span className="font-bold text-slate-700">{shift.startTime} - {shift.endTime}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>Bestemd voor:</span>
-                          <span className="font-bold text-slate-700">{target ? target.name : 'Iedereen collega'}</span>
-                        </div>
-                      </div>
-
-                      <p className="text-[11px] text-slate-600 italic bg-orange-50/5 p-2.5 rounded-xl border border-orange-50/80">
-                        "{req.reason}"
-                      </p>
-                    </div>
-                  );
-                })}
-
-                {swapRequests.filter(r => !r.isOpenShift).length === 0 && (
-                  <div className="bg-white p-10 text-center rounded-3xl border-2 border-orange-100 md:col-span-2 text-slate-400 text-xs font-bold uppercase">
-                    Er zijn momenteel geen onderlinge ruilverzoeken ingediend.
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
 
       {/* 3. GROUP NOTICE BOARD */}
-      {activeSubTab === 'berichten' && (
+      {activeSubTab === 'berichten' && (() => {
+        const effectiveNoticeFilter: 'all' | Department = isKitchenMode ? 'keuken' : noticesDeptFilter;
+        const filteredPortalNotices = scopedPortalNotices.filter(not =>
+          doesNoticeMatchDepartmentFilter(not, effectiveNoticeFilter, shifts, employees)
+        );
+        return (
         <div className="space-y-4 font-sans text-left">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b-2 border-orange-100 pb-3">
             <div>
               <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2 uppercase tracking-tight">
                 <Megaphone size={18} className="text-orange-500 shrink-0" />
-                <span>Mededelingen & Communicatie</span>
+                <span>{t('Mededelingen & Communicatie', 'Announcements & Messages')}</span>
               </h3>
-              <p className="text-xs text-slate-500 font-medium">Updates, belangrijke berichten en reacties vanuit het team.</p>
+              <p className="text-xs text-slate-500 font-medium">
+                {t('Updates, belangrijke berichten en reacties vanuit het team.', 'Updates, important announcements and reactions from the team.')}{' '}
+                <span className="text-slate-400">
+                  ({t('Berichten van 2 weken oud worden automatisch verwijderd.', 'Notices 2 weeks old are automatically removed.')})
+                </span>
+              </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
+              {isKitchenMode ? (
+                <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-black uppercase">
+                  🍳 {t('Keuken Berichten', 'Kitchen Notices')}
+                </span>
+              ) : (
+                <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-orange-200" role="group" aria-label={t('Filter berichten op afdeling', 'Filter notices by department')}>
+                  {(['all', 'zaal', 'keuken'] as const).map((deptOpt) => {
+                    const active = noticesDeptFilter === deptOpt;
+                    const label =
+                      deptOpt === 'all'
+                        ? t('Alle', 'All')
+                        : deptOpt === 'zaal'
+                          ? `🍽️ ${t('Zaal', 'Floor')}`
+                          : `🍳 ${t('Keuken', 'Kitchen')}`;
+                    return (
+                      <button
+                        key={deptOpt}
+                        type="button"
+                        onClick={() => setNoticesDeptFilter(deptOpt)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase transition cursor-pointer whitespace-nowrap ${
+                          active
+                            ? deptOpt === 'keuken'
+                              ? 'bg-amber-500 text-white shadow-2xs'
+                              : 'bg-orange-500 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {unreadNoticesCount > 0 && (
                 <button
                   type="button"
                   onClick={handleMarkAllNoticesAsViewed}
                   className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 font-black text-xs uppercase tracking-tight flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-2xs"
-                  title="Markeer alle berichten als bekeken"
+                  title={t('Markeer alle berichten als bekeken', 'Mark all messages as seen')}
                 >
                   <CheckCheck size={14} className="text-emerald-700" />
-                  <span>Markeer alles als gelezen ({unreadNoticesCount})</span>
+                  <span>{t('Markeer alles als gelezen', 'Mark all as read')} ({unreadNoticesCount})</span>
                 </button>
               )}
               <span className="text-xs font-black text-orange-950 bg-orange-100 px-3 py-1 rounded-full border border-orange-200 self-start sm:self-auto">
-                💬 Reageer direct op berichten
+                {t('💬 Reageer direct op berichten', '💬 Reply directly to messages')}
               </span>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
-            {notices
-              .filter((not) => !not.targetEmployeeId || not.targetEmployeeId === currentEmployee.id)
+            {filteredPortalNotices.length === 0 && (
+              <div className="md:col-span-2 bg-white p-8 text-center rounded-3xl border-2 border-orange-100 text-slate-500 text-xs font-bold">
+                {effectiveNoticeFilter === 'keuken'
+                  ? t('Er zijn momenteel geen keukenberichten.', 'There are currently no kitchen notices.')
+                  : t('Geen mededelingen gevonden voor dit filter.', 'No notices found for this filter.')}
+              </div>
+            )}
+            {filteredPortalNotices
               .map((not) => {
                 const isPersonalReminder = not.targetEmployeeId === currentEmployee.id;
                 const replyText = staffNoticeReplyText[not.id] || '';
                 const reactions = not.reactions || {};
                 const reactionEmojis = ['👍', '❤️', '👏', '✔️', '🙌'];
                 const comments = not.comments || [];
+                const resolvedDept = resolveNoticeDepartment(not, shifts, employees);
 
                 return (
                   <div 
@@ -3055,12 +3945,25 @@ export default function StaffPortal({
                       <div className="flex justify-between items-center text-[10px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className={`px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider border border-current ${CATEGORY_COLORS[not.category]}`}>
-                            {CATEGORY_ICONS[not.category]} {not.category}
+                            {CATEGORY_ICONS[not.category]} {getNoticeCategoryLabel(not.category, lang)}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full font-black uppercase tracking-wider text-[9px] border ${
+                            resolvedDept === 'keuken'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : resolvedDept === 'zaal'
+                                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                          }`}>
+                            {resolvedDept === 'keuken'
+                              ? `🍳 ${t('Keuken', 'Kitchen')}`
+                              : resolvedDept === 'zaal'
+                                ? `🍽️ ${t('Zaal', 'Floor')}`
+                                : `🌐 ${t('Algemeen', 'All')}`}
                           </span>
                           {isPersonalReminder && (
                             <span className="px-2 py-0.5 rounded-full font-black uppercase tracking-wider text-[9px] bg-amber-200 text-amber-950 border border-amber-300 flex items-center gap-1">
                               <BellRing size={10} className="text-amber-700 animate-pulse" />
-                              <span>Persoonlijke Herinnering</span>
+                              <span>{t('Persoonlijke Herinnering', 'Personal Reminder')}</span>
                             </span>
                           )}
                         </div>
@@ -3074,17 +3977,17 @@ export default function StaffPortal({
                     {/* Emoji Quick Reactions Bar */}
                     <div className="pt-2 border-t border-orange-50 space-y-2">
                       <div className="flex items-center justify-between text-[10px] text-slate-400 font-bold uppercase gap-2 flex-wrap">
-                        <span>Auteur: <strong className="text-slate-700">{not.author}</strong></span>
+                        <span>{t('Auteur:', 'Author:')} <strong className="text-slate-700">{not.author}</strong></span>
                         {isNoticeViewed(not) ? (
                           <div className="flex items-center gap-1.5">
                             <span className="text-emerald-800 font-black flex items-center gap-0.5 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-250">
-                              <CheckCheck size={11} className="stroke-[3.5]" /> Bekeken
+                              <CheckCheck size={11} className="stroke-[3.5]" /> {t('Bekeken', 'Seen')}
                             </span>
                             <button
                               type="button"
                               onClick={() => handleMarkNoticeAsViewed(not.id)}
                               className="text-slate-400 hover:text-slate-600 p-0.5 rounded transition cursor-pointer"
-                              title="Sluit melding"
+                              title={t('Sluit melding', 'Dismiss notice')}
                             >
                               <X size={12} />
                             </button>
@@ -3094,10 +3997,10 @@ export default function StaffPortal({
                             type="button"
                             onClick={() => handleMarkNoticeAsViewed(not.id)}
                             className="text-amber-950 font-black flex items-center gap-1 bg-amber-100 hover:bg-amber-200 px-2.5 py-1 rounded-xl border border-amber-300 transition active:scale-95 cursor-pointer shadow-2xs"
-                            title="Markeer als gelezen (verdwijnt uit ongelezen meldingen)"
+                            title={t('Markeer als gelezen (verdwijnt uit ongelezen meldingen)', 'Mark as read (clears unread notification)')}
                           >
                             <Check size={12} className="stroke-[3]" />
-                            <span>Markeer als Gelezen</span>
+                            <span>{t('Markeer als Gelezen', 'Mark as Read')}</span>
                           </button>
                         )}
                       </div>
@@ -3117,7 +4020,7 @@ export default function StaffPortal({
                                   ? 'bg-orange-100 text-orange-950 border-orange-300 ring-1 ring-orange-200 shadow-2xs'
                                   : 'bg-slate-50 hover:bg-orange-50/60 text-slate-600 border-slate-200'
                               }`}
-                              title={hasReacted ? 'Klik om reactie te verwijderen' : `Reageer met ${emoji}`}
+                              title={hasReacted ? t('Klik om reactie te verwijderen', 'Click to remove reaction') : t(`Reageer met ${emoji}`, `React with ${emoji}`)}
                             >
                               <span>{emoji}</span>
                               {users.length > 0 && (
@@ -3136,7 +4039,7 @@ export default function StaffPortal({
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-black uppercase tracking-tight text-slate-700 flex items-center gap-1">
                           <MessageCircle size={12} className="text-orange-500" />
-                          <span>Reacties ({comments.length})</span>
+                          <span>{t('Reacties', 'Replies')} ({comments.length})</span>
                         </span>
                       </div>
 
@@ -3159,18 +4062,18 @@ export default function StaffPortal({
                                 <div className="flex items-center justify-between text-[10px]">
                                   <div className="flex items-center gap-1 font-black">
                                     <span className={isOwn ? 'text-orange-800' : 'text-slate-800'}>
-                                      {cmt.authorName} {isOwn && '(Jij)'}
+                                      {cmt.authorName} {isOwn && t('(Jij)', '(You)')}
                                     </span>
                                     <span className={`text-[8.5px] px-1 py-0.2 rounded uppercase ${
                                       cmt.authorRole === 'beheerder' 
                                         ? 'bg-amber-200 text-amber-950 font-bold' 
                                         : 'bg-slate-100 text-slate-600'
                                     }`}>
-                                      {cmt.authorRole === 'beheerder' ? '👑 Beheerder' : 'Collega'}
+                                      {cmt.authorRole === 'beheerder' ? t('👑 Beheerder', '👑 Manager') : t('Collega', 'Colleague')}
                                     </span>
                                   </div>
                                   <span className="text-[9px] text-slate-400">
-                                    {new Date(cmt.createdAt).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}
+                                    {new Date(cmt.createdAt).toLocaleTimeString(isEn ? 'en-GB' : 'nl-BE', { hour: '2-digit', minute: '2-digit' })}
                                   </span>
                                 </div>
                                 <p className="text-slate-700 text-xs font-medium leading-relaxed">{cmt.content}</p>
@@ -3179,7 +4082,7 @@ export default function StaffPortal({
                           })}
                         </div>
                       ) : (
-                        <p className="text-[10px] text-slate-400 italic">Plaats als eerste een reactie...</p>
+                        <p className="text-[10px] text-slate-400 italic">{t('Plaats als eerste een reactie...', 'Be the first to reply...')}</p>
                       )}
 
                       {/* Reply input form */}
@@ -3206,7 +4109,7 @@ export default function StaffPortal({
                               const val = e.target.value;
                               setStaffNoticeReplyText(prev => ({ ...prev, [not.id]: val }));
                             }}
-                            placeholder={`Reageer als ${currentEmployee.name.split(' ')[0]}...`}
+                            placeholder={t(`Reageer als ${currentEmployee.name.split(' ')[0]}...`, `Reply as ${currentEmployee.name.split(' ')[0]}...`)}
                             className="flex-1 bg-white border border-orange-200 text-slate-800 placeholder-slate-400 rounded-xl px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-orange-500"
                           />
                           <button
@@ -3215,7 +4118,7 @@ export default function StaffPortal({
                             className="px-2.5 py-1.5 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1 transition cursor-pointer shadow-xs active:scale-95 shrink-0"
                           >
                             <Send size={11} />
-                            <span>Stuur</span>
+                            <span>{t('Stuur', 'Send')}</span>
                           </button>
                         </form>
                       )}
@@ -3225,7 +4128,8 @@ export default function StaffPortal({
               })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 2b. DOORGEVEN BESCHIKBAARHEID */}
       {activeSubTab === 'beschikbaarheid' && (
@@ -3241,14 +4145,14 @@ export default function StaffPortal({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="bg-rose-200 text-rose-900 font-black text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full border border-rose-300">
-                      🔒 Gesloten door Beheerder
+                      {t('🔒 Gesloten door Beheerder', '🔒 Closed by Manager')}
                     </span>
                   </div>
                   <h4 className="text-base font-black text-rose-950 mt-1">
-                    Doorgeven van beschikbaarheden is momenteel uitgeschakeld
+                    {t('Doorgeven van beschikbaarheden is momenteel uitgeschakeld', 'Submitting availability is currently disabled')}
                   </h4>
                   <p className="text-xs text-rose-800 font-medium mt-0.5">
-                    {appSettings?.availabilityLockMessage || 'De planning voor de komende weken is afgerond door Hans Stevens. Je kunt je ingediende beschikbaarheid en vaste shiften hieronder bekijken, maar momenteel niet meer wijzigen.'}
+                    {appSettings?.availabilityLockMessage || t('De planning voor de komende weken is afgerond door Hans Stevens. Je kunt je ingediende beschikbaarheid en vaste shiften hieronder bekijken, maar momenteel niet meer wijzigen.', 'The schedule for upcoming weeks has been finalized by Hans Stevens. You can view your submitted availability and fixed shifts below, but cannot edit them right now.')}
                   </p>
                 </div>
               </div>
@@ -3260,10 +4164,10 @@ export default function StaffPortal({
             <div>
               <h3 className="font-bold text-slate-800 text-sm flex items-center gap-1.5">
                 <Sparkles size={16} className="text-orange-500 shrink-0" />
-                <span>Beschikbaarheid Doorgeven</span>
+                <span>{t('Beschikbaarheid Doorgeven', 'Submit Availability')}</span>
               </h3>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Duid per dag aan wanneer je kunt werken voor de huidige week en de komende weken (vertrouwelijk voor de beheerder).
+                {t('Duid per dag aan wanneer je kunt werken voor de huidige week en de komende weken (vertrouwelijk voor de beheerder).', 'Indicate per day when you can work for the current and upcoming weeks (confidential for the manager).')}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -3272,12 +4176,12 @@ export default function StaffPortal({
                   ? 'text-rose-800 bg-rose-50 border-rose-200'
                   : 'text-emerald-850 bg-emerald-50 border-emerald-200 text-emerald-800'
               }`}>
-                {appSettings?.availabilitySubmissionEnabled === false ? '🔒 Invoer Gesloten' : '🗓️ Open voor invoer'}
+                {appSettings?.availabilitySubmissionEnabled === false ? t('🔒 Invoer Gesloten', '🔒 Submissions Closed') : t('🗓️ Open voor invoer', '🗓️ Open for submissions')}
               </span>
             </div>
           </div>
 
-          {/* Mode Selector for All Staff Members (Vaste vs Wekelijkse Beschikbaarheid) */}
+          {/* Mode Selector */}
           {currentEmployee && (
             <div className="bg-white p-2.5 rounded-2xl border-2 border-orange-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-xl">
@@ -3291,7 +4195,7 @@ export default function StaffPortal({
                   }`}
                 >
                   <CalendarIcon size={14} />
-                  <span>Wekelijks Invullen</span>
+                  <span>{t('Wekelijks Invullen', 'Weekly Entry')}</span>
                 </button>
                 <button
                   type="button"
@@ -3303,7 +4207,7 @@ export default function StaffPortal({
                   }`}
                 >
                   <Repeat size={14} />
-                  <span>Vaste Beschikbaarheid 🔁 (Elke week terugkerend)</span>
+                  <span>{t('Vaste Beschikbaarheid 🔁 (Elke week terugkerend)', 'Recurring Availability 🔁 (Every week)')}</span>
                   {currentEmployee?.recurringAvailability?.active && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
                   )}
@@ -3312,15 +4216,15 @@ export default function StaffPortal({
 
               <div className="text-[11px] text-slate-500 font-medium px-2">
                 {availViewMode === 'recurring' ? (
-                  <span className="text-orange-950 font-black">🔁 Vaste wekelijkse of tweewekelijkse shiften</span>
+                  <span className="text-orange-950 font-black">{t('🔁 Vaste wekelijkse of tweewekelijkse shiften', '🔁 Fixed weekly or biweekly shifts')}</span>
                 ) : (
-                  <span>Specifieke planning per week beheren</span>
+                  <span>{t('Specifieke planning per week beheren', 'Manage specific weekly availability')}</span>
                 )}
               </div>
             </div>
           )}
 
-          {/* VIEW 1: RECURRING AVAILABILITY FORM (Voor al het personeel) */}
+          {/* VIEW 1: RECURRING AVAILABILITY FORM */}
           {availViewMode === 'recurring' ? (
             <div className="space-y-6">
               {/* Frequency Header & Toggle */}
@@ -3329,10 +4233,10 @@ export default function StaffPortal({
                   <div>
                     <h4 className="font-black text-sm text-slate-800 uppercase tracking-tight flex items-center gap-2">
                       <Repeat size={16} className="text-orange-500" />
-                      <span>Vaste Beschikbaarheid Instellen ({currentEmployee?.name} • {currentEmployee?.statuut})</span>
+                      <span>{t('Vaste Beschikbaarheid Instellen', 'Configure Recurring Availability')} ({currentEmployee?.name} • {getStatuutLabel(currentEmployee?.statuut || 'Extra', lang)})</span>
                     </h4>
                     <p className="text-xs text-slate-500 font-medium mt-0.5">
-                      Geef hier vaste shiften op die elke week automatisch terugkeren in Café In De Molen. Je hoeft dit niet elke week opnieuw door te geven!
+                      {t('Geef hier vaste shiften op die elke week automatisch terugkeren in Café In De Molen. Je hoeft dit niet elke week opnieuw door te geven!', 'Set fixed shifts that repeat automatically every week at Café In De Molen. No need to re-enter them each week!')}
                     </p>
                   </div>
 
@@ -3343,14 +4247,14 @@ export default function StaffPortal({
                       onChange={(e) => setRecurringActive(e.target.checked)}
                       className="w-4 h-4 text-orange-500 rounded focus:ring-orange-400 cursor-pointer"
                     />
-                    <span className="text-xs font-black uppercase text-orange-950">Vaste beschikbaarheid actief</span>
+                    <span className="text-xs font-black uppercase text-orange-950">{t('Vaste beschikbaarheid actief', 'Recurring availability active')}</span>
                   </label>
                 </div>
 
                 {/* Frequency selection */}
                 <div className="space-y-2">
                   <label className="text-xs font-black uppercase text-slate-700 tracking-tight block">
-                    Frequentie van jouw vaste shiften:
+                    {t('Frequentie van jouw vaste shiften:', 'Frequency of your fixed shifts:')}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <button
@@ -3363,10 +4267,10 @@ export default function StaffPortal({
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-xs text-slate-800 uppercase">Elke Week</span>
+                        <span className="font-extrabold text-xs text-slate-800 uppercase">{t('Elke Week', 'Every Week')}</span>
                         {recurringFrequency === 'every_week' && <span className="text-orange-600 font-black text-xs">✓</span>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-medium">Wekelijks hetzelfde vaste patroon</span>
+                      <span className="text-[10px] text-slate-500 font-medium">{t('Wekelijks hetzelfde vaste patroon', 'Same fixed pattern every week')}</span>
                     </button>
 
                     <button
@@ -3379,10 +4283,10 @@ export default function StaffPortal({
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-xs text-slate-800 uppercase">Om de 2 weken (Even)</span>
+                        <span className="font-extrabold text-xs text-slate-800 uppercase">{t('Om de 2 weken (Even)', 'Every 2 weeks (Even)')}</span>
                         {recurringFrequency === 'even_weeks' && <span className="text-orange-600 font-black text-xs">✓</span>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-medium">Week 38, 40, 42... (Even weeknummers)</span>
+                      <span className="text-[10px] text-slate-500 font-medium">{t('Week 38, 40, 42... (Even weeknummers)', 'Week 38, 40, 42... (Even week numbers)')}</span>
                     </button>
 
                     <button
@@ -3395,10 +4299,10 @@ export default function StaffPortal({
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-xs text-slate-800 uppercase">Om de 2 weken (Oneven)</span>
+                        <span className="font-extrabold text-xs text-slate-800 uppercase">{t('Om de 2 weken (Oneven)', 'Every 2 weeks (Odd)')}</span>
                         {recurringFrequency === 'odd_weeks' && <span className="text-orange-600 font-black text-xs">✓</span>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-medium">Week 37, 39, 41... (Oneven weeknummers)</span>
+                      <span className="text-[10px] text-slate-500 font-medium">{t('Week 37, 39, 41... (Oneven weeknummers)', 'Week 37, 39, 41... (Odd week numbers)')}</span>
                     </button>
                   </div>
                 </div>
@@ -3409,23 +4313,26 @@ export default function StaffPortal({
                 <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 pb-2 border-b border-orange-50">
                   <div>
                     <h4 className="font-black text-xs text-slate-800 uppercase tracking-tight">
-                      Vaste shiften per weekdag
+                      {t('Vaste shiften per weekdag', 'Fixed shifts per weekday')}
                     </h4>
                     <p className="text-[11px] text-slate-500 font-medium">
-                      Duid per dag aan of je vast beschikbaar bent. In alle weken zullen <strong>enkel deze gekozen vaste dagen</strong> als beschikbaar aangeduid staan!
+                      {t(
+                        'Duid per dag aan of je vast beschikbaar bent. In alle weken zullen enkel deze gekozen vaste dagen als beschikbaar aangeduid staan!',
+                        'Select per day if you are permanently available. Across all weeks, only these selected days will be marked available!'
+                      )}
                     </p>
                   </div>
                   <div className="flex gap-2 text-[10px] font-black uppercase">
-                    <span className="flex items-center gap-1 text-emerald-600"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Ja</span>
-                    <span className="flex items-center gap-1 text-amber-600"><span className="w-2.5 h-2.5 rounded-full bg-amber-400"></span> Voorkeur</span>
-                    <span className="flex items-center gap-1 text-rose-600"><span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Nee</span>
+                    <span className="flex items-center gap-1 text-emerald-600"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> {t('Ja', 'Yes')}</span>
+                    <span className="flex items-center gap-1 text-amber-600"><span className="w-2.5 h-2.5 rounded-full bg-amber-400"></span> {t('Voorkeur', 'Preferred')}</span>
+                    <span className="flex items-center gap-1 text-rose-600"><span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> {t('Nee', 'No')}</span>
                   </div>
                 </div>
 
                 {/* Snelkeuze voor vaste werkdagen */}
                 <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-black uppercase text-slate-600 flex items-center gap-1">
-                    <span>⚡ Snelkeuze vaste werkdagen:</span>
+                    <span>{t('⚡ Snelkeuze vaste werkdagen:', '⚡ Quick select fixed days:')}</span>
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     <button
@@ -3443,7 +4350,7 @@ export default function StaffPortal({
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-orange-50 border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-black text-slate-700 transition cursor-pointer"
                     >
-                      Enkel Vrijdag & Zaterdag 🍻
+                      {t('Enkel Vrijdag & Zaterdag 🍻', 'Friday & Saturday Only 🍻')}
                     </button>
                     <button
                       type="button"
@@ -3457,7 +4364,7 @@ export default function StaffPortal({
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-orange-50 border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-black text-slate-700 transition cursor-pointer"
                     >
-                      Weekend (Vrij, Za & Zo) ☕
+                      {t('Weekend (Vrij, Za & Zo) ☕', 'Weekend (Fri, Sat & Sun) ☕')}
                     </button>
                     <button
                       type="button"
@@ -3471,7 +4378,7 @@ export default function StaffPortal({
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 rounded-lg text-[10px] font-black text-slate-700 transition cursor-pointer"
                     >
-                      Hele Week (Ma t/m Zo)
+                      {t('Hele Week (Ma t/m Zo)', 'Full Week (Mon - Sun)')}
                     </button>
                     <button
                       type="button"
@@ -3485,13 +4392,14 @@ export default function StaffPortal({
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 rounded-lg text-[10px] font-black text-rose-700 transition cursor-pointer"
                     >
-                      Alles Wissen ✕
+                      {t('Alles Wissen ✕', 'Clear All ✕')}
                     </button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-7 gap-3">
-                  {DAYS_OF_WEEK.map((dayName, dayIdx) => {
+                  {DAYS_OF_WEEK.map((_, dayIdx) => {
+                    const dayName = getDayName(dayIdx, lang);
                     const currentPref = recurringDays[dayIdx] || {
                       day: dayIdx,
                       status: 'available',
@@ -3536,7 +4444,7 @@ export default function StaffPortal({
                                   : 'bg-white/80 hover:bg-white text-slate-600 border border-slate-200'
                               }`}
                             >
-                              Ja
+                              {t('Ja', 'Yes')}
                             </button>
                             <button
                               type="button"
@@ -3553,7 +4461,7 @@ export default function StaffPortal({
                                   : 'bg-white/80 hover:bg-white text-slate-600 border border-slate-200'
                               }`}
                             >
-                              Voorkeur
+                              {t('Voorkeur', 'Pref.')}
                             </button>
                             <button
                               type="button"
@@ -3570,98 +4478,199 @@ export default function StaffPortal({
                                   : 'bg-white/80 hover:bg-white text-slate-600 border border-slate-200'
                               }`}
                             >
-                              Nee
+                              {t('Nee', 'No')}
                             </button>
                           </div>
 
                           {/* Times if available or preferred */}
-                          {currentPref.status !== 'unavailable' && (
-                            <div className="space-y-1.5 pt-2">
-                              <div className="grid grid-cols-2 gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRecurringDays(prev => {
-                                      const next = [...prev];
-                                      next[dayIdx] = { ...next[dayIdx], startTime: 'Open', endTime: 'Sluit' };
-                                      return next;
-                                    });
-                                  }}
-                                  className={`text-[8px] font-black py-0.5 px-1 rounded border transition cursor-pointer ${
-                                    currentPref.startTime === 'Open' && currentPref.endTime === 'Sluit'
-                                      ? 'bg-orange-500 text-white border-orange-600'
-                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-orange-50'
-                                  }`}
-                                >
-                                  Hele dag
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRecurringDays(prev => {
-                                      const next = [...prev];
-                                      next[dayIdx] = { ...next[dayIdx], startTime: '18u00', endTime: 'Sluit' };
-                                      return next;
-                                    });
-                                  }}
-                                  className={`text-[8px] font-black py-0.5 px-1 rounded border transition cursor-pointer ${
-                                    currentPref.startTime === '18u00' && currentPref.endTime === 'Sluit'
-                                      ? 'bg-orange-500 text-white border-orange-600'
-                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-orange-50'
-                                  }`}
-                                >
-                                  Avond
-                                </button>
-                              </div>
+                          {currentPref.status !== 'unavailable' && (() => {
+                            const recOpen = getOpenOptionLabel(dayIdx);
+                            const recSluit = getSluitOptionLabel(dayIdx);
+                            const normRecStart = normalizeAvailabilityTime(currentPref.startTime, dayIdx) || recOpen;
+                            const normRecEnd = normalizeAvailabilityTime(currentPref.endTime, dayIdx) || recSluit;
+                            const recBeginOpts = getBeginTimes(dayIdx, availDepartment);
+                            const safeRecBeginOpts = recBeginOpts.includes(normRecStart) ? recBeginOpts : [normRecStart, ...recBeginOpts];
+                            const recEndOpts = getEndTimes(dayIdx, normRecStart);
+                            const safeRecEndOpts = recEndOpts.includes(normRecEnd) ? recEndOpts : [normRecEnd, ...recEndOpts];
+                            const kitchenRecChoices = isKitchenAvailMode ? getKitchenAvailabilityFormChoices(dayIdx, false) : [];
+                            const isCustomRecStart = isKitchenAvailMode && (
+                              customKitchenRecurringDays[dayIdx] ||
+                              !kitchenRecChoices.some(c => c.value === normRecStart)
+                            );
+                            return (
+                              <div className="space-y-1.5 pt-2">
+                                {isKitchenAvailMode ? (
+                                  <div className="space-y-1">
+                                    <span className="text-[7.5px] font-black text-amber-900 uppercase block">
+                                      {t('Ik ben beschikbaar...', "I'm available...")}
+                                    </span>
+                                    <div className="flex flex-col gap-1">
+                                      {kitchenRecChoices.map(choice => {
+                                        const isChosen = !customKitchenRecurringDays[dayIdx] && normRecStart === choice.value;
+                                        return (
+                                          <button
+                                            key={choice.value}
+                                            type="button"
+                                            onClick={() => {
+                                              setCustomKitchenRecurringDays(prev => ({ ...prev, [dayIdx]: false }));
+                                              setRecurringDays(prev => {
+                                                const next = [...prev];
+                                                next[dayIdx] = { ...next[dayIdx], startTime: choice.value, endTime: normRecEnd || recSluit };
+                                                return next;
+                                              });
+                                            }}
+                                            className={`w-full text-left px-2 py-1 rounded-md text-[9px] font-bold border transition cursor-pointer flex items-center gap-1.5 ${
+                                              isChosen
+                                                ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                                                : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                                            }`}
+                                          >
+                                            <span className={`w-2 h-2 rounded-full border shrink-0 ${isChosen ? 'bg-white border-white' : 'border-slate-400'}`} />
+                                            <span className="truncate">{isEn ? choice.enLabel : choice.nlLabel}</span>
+                                          </button>
+                                        );
+                                      })}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCustomKitchenRecurringDays(prev => ({ ...prev, [dayIdx]: true }));
+                                        }}
+                                        className={`w-full text-left px-2 py-1 rounded-md text-[9px] font-bold border transition cursor-pointer flex items-center gap-1.5 ${
+                                          isCustomRecStart
+                                            ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                                        }`}
+                                      >
+                                        <span className={`w-2 h-2 rounded-full border shrink-0 ${isCustomRecStart ? 'bg-white border-white' : 'border-slate-400'}`} />
+                                        <span>{t('Anders...', 'Other...')}</span>
+                                      </button>
+                                      {isCustomRecStart && (
+                                        <input
+                                          type="text"
+                                          value={normRecStart}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            setRecurringDays(prev => {
+                                              const next = [...prev];
+                                              next[dayIdx] = { ...next[dayIdx], startTime: val };
+                                              return next;
+                                            });
+                                          }}
+                                          placeholder={t('bv. 15u00, 17u30...', 'e.g. 15:00, 17:30...')}
+                                          className="w-full bg-white border border-amber-300 rounded px-2 py-1 text-[9px] font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                                        />
+                                      )}
+                                    </div>
+                                    <div className="pt-1">
+                                      <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot (optioneel)', 'To (optional)')}</span>
+                                      <select
+                                        value={normRecEnd}
+                                        onChange={(e) => {
+                                          const newEnd = e.target.value;
+                                          setRecurringDays(prev => {
+                                            const next = [...prev];
+                                            next[dayIdx] = { ...next[dayIdx], endTime: newEnd };
+                                            return next;
+                                          });
+                                        }}
+                                        className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
+                                      >
+                                        {safeRecEndOpts.map(time => (
+                                          <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                <div className="grid grid-cols-2 gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRecurringDays(prev => {
+                                        const next = [...prev];
+                                        next[dayIdx] = { ...next[dayIdx], startTime: recOpen, endTime: recSluit };
+                                        return next;
+                                      });
+                                    }}
+                                    className={`text-[8px] font-black py-0.5 px-1 rounded border transition cursor-pointer ${
+                                      normRecStart.toLowerCase().startsWith('open') && normRecEnd.toLowerCase().startsWith('sluit')
+                                        ? 'bg-orange-500 text-white border-orange-600'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-orange-50'
+                                    }`}
+                                  >
+                                    {t('Hele dag', 'All day')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRecurringDays(prev => {
+                                        const next = [...prev];
+                                        next[dayIdx] = { ...next[dayIdx], startTime: '18u00', endTime: recSluit };
+                                        return next;
+                                      });
+                                    }}
+                                    className={`text-[8px] font-black py-0.5 px-1 rounded border transition cursor-pointer ${
+                                      normRecStart === '18u00' && normRecEnd.toLowerCase().startsWith('sluit')
+                                        ? 'bg-orange-500 text-white border-orange-600'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-orange-50'
+                                    }`}
+                                  >
+                                    {t('Avond', 'Evening')}
+                                  </button>
+                                </div>
 
-                              <div className="grid grid-cols-2 gap-1 bg-white/70 p-1.5 rounded-lg border border-slate-200">
-                                <div>
-                                  <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">Van</span>
-                                  <select
-                                    value={currentPref.startTime || 'Open'}
-                                    onChange={(e) => {
-                                      const newStart = e.target.value;
-                                      setRecurringDays(prev => {
-                                        const next = [...prev];
-                                        next[dayIdx] = { ...next[dayIdx], startTime: newStart };
-                                        return next;
-                                      });
-                                    }}
-                                    className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
-                                  >
-                                    {getBeginTimes(dayIdx).map(time => (
-                                      <option key={time} value={time}>{time}</option>
-                                    ))}
-                                  </select>
+                                <div className="grid grid-cols-2 gap-1 bg-white/70 p-1.5 rounded-lg border border-slate-200">
+                                  <div>
+                                    <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Van', 'From')}</span>
+                                    <select
+                                      value={normRecStart}
+                                      onChange={(e) => {
+                                        const newStart = e.target.value;
+                                        setRecurringDays(prev => {
+                                          const next = [...prev];
+                                          next[dayIdx] = { ...next[dayIdx], startTime: newStart };
+                                          return next;
+                                        });
+                                      }}
+                                      className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
+                                    >
+                                      {safeRecBeginOpts.map(time => (
+                                        <option key={time} value={time}>{formatShiftTimeDisplay(formatStartTimeOptionLabel(time, availDepartment, lang), lang)}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot', 'To')}</span>
+                                    <select
+                                      value={normRecEnd}
+                                      onChange={(e) => {
+                                        const newEnd = e.target.value;
+                                        setRecurringDays(prev => {
+                                          const next = [...prev];
+                                          next[dayIdx] = { ...next[dayIdx], endTime: newEnd };
+                                          return next;
+                                        });
+                                      }}
+                                      className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
+                                    >
+                                      {safeRecEndOpts.map(time => (
+                                        <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
+                                      ))}
+                                    </select>
+                                  </div>
                                 </div>
-                                <div>
-                                  <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">Tot</span>
-                                  <select
-                                    value={currentPref.endTime || 'Sluit'}
-                                    onChange={(e) => {
-                                      const newEnd = e.target.value;
-                                      setRecurringDays(prev => {
-                                        const next = [...prev];
-                                        next[dayIdx] = { ...next[dayIdx], endTime: newEnd };
-                                        return next;
-                                      });
-                                    }}
-                                    className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
-                                  >
-                                    {getEndTimes(dayIdx, currentPref.startTime || 'Open').map(time => (
-                                      <option key={time} value={time}>{time}</option>
-                                    ))}
-                                  </select>
-                                </div>
+                                  </>
+                                )}
                               </div>
-                            </div>
-                          )}
+                            );
+                          })()}
                         </div>
 
                         {/* Note per day */}
                         <input
                           type="text"
-                          placeholder="Opmerking..."
+                          placeholder={t('Opmerking...', 'Note...')}
                           value={currentPref.notes || ''}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -3682,20 +4691,20 @@ export default function StaffPortal({
                 <div className="pt-3 border-t border-orange-100 space-y-3">
                   <div>
                     <label className="text-xs font-black uppercase text-slate-700 block mb-1">
-                      Algemene opmerkingen over je vaste beschikbaarheid (optioneel):
+                      {t('Algemene opmerkingen over je vaste beschikbaarheid (optioneel):', 'General notes about your recurring availability (optional):')}
                     </label>
                     <textarea
                       rows={2}
                       value={recurringNotes}
                       onChange={(e) => setRecurringNotes(e.target.value)}
-                      placeholder="E.g. In de even weken heb ik geen avondles op donderdag, studentencontract max 20u/week..."
+                      placeholder={t('Bijv. In de even weken heb ik geen avondles op donderdag, studentencontract max 20u/week...', 'E.g. On even weeks I have no evening class on Thursday, student contract max 20h/week...')}
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500 resize-none"
                     />
                   </div>
 
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
                     <p className="text-xs text-slate-500 font-medium">
-                      💡 Tip: Nadat je dit opslaat, kun je in het wekelijkse overzicht met 1 klik je vaste shiften overnemen naar elke gewenste week.
+                      {t('💡 Tip: Nadat je dit opslaat, kun je in het wekelijkse overzicht met 1 klik je vaste shiften overnemen naar elke gewenste week.', '💡 Tip: After saving, you can apply your fixed shifts to any week with 1 click in the weekly view.')}
                     </p>
 
                     <button
@@ -3704,7 +4713,7 @@ export default function StaffPortal({
                       className="w-full sm:w-auto px-8 py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-lg transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
                     >
                       <Check size={14} className="stroke-[3]" />
-                      <span>Vaste Beschikbaarheid Opslaan ✓</span>
+                      <span>{t('Vaste Beschikbaarheid Opslaan ✓', 'Save Recurring Availability ✓')}</span>
                     </button>
                   </div>
                 </div>
@@ -3717,7 +4726,7 @@ export default function StaffPortal({
                 const rec = currentEmployee.recurringAvailability;
                 const isApplicableWeek = isRecurringApplicableToWeek(rec.frequency, selectedWeek);
                 const fixedDays = (rec.days || []).filter(d => d.status === 'available' || d.status === 'preferred');
-                const fixedDayNames = fixedDays.map(d => DAYS_OF_WEEK[d.day]);
+                const fixedDayNames = fixedDays.map(d => getDayName(d.day, lang));
 
                 return (
                   <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-orange-50 p-4 rounded-2xl border-2 border-blue-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3728,19 +4737,25 @@ export default function StaffPortal({
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="font-extrabold text-xs text-blue-950 uppercase tracking-tight">
-                            Vaste Wekelijkse Beschikbaarheid Actief ({
-                              rec.frequency === 'every_week' ? 'Elke week' :
-                              rec.frequency === 'even_weeks' ? 'Om de 2 weken (Even)' : 'Om de 2 weken (Oneven)'
+                            {t('Vaste Wekelijkse Beschikbaarheid Actief', 'Recurring Weekly Availability Active')} ({
+                              rec.frequency === 'every_week' ? t('Elke week', 'Every week') :
+                              rec.frequency === 'even_weeks' ? t('Om de 2 weken (Even)', 'Every 2 weeks (Even)') : t('Om de 2 weken (Oneven)', 'Every 2 weeks (Odd)')
                             })
                           </h4>
                           <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-200 text-blue-900 border border-blue-300">
-                            Vaste werkdag(en): {fixedDayNames.join(', ') || 'Geen'}
+                            {t('Vaste werkdag(en):', 'Fixed day(s):')} {fixedDayNames.join(', ') || t('Geen', 'None')}
                           </span>
                         </div>
                         <p className="text-[11px] text-blue-900 font-medium mt-0.5 leading-relaxed">
                           {isApplicableWeek
-                            ? `In Week ${selectedWeek} staan enkel jouw vaste dagen (${fixedDayNames.join(', ') || 'geen'}) aangeduid als beschikbaar. Ben je op een van deze dagen toch verhinderd? Klik bij die dag op 'Afmelden' en sla op!`
-                            : `In Week ${selectedWeek} ben je niet inzetbaar volgens je vaste cyclus (${rec.frequency === 'even_weeks' ? 'enkel even weken' : 'enkel oneven weken'}). Alle dagen staan op niet-beschikbaar.`
+                            ? t(
+                                `In Week ${selectedWeek} staan enkel jouw vaste dagen (${fixedDayNames.join(', ') || 'geen'}) aangeduid als beschikbaar. Ben je op een van deze dagen toch verhinderd? Klik bij die dag op 'Afmelden' en sla op!`,
+                                `In Week ${selectedWeek}, only your fixed days (${fixedDayNames.join(', ') || 'none'}) are marked available. Unavailable on one of these days? Click 'Cancel day' and save!`
+                              )
+                            : t(
+                                `In Week ${selectedWeek} ben je niet inzetbaar volgens je vaste cyclus (${rec.frequency === 'even_weeks' ? 'enkel even weken' : 'enkel oneven weken'}). Alle dagen staan op niet-beschikbaar.`,
+                                `In Week ${selectedWeek}, you are off rotation based on your fixed cycle (${rec.frequency === 'even_weeks' ? 'even weeks only' : 'odd weeks only'}). All days are marked unavailable.`
+                              )
                           }
                         </p>
                       </div>
@@ -3752,7 +4767,7 @@ export default function StaffPortal({
                         onClick={() => setAvailViewMode('recurring')}
                         className="px-3.5 py-2 bg-white hover:bg-blue-50 text-blue-900 border border-blue-300 text-xs font-black uppercase tracking-tight rounded-xl transition shadow-2xs active:scale-95 cursor-pointer flex items-center gap-1.5"
                       >
-                        <span>Vaste Dagen Wijzigen ⚙️</span>
+                        <span>{t('Vaste Dagen Wijzigen ⚙️', 'Edit Fixed Days ⚙️')}</span>
                       </button>
                     </div>
                   </div>
@@ -3766,10 +4781,10 @@ export default function StaffPortal({
                     <span className="text-xl">🔁</span>
                     <div>
                       <h4 className="font-extrabold text-xs text-orange-950 uppercase tracking-tight">
-                        Werk je vaak op vaste dagen of uren ({currentEmployee?.name})?
+                        {t(`Werk je vaak op vaste dagen of uren (${currentEmployee?.name})?`, `Do you often work fixed days or hours (${currentEmployee?.name})?`)}
                       </h4>
                       <p className="text-[11px] text-orange-900 font-medium">
-                        Stel je vaste beschikbaarheid éénmalig in via 'Vaste Beschikbaarheid', zodat deze elke week automatisch terugkeert!
+                        {t("Stel je vaste beschikbaarheid éénmalig in via 'Vaste Beschikbaarheid', zodat deze elke week automatisch terugkeert!", "Set your recurring availability once via 'Recurring Availability' so it automatically carries over every week!")}
                       </p>
                     </div>
                   </div>
@@ -3778,7 +4793,7 @@ export default function StaffPortal({
                     onClick={() => setAvailViewMode('recurring')}
                     className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase tracking-tight rounded-xl transition cursor-pointer shrink-0 shadow-xs"
                   >
-                    <span>Vaste Beschikbaarheid Instellen 🔁</span>
+                    <span>{t('Vaste Beschikbaarheid Instellen 🔁', 'Set Recurring Availability 🔁')}</span>
                   </button>
                 </div>
               )}
@@ -3786,10 +4801,10 @@ export default function StaffPortal({
             <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-1">
               <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
                 <CalendarIcon size={13} className="text-orange-500" />
-                <span>Kies een week (Huidige week + komende 5 weken)</span>
+                <span>{t('Kies een week (Huidige week + komende 5 weken)', 'Choose a week (Current week + next 5 weeks)')}</span>
               </span>
               <span className="text-[11px] text-slate-500">
-                Steeds 6 weken actief beschikbaar
+                {t('Steeds 6 weken actief beschikbaar', 'Always 6 active weeks available')}
               </span>
             </div>
             
@@ -3818,7 +4833,7 @@ export default function StaffPortal({
                         setSelectedWeek(weekNum);
                         setSuccessMsg(null);
                       }}
-                      title="Speciale drukke dagen eind 2026 (Allerheiligen, Kerstmis, Nieuwjaar) - Geef alvast door of je kunt werken!"
+                      title={t('Speciale drukke dagen eind 2026 (Allerheiligen, Kerstmis, Nieuwjaar) - Geef alvast door of je kunt werken!', 'Special busy holidays late 2026 - Let us know early if you can work!')}
                       className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer border ${
                         isSelected
                           ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-white border-amber-400 ring-2 ring-amber-300 shadow-md scale-[1.02]'
@@ -3826,18 +4841,18 @@ export default function StaffPortal({
                       }`}
                     >
                       <Sparkles size={13} className={isSelected ? 'text-amber-200 animate-pulse' : 'text-amber-600'} />
-                      <span>Speciale dagen</span>
+                      <span>{t('Speciale dagen', 'Special days')}</span>
                       {hasFilled ? (
                         <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
                           isSelected ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'
                         }`}>
-                          ✓ Ingevuld
+                          {t('✓ Ingevuld', '✓ Filled')}
                         </span>
                       ) : (
                         <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-black uppercase ${
                           isSelected ? 'bg-white text-orange-700' : 'bg-orange-500 text-white'
                         }`}>
-                          ⚡ Invoeren
+                          {t('⚡ Invoeren', '⚡ Enter')}
                         </span>
                       )}
                     </button>
@@ -3851,7 +4866,7 @@ export default function StaffPortal({
                       setSelectedWeek(weekNum);
                       setSuccessMsg(null);
                     }}
-                    title={`${w.label}: ${w.dateRange} • ${isLockedWeek ? 'Vergrendeld' : 'Open voor invoer'}`}
+                    title={`${getLocalizedWeekLabel(w.weekNumber, lang)}: ${w.dateRange} • ${isLockedWeek ? t('Vergrendeld', 'Locked') : t('Open voor invoer', 'Open for entry')}`}
                     className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer ${
                       isSelected
                         ? 'bg-orange-500 text-white shadow-xs'
@@ -3864,25 +4879,25 @@ export default function StaffPortal({
                         isSelected ? 'bg-amber-300 text-amber-950' : 'bg-rose-100 text-rose-900 border border-rose-200'
                       }`}>
                         <Lock size={8} />
-                        <span>Vast</span>
+                        <span>{t('Vast', 'Locked')}</span>
                       </span>
                     ) : hasAfmeldingInWeek ? (
                       <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold flex items-center gap-0.5 ${
                         isSelected ? 'bg-amber-300 text-amber-950' : 'bg-amber-100 text-amber-900 border border-amber-200'
                       }`}>
-                        <span>✓ Afgemeld</span>
+                        <span>{t('✓ Afgemeld', '✓ Excused')}</span>
                       </span>
                     ) : explicitForWeek ? (
                       <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
                         isSelected ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800'
                       }`}>
-                        ✓ Ingevuld
+                        {t('✓ Ingevuld', '✓ Filled')}
                       </span>
                     ) : (isRecActive && isApplicableWeek) ? (
                       <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
                         isSelected ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-900 border border-blue-200'
                       }`}>
-                        ✓ Vaste shiften
+                        {t('✓ Vaste shiften', '✓ Fixed shifts')}
                       </span>
                     ) : (
                       <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
@@ -3906,17 +4921,17 @@ export default function StaffPortal({
                         ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-300'
                     }`}
-                    title="Vorige weken worden automatisch gearchiveerd"
+                    title={t('Vorige weken worden automatisch gearchiveerd', 'Past weeks are automatically archived')}
                   >
                     <Archive size={12} />
-                    <span>Archief ({staffArchivedWeeks.length})</span>
+                    <span>{t('Archief', 'Archive')} ({staffArchivedWeeks.length})</span>
                     <ChevronDown size={11} className={`transition-transform duration-200 ${showAvailArchiveMenu ? 'rotate-180' : ''}`} />
                   </button>
 
                   {showAvailArchiveMenu && (
                     <div className="absolute left-0 mt-1.5 w-64 bg-white rounded-2xl shadow-xl border-2 border-slate-200 py-1.5 z-40 animate-in fade-in slide-in-from-top-2 duration-150">
                       <div className="px-3 py-1.5 border-b border-slate-100 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                        📦 Vorige Weken (Automatisch Gearchiveerd)
+                        {t('📦 Vorige Weken (Automatisch Gearchiveerd)', '📦 Past Weeks (Auto Archived)')}
                       </div>
                       <div className="max-h-56 overflow-y-auto divide-y divide-slate-50">
                         {staffArchivedWeeks.map(aw => {
@@ -3939,7 +4954,7 @@ export default function StaffPortal({
                                 <div className="text-[10px] text-slate-500 font-semibold">{aw.dateRange}</div>
                               </div>
                               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                                {hasFilledPast ? '✓ Ingevuld' : 'Niet ingevuld'}
+                                {hasFilledPast ? t('✓ Ingevuld', '✓ Filled') : t('Niet ingevuld', 'Not filled')}
                               </span>
                             </button>
                           );
@@ -3966,13 +4981,13 @@ export default function StaffPortal({
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-sm text-rose-950">Invoer van beschikbaarheden is vergrendeld</span>
+                          <span className="font-extrabold text-sm text-rose-950">{t('Invoer van beschikbaarheden is vergrendeld', 'Availability submission is locked')}</span>
                           <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-200 text-rose-900 border border-rose-300">
-                            Gesloten door beheerder
+                            {t('Gesloten door beheerder', 'Closed by manager')}
                           </span>
                         </div>
                         <p className="text-xs text-rose-900 mt-1 leading-relaxed">
-                          {appSettings?.availabilityLockMessage || 'Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder (Hans Stevens). Je kunt je eerdere invoer hieronder bekijken, maar momenteel niet aanpassen.'}
+                          {appSettings?.availabilityLockMessage || t('Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder (Hans Stevens). Je kunt je eerdere invoer hieronder bekijken, maar momenteel niet aanpassen.', 'Submitting availability is currently disabled by the manager (Hans Stevens). You can view your previous submission below, but cannot edit it.')}
                         </p>
                       </div>
                     </div>
@@ -3985,10 +5000,10 @@ export default function StaffPortal({
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2 text-xs text-slate-700">
                     <span className="flex items-center gap-2">
                       <Lock size={14} className="text-slate-500" />
-                      <span>Week {selectedWeek} ligt in het verleden en is gearchiveerd (niet wijzigbaar).</span>
+                      <span>{t(`Week ${selectedWeek} ligt in het verleden en is gearchiveerd (niet wijzigbaar).`, `Week ${selectedWeek} is in the past and archived (read-only).`)}</span>
                     </span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                      Gearchiveerd
+                      {t('Gearchiveerd', 'Archived')}
                     </span>
                   </div>
                 );
@@ -4003,16 +5018,19 @@ export default function StaffPortal({
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-sm text-amber-950">Week {selectedWeek} is vergrendeld voor beschikbaarheden</span>
+                          <span className="font-extrabold text-sm text-amber-950">{t(`Week ${selectedWeek} is vergrendeld voor beschikbaarheden`, `Week ${selectedWeek} is locked for availability`)}</span>
                           <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-200 text-amber-900 border border-amber-300">
-                            Vastgelegd door beheerder
+                            {t('Vastgelegd door beheerder', 'Locked by manager')}
                           </span>
                         </div>
                         <p className="text-xs text-amber-900 mt-1 leading-relaxed">
-                          De beheerder (Hans Stevens) heeft het doorgeven van beschikbaarheden voor Week {selectedWeek} afgesloten. Je ingediende beschikbaarheid is hieronder ter inzage zichtbaar (alleen-lezen).
+                          {t(
+                            `De beheerder (Hans Stevens) heeft het doorgeven van beschikbaarheden voor Week ${selectedWeek} afgesloten. Je ingediende beschikbaarheid is hieronder ter inzage zichtbaar (alleen-lezen).`,
+                            `The manager (Hans Stevens) has closed availability submissions for Week ${selectedWeek}. Your submitted availability is shown below as read-only.`
+                          )}
                         </p>
                         <p className="text-[11px] text-amber-800 font-medium mt-1">
-                          💡 Dringend een shift ruilen of aanpassen? Gebruik het tabblad <strong>Diensten Ruilen</strong> of neem contact op met Hans.
+                          {t('💡 Dringend een shift ruilen of aanpassen? Gebruik het tabblad Diensten Ruilen of neem contact op met Hans.', '💡 Need to swap or change a shift urgently? Use the Swap Shifts tab or contact Hans.')}
                         </p>
                       </div>
                     </div>
@@ -4022,7 +5040,7 @@ export default function StaffPortal({
                       className="px-3.5 py-2 bg-amber-200 hover:bg-amber-300 text-amber-950 font-bold rounded-xl text-xs flex items-center gap-1.5 transition active:scale-95 shrink-0 self-start sm:self-center cursor-pointer border border-amber-300"
                     >
                       <ArrowLeftRight size={13} />
-                      <span>Naar Diensten Ruilen</span>
+                      <span>{t('Naar Diensten Ruilen', 'Go to Shift Swaps')}</span>
                     </button>
                   </div>
                 );
@@ -4032,10 +5050,15 @@ export default function StaffPortal({
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-2 text-xs text-emerald-900">
                   <span className="flex items-center gap-2">
                     <span className="text-emerald-600 font-black">✓</span>
-                    <span><strong>Week {selectedWeek} staat open voor invoer:</strong> Duid per dag aan wanneer je kunt werken en klik onderaan op 'Opslaan & Versturen'.</span>
+                    <span>
+                      {t(
+                        `Week ${selectedWeek} staat open voor invoer: Duid per dag aan wanneer je kunt werken en klik onderaan op 'Opslaan & Versturen'.`,
+                        `Week ${selectedWeek} is open for entry: Mark per day when you can work and click 'Save & Send' below.`
+                      )}
+                    </span>
                   </span>
                   <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 shrink-0 border border-emerald-200">
-                    🟢 Open voor personeel
+                    {t('🟢 Open voor personeel', '🟢 Open for staff')}
                   </span>
                 </div>
               );
@@ -4061,17 +5084,20 @@ export default function StaffPortal({
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-[10px] font-black uppercase tracking-widest text-amber-100 bg-white/20 px-2.5 py-0.5 rounded-full">
-                              Feestdagen & Eindejaar 2026/2027
+                              {t('Feestdagen & Eindejaar 2026/2027', 'Holidays & Year-End 2026/2027')}
                             </span>
                             <span className="bg-white text-orange-700 text-[10px] font-black uppercase px-2 py-0.5 rounded-full shadow-2xs">
-                              In De Molen Formulier
+                              {t('In De Molen Formulier', 'In De Molen Form')}
                             </span>
                           </div>
                           <h3 className="text-sm sm:text-base font-black uppercase tracking-tight text-white mt-1">
-                            Speciale drukke dagen eind 2026
+                            {t('Speciale drukke dagen eind 2026', 'Special busy holidays late 2026')}
                           </h3>
                           <p className="text-xs text-amber-100 font-medium mt-0.5 leading-relaxed">
-                            Geef alvast door of je kunt werken op Allerheiligen, Wapenstilstand, Kerstavond, Kerstmis, Oudejaarsavond en Nieuwjaar en <strong>ZET DIT IN JE AGENDA!</strong>
+                            {t(
+                              'Geef alvast door of je kunt werken op Allerheiligen, Wapenstilstand, Kerstavond, Kerstmis, Oudejaarsavond en Nieuwjaar en ZET DIT IN JE AGENDA!',
+                              'Let us know early if you can work on All Saints Day, Armistice Day, Christmas Eve, Christmas, New Years Eve and New Years Day and MARK YOUR CALENDAR!'
+                            )}
                           </p>
                         </div>
                       </div>
@@ -4080,10 +5106,10 @@ export default function StaffPortal({
                         target="_blank"
                         rel="noopener noreferrer"
                         className="px-3.5 py-2.5 bg-white text-orange-800 hover:bg-orange-50 rounded-xl text-xs font-black uppercase tracking-tight shadow-md transition flex items-center gap-1.5 shrink-0 self-start sm:self-auto cursor-pointer active:scale-95"
-                        title="Bekijk het originele Google Formulier"
+                        title={t('Bekijk het originele Google Formulier', 'View original Google Form')}
                       >
                         <ExternalLink size={13} />
-                        <span>Google Formulier</span>
+                        <span>{t('Google Formulier', 'Google Form')}</span>
                       </a>
                     </div>
                   )}
@@ -4092,45 +5118,47 @@ export default function StaffPortal({
                     <div>
                       <div className="flex items-center gap-2">
                         <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-tight">
-                          {isSpecialDays ? 'Status instellen: Speciale dagen (Eindejaar & Feestdagen)' : `Status instellen voor week ${selectedWeek}`}
+                          {isSpecialDays ? t('Status instellen: Speciale dagen (Eindejaar & Feestdagen)', 'Set status: Special days (Holidays)') : t(`Status instellen voor week ${selectedWeek}`, `Set status for week ${selectedWeek}`)}
                         </h4>
                         {isSelectedLocked ? (
                           <span className="text-[10px] font-black uppercase text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-lg flex items-center gap-1">
-                            <Lock size={11} /> {isSubmissionDisabledByManager ? 'Alleen-lezen (Beheerder Gesloten)' : 'Alleen-lezen (Vastgelegd)'}
+                            <Lock size={11} /> {isSubmissionDisabledByManager ? t('Alleen-lezen (Beheerder Gesloten)', 'Read-only (Closed by Manager)') : t('Alleen-lezen (Vastgelegd)', 'Read-only (Locked)')}
                           </span>
                         ) : (
                           <span className="text-[10px] font-black uppercase text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-lg flex items-center gap-1">
-                            ✓ Open voor invoer
+                            {t('✓ Open voor invoer', '✓ Open for entry')}
                           </span>
                         )}
                       </div>
                       <p className="text-[11px] text-orange-950 font-medium mt-0.5">
                         {isSelectedLocked
                           ? isSubmissionDisabledByManager 
-                            ? '🔒 Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder.'
-                            : '🔒 Beschikbaarheden voor deze week liggen vast en kunnen niet gewijzigd worden.'
+                            ? t('🔒 Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder.', '🔒 Submitting availability is currently disabled by the manager.')
+                            : t('🔒 Beschikbaarheden voor deze week liggen vast en kunnen niet gewijzigd worden.', '🔒 Availability for this week is locked and cannot be edited.')
                           : isSpecialDays
-                            ? 'Duid per feestdag aan of je beschikbaar bent. Kerstavond en Oudejaarsavond sluiten stipt om 17u00!'
-                            : 'Maandag t/m zaterdag zijn we gewoon open • Zon- en feestdagen vanaf 10u00 open.'}
+                            ? t('Duid per feestdag aan of je beschikbaar bent. Kerstavond en Oudejaarsavond sluiten stipt om 17u00!', 'Indicate per holiday if you are available. Christmas Eve and New Years Eve close promptly at 17:00!')
+                            : isKitchenAvailMode
+                              ? t('🍳 Keuken: Duid elke dag aan of je beschikbaar bent of niet en om hoe laat je kan beginnen.', '🍳 Kitchen: Indicate every day whether you are available or not and at what time you can start.')
+                              : t('Maandag t/m zaterdag zijn we gewoon open • Zon- en feestdagen vanaf 10u00 open.', 'Monday to Saturday regular opening hours • Sundays and public holidays open from 10:00.')}
                       </p>
                     </div>
                     {!isSelectedLocked && (
                       <div className="flex gap-2 text-[10px] font-black uppercase">
-                        <span className="flex items-center gap-1 text-emerald-600"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Ja</span>
-                        <span className="flex items-center gap-1 text-rose-600"><span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Nee</span>
+                        <span className="flex items-center gap-1 text-emerald-600"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> {t('Ja', 'Yes')}</span>
+                        <span className="flex items-center gap-1 text-rose-600"><span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> {t('Nee', 'No')}</span>
                       </div>
                     )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-7 gap-4">
-                    {DAYS_OF_WEEK.map((dayName, dayIdx) => {
+                    {DAYS_OF_WEEK.map((_, dayIdx) => {
+                      const dayName = getDayName(dayIdx, lang);
                       const currentVal = tempAvailability[dayIdx] || { status: 'available', notes: '' };
-                      const isSunday = dayIdx === 6;
-                      const specialDayInfo = isSpecialDays ? SPECIAL_DAYS_LIST[dayIdx] : null;
+                      const specialDayInfo = isSpecialDays ? (isEn ? SPECIAL_DAYS_EN[dayIdx] : SPECIAL_DAYS_LIST[dayIdx]) : null;
                       const displayName = specialDayInfo ? specialDayInfo.title : dayName;
-                      const dateBadge = specialDayInfo 
-                        ? specialDayInfo.shortDate 
-                        : getDayDateInfo(selectedWeek, dayIdx).shortDate;
+                      const dateBadge = isSpecialDays && SPECIAL_DAYS_LIST[dayIdx]
+                        ? SPECIAL_DAYS_LIST[dayIdx].shortDate
+                        : getLocalizedDayDateInfo(selectedWeek, dayIdx, lang).shortDate;
 
                       return (
                         <div 
@@ -4163,12 +5191,12 @@ export default function StaffPortal({
                                         </span>
                                         {isFixedDay && (
                                           <span className="inline-block text-[9px] font-black text-blue-900 bg-blue-100 border border-blue-300 px-1.5 py-0.5 rounded-md shadow-2xs">
-                                            🔁 Vaste werkdag
+                                            {t('🔁 Vaste werkdag', '🔁 Fixed workday')}
                                           </span>
                                         )}
                                         {isRecActive && !isFixedDay && (
                                           <span className="inline-block text-[8.5px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded-md">
-                                            Geen vaste dag
+                                            {t('Geen vaste dag', 'Not a fixed day')}
                                           </span>
                                         )}
                                         {specialDayInfo?.closingNote && (
@@ -4181,7 +5209,7 @@ export default function StaffPortal({
                                     <div className="flex items-center gap-1">
                                       {isSelectedLocked && (
                                         <span className="text-[8px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-slate-200">
-                                          <Lock size={8} /> Vast
+                                          <Lock size={8} /> {t('Vast', 'Locked')}
                                         </span>
                                       )}
                                       <span className={`w-2.5 h-2.5 rounded-full ${
@@ -4198,7 +5226,7 @@ export default function StaffPortal({
                                       {currentVal.status === 'available' || currentVal.status === 'preferred' ? (
                                         <div className="space-y-1">
                                           <div className="py-1 px-2 rounded-lg text-[10px] font-black uppercase text-center bg-emerald-500 text-white shadow-2xs">
-                                            ✓ Beschikbaar (Vaste shift)
+                                            {t('✓ Beschikbaar (Vaste shift)', '✓ Available (Fixed shift)')}
                                           </div>
                                           <button
                                             type="button"
@@ -4207,26 +5235,32 @@ export default function StaffPortal({
                                               if (isSelectedLocked) return;
                                               setTempAvailability(prev => ({
                                                 ...prev,
-                                                [dayIdx]: { ...prev[dayIdx], status: 'unavailable', notes: prev[dayIdx]?.notes || 'Afgemeld' }
+                                                [dayIdx]: { ...prev[dayIdx], status: 'unavailable', notes: prev[dayIdx]?.notes || t('Afgemeld', 'Excused') }
                                               }));
-                                              setSuccessMsg(`🚫 Je hebt je afgemeld voor ${dayName} (Week ${selectedWeek}). Klik onderaan op 'Opslaan & Versturen' om te bevestigen.`);
+                                              setSuccessMsg(t(
+                                                `🚫 Je hebt je afgemeld voor ${dayName} (Week ${selectedWeek}). Klik onderaan op 'Opslaan & Versturen' om te bevestigen.`,
+                                                `🚫 You marked yourself unavailable for ${dayName} (Week ${selectedWeek}). Click 'Save & Send' below to confirm.`
+                                              ));
                                             }}
                                             className={`w-full py-1.5 px-2 rounded-lg text-[10px] font-black uppercase transition-all tracking-tight ${
                                               isSelectedLocked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer active:scale-95'
                                             } bg-rose-50 hover:bg-rose-100 text-rose-800 border-2 border-rose-300 shadow-2xs flex items-center justify-center gap-1`}
-                                            title={`Meld je gemakkelijk af als je deze week niet kunt op je vaste ${dayName}`}
+                                            title={t(`Meld je gemakkelijk af als je deze week niet kunt op je vaste ${dayName}`, `Easily opt out if you cannot work your fixed ${dayName} this week`)}
                                           >
-                                            <span>🚫 Afmelden voor deze vaste dag</span>
+                                            <span>{t('🚫 Afmelden voor deze vaste dag', '🚫 Opt out of this fixed day')}</span>
                                           </button>
                                         </div>
                                       ) : (
                                         <div className="space-y-1.5 bg-rose-100/90 border border-rose-300 p-2 rounded-xl text-center">
                                           <div className="text-[10px] font-black uppercase text-rose-950">
-                                            ✕ Afgemeld voor {dayName}
+                                            {t(`✕ Afgemeld voor ${dayName}`, `✕ Opted out for ${dayName}`)}
                                           </div>
                                           {/* Snelkeuze reden */}
                                           <div className="flex flex-wrap gap-1 justify-center">
-                                            {['Examen 📚', 'Ziek 🤒', 'Vakantie 🌴', 'Andere 📝'].map(reason => (
+                                            {(isEn
+                                              ? ['Exam 📚', 'Sick 🤒', 'Holiday 🌴', 'Other 📝']
+                                              : ['Examen 📚', 'Ziek 🤒', 'Vakantie 🌴', 'Andere 📝']
+                                            ).map(reason => (
                                               <button
                                                 key={reason}
                                                 type="button"
@@ -4235,7 +5269,7 @@ export default function StaffPortal({
                                                   if (isSelectedLocked) return;
                                                   setTempAvailability(prev => ({
                                                     ...prev,
-                                                    [dayIdx]: { ...prev[dayIdx], notes: `Afmelding: ${reason}` }
+                                                    [dayIdx]: { ...prev[dayIdx], notes: `${t('Afmelding:', 'Absence:')} ${reason}` }
                                                   }));
                                                 }}
                                                 className={`text-[8px] font-bold px-1.5 py-0.5 rounded border transition cursor-pointer ${
@@ -4258,15 +5292,15 @@ export default function StaffPortal({
                                                 [dayIdx]: {
                                                   ...prev[dayIdx],
                                                   status: recDay.status,
-                                                  startTime: normalizeAvailabilityTime(recDay.startTime) || 'Open',
-                                                  endTime: normalizeAvailabilityTime(recDay.endTime) || 'Sluit',
+                                                  startTime: normalizeAvailabilityTime(recDay.startTime, dayIdx, isSpecialDays) || getOpenOptionLabel(dayIdx, isSpecialDays),
+                                                  endTime: normalizeAvailabilityTime(recDay.endTime, dayIdx, isSpecialDays) || getSluitOptionLabel(dayIdx, isSpecialDays),
                                                   notes: ''
                                                 }
                                               }));
                                             }}
                                             className="w-full py-1 rounded-md text-[9px] font-black uppercase text-emerald-800 bg-white hover:bg-emerald-50 border border-emerald-300 transition active:scale-95 cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
                                           >
-                                            ↩️ Toch beschikbaar zetten
+                                            {t('↩️ Toch beschikbaar zetten', '↩️ Set available again')}
                                           </button>
                                         </div>
                                       )}
@@ -4276,7 +5310,7 @@ export default function StaffPortal({
                                       {currentVal.status === 'unavailable' ? (
                                         <>
                                           <div className="py-1 px-2 rounded-lg text-[9.5px] font-bold text-slate-500 bg-slate-100 border border-slate-200 text-center">
-                                            ✕ Niet-beschikbaar
+                                            {t('✕ Niet-beschikbaar', '✕ Unavailable')}
                                           </div>
                                           <button
                                             type="button"
@@ -4285,18 +5319,23 @@ export default function StaffPortal({
                                               if (isSelectedLocked) return;
                                               setTempAvailability(prev => ({
                                                 ...prev,
-                                                [dayIdx]: { ...prev[dayIdx], status: 'available', startTime: 'Open', endTime: 'Sluit' }
+                                                [dayIdx]: {
+                                                  ...prev[dayIdx],
+                                                  status: 'available',
+                                                  startTime: getOpenOptionLabel(dayIdx, isSpecialDays),
+                                                  endTime: getSluitOptionLabel(dayIdx, isSpecialDays)
+                                                }
                                               }));
                                             }}
                                             className="w-full py-1 px-1.5 rounded-lg text-[9px] font-bold text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 transition cursor-pointer"
                                           >
-                                            + Extra beschikbaar zetten
+                                            {t('+ Extra beschikbaar zetten', '+ Mark extra available')}
                                           </button>
                                         </>
                                       ) : (
                                         <div className="space-y-1">
                                           <div className="py-1 px-2 rounded-lg text-[9.5px] font-black uppercase text-center bg-emerald-500 text-white shadow-2xs">
-                                            ✓ Extra Beschikbaar
+                                            {t('✓ Extra Beschikbaar', '✓ Extra Available')}
                                           </div>
                                           <button
                                             type="button"
@@ -4310,7 +5349,7 @@ export default function StaffPortal({
                                             }}
                                             className="w-full py-1 rounded-lg text-[9px] font-bold text-rose-700 hover:bg-rose-50 border border-rose-200 transition cursor-pointer"
                                           >
-                                            ✕ Terug naar niet-beschikbaar
+                                            {t('✕ Terug naar niet-beschikbaar', '✕ Back to unavailable')}
                                           </button>
                                         </div>
                                       )}
@@ -4333,7 +5372,7 @@ export default function StaffPortal({
                                             : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-200'
                                         }`}
                                       >
-                                        ✓ Beschikbaar
+                                        {t('✓ Beschikbaar', '✓ Available')}
                                       </button>
                                       
                                       <button
@@ -4351,7 +5390,7 @@ export default function StaffPortal({
                                             : 'bg-white text-rose-800 hover:bg-rose-50 border border-rose-200'
                                         }`}
                                       >
-                                        ✕ Niet-beschikbaar
+                                        {t('✕ Niet-beschikbaar', '✕ Unavailable')}
                                       </button>
                                     </div>
                                   )}
@@ -4360,152 +5399,285 @@ export default function StaffPortal({
                             })()}
 
                           {/* Start- and end-time selection */}
-                          {currentVal.status !== 'unavailable' && (
-                            <div className="space-y-1.5 pt-1.5 border-t border-dashed border-slate-200 text-[10px]">
-                              <div className="flex items-center justify-between">
-                                <label className="text-[9px] font-black uppercase text-slate-500 tracking-wider">Uren:</label>
-                                <span className="text-[8.5px] font-black text-orange-950 bg-orange-100/90 border border-orange-200 px-1.5 py-0.5 rounded">
-                                  {currentVal.startTime || 'Open'} - {currentVal.endTime || (specialDayInfo?.closingNote?.includes('17u') ? '17u00' : 'Sluit')}
-                                </span>
-                              </div>
+                          {currentVal.status !== 'unavailable' && (() => {
+                            const defaultOpenLabel = getOpenOptionLabel(dayIdx, isSpecialDays);
+                            const defaultSluitLabel = getSluitOptionLabel(dayIdx, isSpecialDays);
+                            const resolvedStart = normalizeAvailabilityTime(currentVal.startTime, dayIdx, isSpecialDays) || defaultOpenLabel;
+                            const resolvedEnd = normalizeAvailabilityTime(currentVal.endTime, dayIdx, isSpecialDays) || defaultSluitLabel;
+                            const beginOpts = isSpecialDays
+                              ? getSpecialDayBeginTimes(dayIdx, availDepartment)
+                              : getBeginTimes(dayIdx, availDepartment);
+                            const safeBeginOpts = beginOpts.includes(resolvedStart) ? beginOpts : [resolvedStart, ...beginOpts];
+                            const endOpts = isSpecialDays ? getSpecialDayEndTimes(dayIdx, resolvedStart) : getEndTimes(dayIdx, resolvedStart);
+                            const safeEndOpts = endOpts.includes(resolvedEnd) ? endOpts : [resolvedEnd, ...endOpts];
+                            const kitchenChoices = isKitchenAvailMode
+                              ? getKitchenAvailabilityFormChoices(dayIdx, isSpecialDays)
+                              : [];
+                            const isCustomKitchenActive = isKitchenAvailMode && (
+                              customKitchenStartDays[dayIdx] ||
+                              !kitchenChoices.some(c => c.value === resolvedStart)
+                            );
+                            const matchedKitchenChoice = kitchenChoices.find(c => c.value === resolvedStart);
+                            const startDisplayBadge = isKitchenAvailMode && matchedKitchenChoice
+                              ? (isEn ? matchedKitchenChoice.enLabel : matchedKitchenChoice.nlLabel)
+                              : formatShiftTimeDisplay(resolvedStart, lang);
 
-                              {/* Snelkeuze knoppen voor Open, Sluit en Hulpsluit */}
-                              {isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? (
-                                <div className="grid grid-cols-1 gap-1 text-[8.5px]">
-                                  <button
-                                    type="button"
-                                    disabled={isSelectedLocked}
-                                    onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
-                                      ...prev,
-                                      [dayIdx]: { ...prev[dayIdx], startTime: 'Open (10u00)', endTime: '17u00' }
-                                    }))}
-                                    className={`px-1 py-1 rounded-md font-black transition border text-center ${
-                                      isSelectedLocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-                                    } ${
-                                      currentVal.endTime === '17u00'
-                                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                        : 'bg-white hover:bg-rose-50 text-rose-800 border-rose-200'
-                                    }`}
-                                    title="Zaak sluit stipt om 17u00"
-                                  >
-                                    ⚡ Open - 17u00 (Dicht om 17u)
-                                  </button>
+                            return (
+                              <div className="space-y-1.5 pt-1.5 border-t border-dashed border-slate-200 text-[10px]">
+                                <div className="flex items-center justify-between gap-1">
+                                  <label className="text-[9px] font-black uppercase text-slate-500 tracking-wider">
+                                    {isKitchenAvailMode ? t('Beschikbaar:', 'Available:') : t('Uren:', 'Hours:')}
+                                  </label>
+                                  <span className="text-[8.5px] font-black text-orange-950 bg-orange-100/90 border border-orange-200 px-1.5 py-0.5 rounded truncate">
+                                    {isKitchenAvailMode
+                                      ? `${startDisplayBadge}${resolvedEnd && !resolvedEnd.toLowerCase().startsWith('sluit') ? ` → ${formatShiftTimeDisplay(resolvedEnd, lang)}` : ''}`
+                                      : `${formatShiftTimeDisplay(resolvedStart, lang)} - ${formatShiftTimeDisplay(resolvedEnd, lang)}`}
+                                  </span>
                                 </div>
-                              ) : (
-                                <div className="grid grid-cols-2 gap-1 text-[8.5px]">
-                                  <button
-                                    type="button"
-                                    disabled={isSelectedLocked}
-                                    onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
-                                      ...prev,
-                                      [dayIdx]: { 
-                                        ...prev[dayIdx], 
-                                        startTime: isSpecialDays 
-                                          ? (dayIdx === 0 || dayIdx === 1 ? 'Open (10u00)' : 'Open (11u30)')
-                                          : 'Open', 
-                                        endTime: 'Sluit' 
-                                      }
-                                    }))}
-                                    className={`px-1 py-1 rounded-md font-black transition border text-center ${
-                                      isSelectedLocked ? 'cursor-not-allowed opacity-50 ' : 'cursor-pointer '
-                                    }${
-                                      (currentVal.startTime?.includes('Open') || currentVal.startTime === 'Open') && currentVal.endTime === 'Sluit'
-                                        ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
-                                        : 'bg-white hover:bg-orange-50 text-slate-700 border-slate-200'
-                                    }`}
-                                    title="Vanaf opening tot sluiting"
-                                  >
-                                    Open - Sluit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isSelectedLocked}
-                                    onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
-                                      ...prev,
-                                      [dayIdx]: { 
-                                        ...prev[dayIdx], 
-                                        startTime: isSpecialDays 
-                                          ? (dayIdx === 0 || dayIdx === 1 ? 'Open (10u00)' : 'Open (11u30)')
-                                          : 'Open', 
-                                        endTime: 'Hulpsluit' 
-                                      }
-                                    }))}
-                                    className={`px-1 py-1 rounded-md font-black transition border text-center ${
-                                      isSelectedLocked ? 'cursor-not-allowed opacity-50 ' : 'cursor-pointer '
-                                    }${
-                                      (currentVal.startTime?.includes('Open') || currentVal.startTime === 'Open') && currentVal.endTime === 'Hulpsluit'
-                                        ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
-                                        : 'bg-white hover:bg-orange-50 text-slate-700 border-slate-200'
-                                    }`}
-                                    title="Vanaf opening tot hulpsluiting"
-                                  >
-                                    Open - Hulpsluit
-                                  </button>
-                                </div>
-                              )}
 
-                              <div className="grid grid-cols-2 gap-1 bg-orange-50/20 p-1.5 rounded-lg border border-orange-100">
-                                <div>
-                                  <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">Van (Begin)</span>
-                                  <select
-                                    disabled={isSelectedLocked}
-                                    value={currentVal.startTime || (isSpecialDays ? (dayIdx === 0 || dayIdx === 1 || dayIdx === 2 || dayIdx === 4 ? 'Open (10u00)' : 'Open (11u30)') : 'Open')}
-                                    onChange={(e) => {
-                                      if (isSelectedLocked) return;
-                                      const newStart = e.target.value;
-                                      const validEnds = isSpecialDays
-                                        ? getSpecialDayEndTimes(dayIdx, newStart)
-                                        : getEndTimes(dayIdx, newStart);
-                                      let newEnd = currentVal.endTime || (isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? '17u00' : 'Sluit');
-                                      if (!validEnds.includes(newEnd)) {
-                                        newEnd = validEnds[0] || 'Sluit';
-                                      }
-                                      setTempAvailability(prev => ({
+                                {isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? (
+                                  <div className="grid grid-cols-1 gap-1 text-[8.5px]">
+                                    <button
+                                      type="button"
+                                      disabled={isSelectedLocked}
+                                      onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
                                         ...prev,
-                                        [dayIdx]: { ...prev[dayIdx], startTime: newStart, endTime: newEnd }
-                                      }));
-                                    }}
-                                    className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
-                                      isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
-                                    }`}
-                                  >
-                                    {(isSpecialDays ? getSpecialDayBeginTimes(dayIdx) : getBeginTimes(dayIdx)).map(time => (
-                                      <option key={time} value={time}>{time}</option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">Tot (Eind)</span>
-                                  <select
-                                    disabled={isSelectedLocked}
-                                    value={currentVal.endTime || (isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? '17u00' : 'Sluit')}
-                                    onChange={(e) => {
-                                      if (isSelectedLocked) return;
-                                      setTempAvailability(prev => ({
-                                        ...prev,
-                                        [dayIdx]: { ...prev[dayIdx], endTime: e.target.value }
-                                      }));
-                                    }}
-                                    className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
-                                      isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
-                                    }`}
-                                  >
-                                    {(isSpecialDays ? getSpecialDayEndTimes(dayIdx, currentVal.startTime) : getEndTimes(dayIdx, currentVal.startTime || 'Open')).map(time => (
-                                      <option key={time} value={time}>{time}</option>
-                                    ))}
-                                  </select>
-                                </div>
+                                        [dayIdx]: { ...prev[dayIdx], startTime: 'Open (10u00)', endTime: '17u00' }
+                                      }))}
+                                      className={`px-1 py-1 rounded-md font-black transition border text-center ${
+                                        isSelectedLocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                                      } ${
+                                        resolvedEnd === '17u00'
+                                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                          : 'bg-white hover:bg-rose-50 text-rose-800 border-rose-200'
+                                      }`}
+                                      title={t('Zaak sluit stipt om 17u00', 'Venue closes promptly at 17:00')}
+                                    >
+                                      {t('⚡ Open - 17u00 (Dicht om 17u)', '⚡ Open - 17:00 (Closes at 17:00)')}
+                                    </button>
+                                  </div>
+                                ) : isKitchenAvailMode ? (
+                                  <div className="space-y-1.5">
+                                    <div className="text-[9px] font-bold text-amber-900">
+                                      {t('Ik ben beschikbaar...', "I'm available...")}
+                                    </div>
+                                    <div className="flex flex-col gap-1">
+                                      {kitchenChoices.map(choice => {
+                                        const isSelected = !customKitchenStartDays[dayIdx] && resolvedStart === choice.value;
+                                        return (
+                                          <button
+                                            key={choice.value}
+                                            type="button"
+                                            disabled={isSelectedLocked}
+                                            onClick={() => {
+                                              if (isSelectedLocked) return;
+                                              setCustomKitchenStartDays(prev => ({ ...prev, [dayIdx]: false }));
+                                              const validEnds = isSpecialDays
+                                                ? getSpecialDayEndTimes(dayIdx, choice.value)
+                                                : getEndTimes(dayIdx, choice.value);
+                                              let newEnd = resolvedEnd || defaultSluitLabel;
+                                              if (!validEnds.includes(newEnd)) {
+                                                newEnd = validEnds[0] || defaultSluitLabel;
+                                              }
+                                              setTempAvailability(prev => ({
+                                                ...prev,
+                                                [dayIdx]: {
+                                                  ...prev[dayIdx],
+                                                  startTime: choice.value,
+                                                  endTime: newEnd
+                                                }
+                                              }));
+                                            }}
+                                            className={`w-full text-left px-2 py-1.5 rounded-lg text-[10px] font-bold border transition flex items-center gap-1.5 ${
+                                              isSelectedLocked ? 'cursor-not-allowed opacity-60 ' : 'cursor-pointer '
+                                            }${
+                                              isSelected
+                                                ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                                                : 'bg-white hover:bg-amber-50 text-slate-700 border-slate-200'
+                                            }`}
+                                          >
+                                            <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${isSelected ? 'bg-white border-white' : 'border-slate-400'}`} />
+                                            <span className="truncate">{isEn ? choice.enLabel : choice.nlLabel}</span>
+                                          </button>
+                                        );
+                                      })}
+
+                                      {/* "Anders / Other" custom start time option */}
+                                      <button
+                                        type="button"
+                                        disabled={isSelectedLocked}
+                                        onClick={() => {
+                                          if (isSelectedLocked) return;
+                                          setCustomKitchenStartDays(prev => ({ ...prev, [dayIdx]: true }));
+                                        }}
+                                        className={`w-full text-left px-2 py-1.5 rounded-lg text-[10px] font-bold border transition flex items-center gap-1.5 ${
+                                          isSelectedLocked ? 'cursor-not-allowed opacity-60 ' : 'cursor-pointer '
+                                        }${
+                                          isCustomKitchenActive
+                                            ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                                            : 'bg-white hover:bg-amber-50 text-slate-700 border-slate-200'
+                                        }`}
+                                      >
+                                        <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${isCustomKitchenActive ? 'bg-white border-white' : 'border-slate-400'}`} />
+                                        <span>{t('Anders...', 'Other...')}</span>
+                                      </button>
+
+                                      {isCustomKitchenActive && (
+                                        <input
+                                          type="text"
+                                          disabled={isSelectedLocked}
+                                          value={currentVal.startTime || ''}
+                                          onChange={(e) => {
+                                            if (isSelectedLocked) return;
+                                            const val = e.target.value;
+                                            setTempAvailability(prev => ({
+                                              ...prev,
+                                              [dayIdx]: { ...prev[dayIdx], startTime: val }
+                                            }));
+                                          }}
+                                          placeholder={t('bv. vanaf 15u00, 17u30...', 'e.g. from 15:00, 17:30...')}
+                                          className="w-full bg-white border border-amber-300 rounded-lg px-2 py-1 text-[10px] font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                                        />
+                                      )}
+                                    </div>
+
+                                    {/* Optional End time selector */}
+                                    <div className="bg-orange-50/20 p-1.5 rounded-lg border border-orange-100">
+                                      <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot (Eind - optioneel)', 'To (End - optional)')}</span>
+                                      <select
+                                        disabled={isSelectedLocked}
+                                        value={resolvedEnd}
+                                        onChange={(e) => {
+                                          if (isSelectedLocked) return;
+                                          setTempAvailability(prev => ({
+                                            ...prev,
+                                            [dayIdx]: { ...prev[dayIdx], endTime: e.target.value }
+                                          }));
+                                        }}
+                                        className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
+                                          isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
+                                        }`}
+                                      >
+                                        {safeEndOpts.map(time => (
+                                          <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="grid grid-cols-2 gap-1 text-[8.5px]">
+                                      <button
+                                        type="button"
+                                        disabled={isSelectedLocked}
+                                        onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
+                                          ...prev,
+                                          [dayIdx]: { 
+                                            ...prev[dayIdx], 
+                                            startTime: defaultOpenLabel, 
+                                            endTime: defaultSluitLabel 
+                                          }
+                                        }))}
+                                        className={`px-1 py-1 rounded-md font-black transition border text-center ${
+                                          isSelectedLocked ? 'cursor-not-allowed opacity-50 ' : 'cursor-pointer '
+                                        }${
+                                          resolvedStart.toLowerCase().startsWith('open') && resolvedEnd.toLowerCase().startsWith('sluit')
+                                            ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                                            : 'bg-white hover:bg-orange-50 text-slate-700 border-slate-200'
+                                        }`}
+                                        title={`${t('Vanaf', 'From')} ${formatShiftTimeDisplay(defaultOpenLabel, lang)} ${t('tot', 'to')} ${formatShiftTimeDisplay(defaultSluitLabel, lang)}`}
+                                      >
+                                        {t('Open - Sluit', 'Open - Close')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isSelectedLocked}
+                                        onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
+                                          ...prev,
+                                          [dayIdx]: { 
+                                            ...prev[dayIdx], 
+                                            startTime: defaultOpenLabel, 
+                                            endTime: 'Hulpsluit' 
+                                          }
+                                        }))}
+                                        className={`px-1 py-1 rounded-md font-black transition border text-center ${
+                                          isSelectedLocked ? 'cursor-not-allowed opacity-50 ' : 'cursor-pointer '
+                                        }${
+                                          resolvedStart.toLowerCase().startsWith('open') && resolvedEnd === 'Hulpsluit'
+                                            ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                                            : 'bg-white hover:bg-orange-50 text-slate-700 border-slate-200'
+                                        }`}
+                                        title={`${t('Vanaf', 'From')} ${formatShiftTimeDisplay(defaultOpenLabel, lang)} ${t('tot hulpsluiting (0u00)', 'to pre-close (00:00)')}`}
+                                      >
+                                        {t('Open - Hulpsluit', 'Open - Pre-close')}
+                                      </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-1 bg-orange-50/20 p-1.5 rounded-lg border border-orange-100">
+                                      <div>
+                                        <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Van (Begin)', 'From (Start)')}</span>
+                                        <select
+                                          disabled={isSelectedLocked}
+                                          value={resolvedStart}
+                                          onChange={(e) => {
+                                            if (isSelectedLocked) return;
+                                            const newStart = e.target.value;
+                                            const validEnds = isSpecialDays
+                                              ? getSpecialDayEndTimes(dayIdx, newStart)
+                                              : getEndTimes(dayIdx, newStart);
+                                            let newEnd = resolvedEnd || defaultSluitLabel;
+                                            if (!validEnds.includes(newEnd)) {
+                                              newEnd = validEnds[0] || defaultSluitLabel;
+                                            }
+                                            setTempAvailability(prev => ({
+                                              ...prev,
+                                              [dayIdx]: { ...prev[dayIdx], startTime: newStart, endTime: newEnd }
+                                            }));
+                                          }}
+                                          className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
+                                            isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
+                                          }`}
+                                        >
+                                          {safeBeginOpts.map(time => (
+                                            <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot (Eind)', 'To (End)')}</span>
+                                        <select
+                                          disabled={isSelectedLocked}
+                                          value={resolvedEnd}
+                                          onChange={(e) => {
+                                            if (isSelectedLocked) return;
+                                            setTempAvailability(prev => ({
+                                              ...prev,
+                                              [dayIdx]: { ...prev[dayIdx], endTime: e.target.value }
+                                            }));
+                                          }}
+                                          className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
+                                            isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
+                                          }`}
+                                        >
+                                          {safeEndOpts.map(time => (
+                                            <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </div>
+                                  </>
+                                )}
                               </div>
-                            </div>
-                          )}
+                            );
+                          })()}
 
                           {/* Short notes input */}
                           <div className="space-y-1 pt-2 border-t border-dashed border-slate-200">
-                            <label className="text-[9px] font-black uppercase text-slate-500 tracking-wider">Toelichting:</label>
+                            <label className="text-[9px] font-black uppercase text-slate-500 tracking-wider">{t('Toelichting:', 'Note:')}</label>
                             <input
                               type="text"
                               disabled={isSelectedLocked}
-                              placeholder={isSelectedLocked ? '(Vergrendeld)' : (isSpecialDays ? 'bijv. kan tot 21u, familiefeest...' : 'bijv. studie, gezin...')}
+                              placeholder={isSelectedLocked ? t('(Vergrendeld)', '(Locked)') : (isSpecialDays ? t('bijv. kan tot 21u, familiefeest...', 'e.g. available until 21:00, family party...') : t('bijv. studie, gezin...', 'e.g. classes, family...'))}
                               value={currentVal.notes}
                               onChange={(e) => !isSelectedLocked && setTempAvailability(prev => ({
                                 ...prev,
@@ -4530,9 +5702,9 @@ export default function StaffPortal({
                         <Lock size={16} className="text-amber-600 shrink-0" />
                         <span>
                           {isSubmissionDisabledByManager ? (
-                            <span>Het doorgeven van beschikbaarheden is momenteel <strong>uitgeschakeld door de beheerder</strong>.</span>
+                            <span>{t('Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder.', 'Availability submission is currently disabled by the manager.')}</span>
                           ) : (
-                            <span>Beschikbaarheden voor <strong>Week {selectedWeek}</strong> liggen vast en kunnen niet meer gewijzigd worden.</span>
+                            <span>{t(`Beschikbaarheden voor Week ${selectedWeek} liggen vast en kunnen niet meer gewijzigd worden.`, `Availability for Week ${selectedWeek} is locked and can no longer be edited.`)}</span>
                           )}
                         </span>
                       </div>
@@ -4543,7 +5715,7 @@ export default function StaffPortal({
                           className="px-4 py-2.5 bg-orange-100 hover:bg-orange-200 text-orange-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition active:scale-95 cursor-pointer border border-orange-200"
                         >
                           <ArrowLeftRight size={13} />
-                          <span>Naar Diensten Ruilen</span>
+                          <span>{t('Naar Diensten Ruilen', 'Go to Shift Swaps')}</span>
                         </button>
                         <button
                           type="button"
@@ -4553,7 +5725,7 @@ export default function StaffPortal({
                           }}
                           className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-md"
                         >
-                          <span>Naar Week {CURRENT_WEEK_NUMBER + 2} (Open voor invoer) →</span>
+                          <span>{t(`Naar Week ${CURRENT_WEEK_NUMBER + 2} (Open voor invoer) →`, `Go to Week ${CURRENT_WEEK_NUMBER + 2} (Open) →`)}</span>
                         </button>
                       </div>
                     </div>
@@ -4561,7 +5733,7 @@ export default function StaffPortal({
                     <div className="flex flex-col sm:flex-row items-center justify-between pt-4 border-t border-orange-50 gap-4">
                       <p className="text-[11px] text-slate-500 flex items-center gap-1">
                         <Check size={14} className="text-emerald-500" />
-                        <span>Klik hiernaast om deze beschikbaarheden live door te geven aan het beheerderpaneel.</span>
+                        <span>{t('Klik hiernaast om deze beschikbaarheden live door te geven aan het beheerderpaneel.', 'Click the button to send your availability straight to the manager dashboard.')}</span>
                       </p>
                       
                       <button
@@ -4569,7 +5741,7 @@ export default function StaffPortal({
                         onClick={handleSaveAvailability}
                         className="w-full sm:w-auto px-8 py-3 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-lg transition active:scale-95 text-center flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <span>Opslaan & Versturen →</span>
+                        <span>{t('Opslaan & Versturen →', 'Save & Send →')}</span>
                       </button>
                     </div>
                   )}
@@ -4590,10 +5762,10 @@ export default function StaffPortal({
             <div>
               <h3 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                 <Users size={16} className="text-orange-500 shrink-0" />
-                <span>Collega's</span>
+                <span>{isKitchenMode ? t('Keukencollega\'s', 'Kitchen Colleagues') : t('Collega\'s', 'Colleagues')}</span>
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Klik op een collega voor contactgegevens (telefoon en Facebook).
+                {t('Klik op een collega voor contactgegevens (telefoon en Facebook).', 'Click on a colleague for contact details (phone and Facebook).')}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
@@ -4604,7 +5776,7 @@ export default function StaffPortal({
                 className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 active:scale-95 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Plus size={13} className="stroke-[3]" />
-                <span>Nieuwe medewerker toevoegen</span>
+                <span>{t('Nieuwe medewerker toevoegen', 'Add new colleague')}</span>
               </button>
               <button
                 id="staff-colleagues-edit-profile-btn"
@@ -4613,7 +5785,7 @@ export default function StaffPortal({
                 className="px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
               >
                 <Edit3 size={12} />
-                <span>Mijn contactgegevens wijzigen</span>
+                <span>{t('Mijn contactgegevens wijzigen', 'Edit my contact details')}</span>
               </button>
             </div>
           </div>
@@ -4627,7 +5799,7 @@ export default function StaffPortal({
                 type="text"
                 value={colleagueSearchQuery}
                 onChange={(e) => setColleagueSearchQuery(e.target.value)}
-                placeholder="Zoek een collega op naam..."
+                placeholder={t('Zoek een collega op naam...', 'Search colleague by name...')}
                 className="w-full pl-9 pr-8 py-2.5 bg-white border-2 border-orange-100 rounded-2xl text-xs font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-orange-500 transition shadow-sm"
               />
               {colleagueSearchQuery && (
@@ -4643,14 +5815,14 @@ export default function StaffPortal({
 
             <div className="flex items-center gap-2 text-xs font-bold text-slate-500 shrink-0">
               <span className="bg-orange-50 text-orange-900 border border-orange-200 px-3 py-1.5 rounded-xl font-black uppercase text-[11px]">
-                {employees.length} Collega's
+                {scopedColleagues.length} {t("Collega's", 'Colleagues')}
               </span>
             </div>
           </div>
 
-          {/* Colleague Cards Grid - ONLY shows Name & Department (No Level/Niveau/Statuut!) */}
+          {/* Colleague Cards Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-left">
-            {sortEmployeesByFirstName(deduplicateEmployees(employees)
+            {sortEmployeesByFirstName(deduplicateEmployees(scopedColleagues)
               .filter(emp => {
                 const matchesSearch = emp.name.toLowerCase().includes(colleagueSearchQuery.toLowerCase());
                 const matchesDept = colleagueDeptFilter === 'all' || emp.department === colleagueDeptFilter;
@@ -4685,18 +5857,18 @@ export default function StaffPortal({
                           </h4>
                           {isMe && (
                             <span className="text-[9px] px-1.5 py-0.2 bg-orange-100 text-orange-800 font-black rounded-md uppercase shrink-0">
-                              Jij
+                              {t('Jij', 'You')}
                             </span>
                           )}
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">
-                            {emp.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                            {getDeptLabel(emp.department, lang, true)}
                           </span>
                           <span className="text-slate-300">•</span>
                           <span className="text-[10px] font-bold text-orange-600 flex items-center gap-0.5">
                             <Phone size={10} />
-                            <span>Contact & Facebook</span>
+                            <span>{t('Contact & Facebook', 'Contact & Facebook')}</span>
                           </span>
                         </div>
                       </div>
@@ -4710,19 +5882,19 @@ export default function StaffPortal({
               })}
           </div>
 
-          {employees.filter(emp => {
+          {scopedColleagues.filter(emp => {
             const matchesSearch = emp.name.toLowerCase().includes(colleagueSearchQuery.toLowerCase());
             const matchesDept = colleagueDeptFilter === 'all' || emp.department === colleagueDeptFilter;
             return matchesSearch && matchesDept;
           }).length === 0 && (
             <div className="bg-white rounded-3xl p-8 text-center border-2 border-dashed border-orange-200">
-              <p className="text-xs font-bold text-slate-600">Geen collega's gevonden voor "{colleagueSearchQuery}".</p>
+              <p className="text-xs font-bold text-slate-600">{t(`Geen collega's gevonden voor "${colleagueSearchQuery}".`, `No colleagues found for "${colleagueSearchQuery}".`)}</p>
               <button
                 type="button"
                 onClick={() => { setColleagueSearchQuery(''); setColleagueDeptFilter('all'); }}
                 className="mt-3 px-3 py-1.5 bg-orange-500 text-white rounded-xl text-xs font-bold hover:bg-orange-600 transition"
               >
-                Filters wissen
+                {t('Filters wissen', 'Clear filters')}
               </button>
             </div>
           )}
@@ -4745,7 +5917,7 @@ export default function StaffPortal({
         </div>
       )}
 
-      {/* MODAL: COLLEAGUE CONTACT DETAILS ("BIJ DOORKLIKKEN TELEFOONNUMMER OF LINK NAAR FACEBOOK") */}
+      {/* MODAL: COLLEAGUE CONTACT DETAILS */}
       {selectedColleagueForModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs font-sans">
           <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border-2 border-orange-100 max-w-md w-full overflow-hidden max-h-[92dvh] overflow-y-auto animate-in fade-in duration-200 text-left">
@@ -4774,11 +5946,11 @@ export default function StaffPortal({
                   <h3 className="text-lg font-black tracking-tight">{selectedColleagueForModal.name}</h3>
                   <div className="flex items-center gap-2 mt-1">
                     <span className="text-[10px] font-bold bg-white/25 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                      {selectedColleagueForModal.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                      {getDeptLabel(selectedColleagueForModal.department, lang, true)}
                     </span>
                     {selectedColleagueForModal.id === currentEmployee?.id && (
                       <span className="text-[10px] font-black bg-white text-orange-700 px-2 py-0.5 rounded-full uppercase">
-                        Jouw Profiel
+                        {t('Jouw Profiel', 'Your Profile')}
                       </span>
                     )}
                   </div>
@@ -4800,7 +5972,7 @@ export default function StaffPortal({
                     className="text-xs font-bold text-orange-600 hover:text-orange-700 flex items-center gap-1.5 cursor-pointer bg-orange-50 px-3 py-1.5 rounded-xl border border-orange-200 transition hover:bg-orange-100"
                   >
                     <Edit3 size={13} />
-                    <span>✏️ Mijn gegevens bewerken (naam, GSM, Facebook)</span>
+                    <span>{t('✏️ Mijn gegevens bewerken (naam, GSM, Facebook)', '✏️ Edit my details (name, phone, Facebook)')}</span>
                   </button>
                 </div>
               )}
@@ -4810,17 +5982,17 @@ export default function StaffPortal({
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                         <Phone size={13} className="text-orange-500" />
-                        <span>Telefoonnummer (GSM)</span>
+                        <span>{t('Telefoonnummer (GSM)', 'Phone number (Mobile)')}</span>
                       </span>
                       {selectedColleagueForModal.phone && (
                         <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                          Beschikbaar
+                          {t('Beschikbaar', 'Available')}
                         </span>
                       )}
                     </div>
 
                     <div className="text-base font-extrabold text-slate-800 tracking-wide">
-                      {selectedColleagueForModal.phone || 'Geen telefoonnummer ingesteld'}
+                      {selectedColleagueForModal.phone || t('Geen telefoonnummer ingesteld', 'No phone number set')}
                     </div>
 
                     {selectedColleagueForModal.phone && (
@@ -4830,7 +6002,7 @@ export default function StaffPortal({
                           className="flex items-center justify-center gap-1.5 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
                         >
                           <PhoneCall size={14} />
-                          <span>Direct Bellen</span>
+                          <span>{t('Direct Bellen', 'Call Now')}</span>
                         </a>
                         <a
                           href={`https://wa.me/${formatPhoneForWhatsApp(selectedColleagueForModal.phone)}`}
@@ -4850,11 +6022,11 @@ export default function StaffPortal({
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-black uppercase tracking-wider text-[#1877F2] flex items-center gap-1.5">
                         <Facebook size={14} />
-                        <span>Facebook Profiel</span>
+                        <span>{t('Facebook Profiel', 'Facebook Profile')}</span>
                       </span>
                       {selectedColleagueForModal.facebookUrl && (
                         <span className="text-[10px] font-bold text-[#1877F2] bg-[#1877F2]/10 px-2 py-0.5 rounded-full">
-                          Gekoppeld
+                          {t('Gekoppeld', 'Linked')}
                         </span>
                       )}
                     </div>
@@ -4889,7 +6061,7 @@ export default function StaffPortal({
                     ) : (
                       <div className="space-y-2">
                         <p className="text-xs text-slate-500">
-                          Geen directe Facebook-link opgegeven door deze collega.
+                          {t('Geen directe Facebook-link opgegeven door deze collega.', 'No direct Facebook link provided by this colleague.')}
                         </p>
                         <a
                           href={`https://www.facebook.com/search/top?q=${encodeURIComponent(selectedColleagueForModal.name)}`}
@@ -4898,7 +6070,7 @@ export default function StaffPortal({
                           className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-white hover:bg-blue-50 text-[#1877F2] border border-[#1877F2]/30 rounded-xl text-xs font-bold transition cursor-pointer"
                         >
                           <Search size={13} />
-                          <span>Zoek "{selectedColleagueForModal.name}" op Facebook</span>
+                          <span>{t(`Zoek "${selectedColleagueForModal.name}" op Facebook`, `Find "${selectedColleagueForModal.name}" on Facebook`)}</span>
                           <ExternalLink size={12} />
                         </a>
                       </div>
@@ -4911,7 +6083,7 @@ export default function StaffPortal({
                 onClick={() => setSelectedColleagueForModal(null)}
                 className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
               >
-                Sluiten
+                {t('Sluiten', 'Close')}
               </button>
             </div>
           </div>
@@ -4928,26 +6100,35 @@ export default function StaffPortal({
               </div>
               <div>
                 <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">
-                  Graag op tijd doorgeven ;-)
+                  {t('Graag op tijd doorgeven ;-)', 'Please submit on time ;-)')}
                 </h3>
                 <p className="text-[11px] text-amber-700 font-bold">
-                  Herinnering: Beschikbaarheid tijdig indienen • Week {lateNoticeWeek}
+                  {t(`Herinnering: Beschikbaarheid tijdig indienen • Week ${lateNoticeWeek}`, `Reminder: Submit availability early • Week ${lateNoticeWeek}`)}
                 </p>
               </div>
             </div>
 
             <div className="space-y-3 bg-amber-50/80 rounded-2xl p-4 border border-amber-200 text-slate-700 text-xs leading-relaxed">
               <p className="font-bold text-slate-900">
-                Hoi {currentEmployee.name}! 👋
+                {t(`Hoi ${currentEmployee.name}! 👋`, `Hi ${currentEmployee.name}! 👋`)}
               </p>
               <p>
-                Je beschikbaarheid voor <strong>Week {lateNoticeWeek}</strong> is zojuist alsnog veilig opgeslagen en doorgestuurd naar beheerder Hans.
+                {t(
+                  `Je beschikbaarheid voor Week ${lateNoticeWeek} is zojuist alsnog veilig opgeslagen en doorgestuurd naar beheerder Hans.`,
+                  `Your availability for Week ${lateNoticeWeek} has still been safely saved and forwarded to manager Hans.`
+                )}
               </p>
               <div className="font-bold text-amber-950 bg-amber-100/90 p-3 rounded-xl border border-amber-300">
-                Mag we je wel vriendelijk vragen om je beschikbaarheden voortaan <u>minstens 2 weken voor aanvang</u> van het weekrooster door te geven? ;-)
+                {t(
+                  'Mag we je wel vriendelijk vragen om je beschikbaarheden voortaan minstens 2 weken voor aanvang van het weekrooster door te geven? ;-)',
+                  'Could we kindly ask you to submit your availability at least 2 weeks in advance from now on? ;-)'
+                )}
               </div>
               <p className="text-slate-600">
-                Zo heeft Hans voldoende tijd om het werkschema tijdig en evenwichtig klaar te maken voor het hele team van In De Molen. Bedankt voor je begrip en hulp!
+                {t(
+                  'Zo heeft Hans voldoende tijd om het werkschema tijdig en evenwichtig klaar te maken voor het hele team van In De Molen. Bedankt voor je begrip en hulp!',
+                  'This gives Hans enough time to prepare a balanced schedule for the whole In De Molen team. Thanks for understanding!'
+                )}
               </p>
             </div>
 
@@ -4957,14 +6138,14 @@ export default function StaffPortal({
                 onClick={() => setShowLateNoticeModal(false)}
                 className="w-full px-6 py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-lg transition active:scale-95 cursor-pointer flex items-center justify-center gap-2"
               >
-                <span>Begrepen, zal ik doen! 👍 ;-)</span>
+                <span>{t('Begrepen, zal ik doen! 👍 ;-)', 'Got it, will do! 👍 ;-)')}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Staff Calendar Integration Modal (Google, Apple, Outlook & Universal) */}
+      {/* Staff Calendar Integration Modal */}
       {showCalendarModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn text-left">
           <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full shadow-2xl border-2 border-indigo-200 overflow-hidden my-0 sm:my-4 space-y-0 flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
@@ -4978,7 +6159,7 @@ export default function StaffPortal({
                   setCalendarTargetShift(null);
                 }}
                 className="absolute top-4 right-4 p-2 bg-white/20 hover:bg-white/30 text-white rounded-full transition cursor-pointer"
-                title="Sluiten"
+                title={t('Sluiten', 'Close')}
               >
                 <X size={18} />
               </button>
@@ -4989,10 +6170,10 @@ export default function StaffPortal({
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase tracking-widest text-sky-200">
-                    Agenda Synchronisatie • In De Molen
+                    {t('Agenda Synchronisatie • In De Molen', 'Calendar Sync • In De Molen')}
                   </span>
                   <h3 className="text-lg font-black uppercase tracking-tight">
-                    {calendarTargetShift ? 'Dienst Toevoegen aan Agenda' : `Week ${selectedWeek} in je Agenda`}
+                    {calendarTargetShift ? t('Dienst Toevoegen aan Agenda', 'Add Shift to Calendar') : t(`Week ${selectedWeek} in je Agenda`, `Week ${selectedWeek} in Your Calendar`)}
                   </h3>
                 </div>
               </div>
@@ -5000,15 +6181,18 @@ export default function StaffPortal({
               {calendarTargetShift ? (
                 <div className="mt-2.5 bg-white/15 backdrop-blur-xs rounded-xl px-3 py-2 text-xs flex items-center justify-between border border-white/20">
                   <span className="font-bold">
-                    {DAYS_OF_WEEK[calendarTargetShift.day]}: {calendarTargetShift.startTime} - {calendarTargetShift.endTime}
+                    {getDayName(calendarTargetShift.day, lang)}: {formatShiftTimeDisplay(calendarTargetShift.startTime, lang)} - {formatShiftTimeDisplay(calendarTargetShift.endTime, lang)}
                   </span>
                   <span className="text-[10px] font-black uppercase tracking-tight bg-white/30 px-2 py-0.5 rounded-md">
-                    {(calendarTargetShift.department || currentEmployee.department) === 'keuken' ? 'Keuken' : 'Zaal'}
+                    {getDeptLabel(calendarTargetShift.department || currentEmployee.department, lang, false)}
                   </span>
                 </div>
               ) : (
                 <p className="text-xs text-sky-100 mt-2 font-medium">
-                  Kies je agenda (Google, Apple of Outlook) om jouw <strong>{personalShifts.length} diensten</strong> direct toe te voegen met automatische herinneringen.
+                  {t(
+                    `Kies je agenda (Google, Apple of Outlook) om jouw ${personalShifts.length} diensten direct toe te voegen met automatische herinneringen.`,
+                    `Choose your calendar (Google, Apple or Outlook) to add your ${personalShifts.length} shifts with automatic reminders.`
+                  )}
                 </p>
               )}
             </div>
@@ -5035,7 +6219,7 @@ export default function StaffPortal({
                     : 'text-slate-600 hover:bg-slate-200/60'
                 }`}
               >
-                <span>🍏 Apple Agenda</span>
+                <span>{t('🍏 Apple Agenda', '🍏 Apple Calendar')}</span>
               </button>
               <button
                 type="button"
@@ -5053,73 +6237,73 @@ export default function StaffPortal({
             {/* Modal Body */}
             <div className="p-5 overflow-y-auto space-y-4 text-xs text-slate-700">
               
-              {/* GOOGLE AGENDAL PANEL */}
+              {/* GOOGLE CALENDAR PANEL */}
               {calendarTypeTab === 'google' && (
                 <div className="space-y-4">
                   <div className="bg-red-50 border border-red-200 rounded-2xl p-4 space-y-2">
                     <div className="flex items-center justify-between text-red-900 font-extrabold text-sm">
                       <span className="flex items-center gap-1.5">
-                        <span className="text-base">🔴</span> Google Agenda (Gmail & Android)
+                        <span className="text-base">🔴</span> {t('Google Agenda (Gmail & Android)', 'Google Calendar (Gmail & Android)')}
                       </span>
                       <span className="text-[10px] bg-red-100 px-2 py-0.5 rounded-full border border-red-200 font-bold">
                         calendar.google.com
                       </span>
                     </div>
                     <p className="text-xs text-red-800 leading-relaxed font-medium">
-                      Google Agenda ondersteunt zowel directe synchronisatie via de browser als import via een iCal-bestand.
+                      {t('Google Agenda ondersteunt zowel directe synchronisatie via de browser als import via een iCal-bestand.', 'Google Calendar supports both direct browser sync and importing via an iCal (.ics) file.')}
                     </p>
                   </div>
 
                   {calendarTargetShift ? (
                     <div className="space-y-3">
                       <a
-                        href={generateGoogleCalendarUrl(currentEmployee, calendarTargetShift, selectedWeek)}
+                        href={generateGoogleCalendarUrl(currentEmployee, calendarTargetShift, selectedWeek, lang)}
                         target="_blank"
                         rel="noreferrer"
                         className="w-full py-3.5 px-4 bg-red-600 hover:bg-red-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                       >
                         <ExternalLink size={15} />
-                        <span>Sla deze Dienst Direct Op in Google Agenda ↗</span>
+                        <span>{t('Sla deze Dienst Direct Op in Google Agenda ↗', 'Save this Shift Directly to Google Calendar ↗')}</span>
                       </a>
 
                       <button
                         type="button"
-                        onClick={() => exportEmployeeToGoogleCalendarICS(currentEmployee, [calendarTargetShift], selectedWeek)}
+                        onClick={() => exportEmployeeToGoogleCalendarICS(currentEmployee, [calendarTargetShift], selectedWeek, lang)}
                         className="w-full py-2.5 px-3 bg-white hover:bg-red-50 text-red-700 border border-red-200 rounded-xl font-bold transition flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <Download size={14} />
-                        <span>Download Dienst als .ics bestand</span>
+                        <span>{t('Download Dienst als .ics bestand', 'Download Shift as .ics file')}</span>
                       </button>
                     </div>
                   ) : (
                     <div className="space-y-3">
                       <button
                         type="button"
-                        onClick={() => exportEmployeeToGoogleCalendarICS(currentEmployee, personalShifts, selectedWeek)}
+                        onClick={() => exportEmployeeToGoogleCalendarICS(currentEmployee, personalShifts, selectedWeek, lang)}
                         className="w-full py-3.5 px-4 bg-red-600 hover:bg-red-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                       >
                         <Download size={16} />
-                        <span>Download Volledig Weekrooster voor Google Agenda (.ics)</span>
+                        <span>{t('Download Volledig Weekrooster voor Google Agenda (.ics)', 'Download Full Weekly Schedule for Google Calendar (.ics)')}</span>
                       </button>
 
                       {personalShifts.length > 0 && (
                         <div className="border border-slate-200 rounded-2xl p-3 space-y-2 bg-slate-50">
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                            Of voeg direct per dienst toe met 1 klik:
+                            {t('Of voeg direct per dienst toe met 1 klik:', 'Or add each shift individually with 1 click:')}
                           </span>
                           <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                             {personalShifts.map((sh) => (
                               <div key={sh.id} className="bg-white p-2 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
                                 <span className="font-bold text-slate-800">
-                                  {DAYS_OF_WEEK[sh.day]}: {sh.startTime} - {sh.endTime}
+                                  {getDayName(sh.day, lang)}: {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
                                 </span>
                                 <a
-                                  href={generateGoogleCalendarUrl(currentEmployee, sh, selectedWeek)}
+                                  href={generateGoogleCalendarUrl(currentEmployee, sh, selectedWeek, lang)}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="text-[11px] font-bold text-red-600 hover:text-red-800 flex items-center gap-1 bg-red-50 px-2.5 py-1 rounded-lg border border-red-200"
                                 >
-                                  <span>In Google Agenda ↗</span>
+                                  <span>{t('In Google Agenda ↗', 'Google Calendar ↗')}</span>
                                 </a>
                               </div>
                             ))}
@@ -5130,30 +6314,30 @@ export default function StaffPortal({
                   )}
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600 space-y-1">
-                    <p className="font-bold text-slate-800">💡 Hoe importeer je het weekbestand in Google Agenda?</p>
+                    <p className="font-bold text-slate-800">{t('💡 Hoe importeer je het weekbestand in Google Agenda?', '💡 How to import the weekly file in Google Calendar?')}</p>
                     <ol className="list-decimal list-inside space-y-0.5 text-slate-650 font-medium">
-                      <li>Download het <code className="bg-slate-200 px-1 rounded font-mono text-[10px]">.ics</code> bestand met de knop hierboven.</li>
-                      <li>Open <a href="https://calendar.google.com" target="_blank" rel="noreferrer" className="text-red-650 underline font-bold">calendar.google.com</a> op je laptop of telefoon.</li>
-                      <li>Klik op <em>Instellingen (tandwiel) &gt; Importeren en exporteren</em> en selecteer het gedownloade bestand. Klaar!</li>
+                      <li>{t('Download het .ics bestand met de knop hierboven.', 'Download the .ics file using the button above.')}</li>
+                      <li>{t('Open calendar.google.com op je laptop of telefoon.', 'Open calendar.google.com on your laptop or phone.')}</li>
+                      <li>{t('Klik op Instellingen (tandwiel) > Importeren en exporteren en selecteer het gedownloade bestand. Klaar!', 'Click Settings (gear icon) > Import & export and select the downloaded file. Done!')}</li>
                     </ol>
                   </div>
                 </div>
               )}
 
-              {/* APPLE AGENDA PANEL */}
+              {/* APPLE CALENDAR PANEL */}
               {calendarTypeTab === 'apple' && (
                 <div className="space-y-4">
                   <div className="bg-slate-100 border border-slate-300 rounded-2xl p-4 space-y-2">
                     <div className="flex items-center justify-between text-slate-900 font-extrabold text-sm">
                       <span className="flex items-center gap-1.5">
-                        <span className="text-base">🍏</span> Apple Agenda (iPhone, iPad & Mac)
+                        <span className="text-base">🍏</span> {t('Apple Agenda (iPhone, iPad & Mac)', 'Apple Calendar (iPhone, iPad & Mac)')}
                       </span>
                       <span className="text-[10px] bg-white px-2 py-0.5 rounded-full border border-slate-300 font-bold">
                         iOS & macOS
                       </span>
                     </div>
                     <p className="text-xs text-slate-700 leading-relaxed font-medium">
-                      Op een iPhone of Mac opent het kalenderbestand automatisch de native <strong>Apple Agenda</strong> app.
+                      {t('Op een iPhone of Mac opent het kalenderbestand automatisch de native Apple Agenda app.', 'On iPhone or Mac, the calendar file automatically opens the native Apple Calendar app.')}
                     </p>
                   </div>
 
@@ -5162,23 +6346,26 @@ export default function StaffPortal({
                     onClick={() => exportEmployeeToAppleCalendar(
                       currentEmployee, 
                       calendarTargetShift ? [calendarTargetShift] : personalShifts, 
-                      selectedWeek
+                      selectedWeek,
+                      lang
                     )}
                     className="w-full py-3.5 px-4 bg-slate-900 hover:bg-black text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                   >
                     <Download size={16} />
                     <span>
-                      {calendarTargetShift ? 'Download & Open Deze Dienst in Apple Agenda' : 'Download & Open Weekrooster in Apple Agenda'}
+                      {calendarTargetShift
+                        ? t('Download & Open Deze Dienst in Apple Agenda', 'Download & Open This Shift in Apple Calendar')
+                        : t('Download & Open Weekrooster in Apple Agenda', 'Download & Open Weekly Schedule in Apple Calendar')}
                     </span>
                   </button>
 
                   <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2 text-xs">
-                    <h5 className="font-extrabold text-slate-900 uppercase text-[11px] tracking-tight">📱 Hoe werkt dit op je iPhone?</h5>
+                    <h5 className="font-extrabold text-slate-900 uppercase text-[11px] tracking-tight">{t('📱 Hoe werkt dit op je iPhone?', '📱 How does this work on iPhone?')}</h5>
                     <ol className="list-decimal list-inside space-y-1.5 text-slate-650 font-medium">
-                      <li>Tik op de knop <strong>"Download & Open Weekrooster in Apple Agenda"</strong> hierboven.</li>
-                      <li>Safari of je browser vraagt of je het bestand wil openen. Tik op <strong>Open</strong>.</li>
-                      <li>De Apple Agenda app verschijnt met een overzicht van je shifts. Tik rechtsboven op <strong>"Voeg alle toe"</strong>.</li>
-                      <li>Al je shifts zijn nu opgeslagen in je agenda met een <strong>automatische herinnering 1 uur voor aanvang</strong>!</li>
+                      <li>{t('Tik op de knop "Download & Open Weekrooster in Apple Agenda" hierboven.', 'Tap "Download & Open Weekly Schedule in Apple Calendar" above.')}</li>
+                      <li>{t('Safari of je browser vraagt of je het bestand wil openen. Tik op Open.', 'Safari asks if you want to open the file. Tap Open.')}</li>
+                      <li>{t('De Apple Agenda app verschijnt met een overzicht van je shifts. Tik rechtsboven op "Voeg alle toe".', 'Apple Calendar shows an overview of your shifts. Tap "Add All" at the top right.')}</li>
+                      <li>{t('Al je shifts zijn nu opgeslagen in je agenda met een automatische herinnering 1 uur voor aanvang!', 'All your shifts are saved with an automatic reminder 1 hour before start!')}</li>
                     </ol>
                   </div>
                 </div>
@@ -5197,7 +6384,7 @@ export default function StaffPortal({
                       </span>
                     </div>
                     <p className="text-xs text-blue-800 leading-relaxed font-medium">
-                      Geschikt voor Microsoft Outlook desktop, Outlook Web en de Outlook mobiele app voor iOS/Android.
+                      {t('Geschikt voor Microsoft Outlook desktop, Outlook Web en de Outlook mobiele app voor iOS/Android.', 'Works with Microsoft Outlook desktop, Outlook Web, and the Outlook mobile app for iOS/Android.')}
                     </p>
                   </div>
 
@@ -5207,25 +6394,26 @@ export default function StaffPortal({
                       onClick={() => exportEmployeeToOutlook(
                         currentEmployee, 
                         calendarTargetShift ? [calendarTargetShift] : personalShifts, 
-                        selectedWeek
+                        selectedWeek,
+                        lang
                       )}
                       className="w-full py-3.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                     >
                       <Download size={16} />
                       <span>
-                        {calendarTargetShift ? 'Download Dienst voor Outlook (.ics)' : 'Download Weekrooster voor Outlook (.ics)'}
+                        {calendarTargetShift ? t('Download Dienst voor Outlook (.ics)', 'Download Shift for Outlook (.ics)') : t('Download Weekrooster voor Outlook (.ics)', 'Download Weekly Schedule for Outlook (.ics)')}
                       </span>
                     </button>
 
                     {calendarTargetShift ? (
                       <a
-                        href={generateOutlookWebUrl(currentEmployee, calendarTargetShift, selectedWeek)}
+                        href={generateOutlookWebUrl(currentEmployee, calendarTargetShift, selectedWeek, lang)}
                         target="_blank"
                         rel="noreferrer"
                         className="w-full py-2.5 px-3 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl font-bold transition flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <ExternalLink size={14} />
-                        <span>Open & Sla op in Outlook Web ↗</span>
+                        <span>{t('Open & Sla op in Outlook Web ↗', 'Open & Save in Outlook Web ↗')}</span>
                       </a>
                     ) : (
                       <a
@@ -5235,15 +6423,15 @@ export default function StaffPortal({
                         className="w-full py-2.5 px-3 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-xl font-bold transition flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <ExternalLink size={14} />
-                        <span>Ga naar Outlook Web Agenda ↗</span>
+                        <span>{t('Ga naar Outlook Web Agenda ↗', 'Open Outlook Web Calendar ↗')}</span>
                       </a>
                     )}
                   </div>
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600 space-y-1">
-                    <p className="font-bold text-slate-800">💡 Hoe importeer je in Outlook?</p>
+                    <p className="font-bold text-slate-800">{t('💡 Hoe importeer je in Outlook?', '💡 How to import in Outlook?')}</p>
                     <p className="text-slate-650 font-medium">
-                      Dubbelklik op het gedownloade <code className="bg-slate-200 px-1 rounded font-mono text-[10px]">.ics</code> bestand om direct Outlook te openen en de diensten in je werkkalender te plaatsen.
+                      {t('Dubbelklik op het gedownloade .ics bestand om direct Outlook te openen en de diensten in je werkkalender te plaatsen.', 'Double-click the downloaded .ics file to open Outlook directly and add the shifts to your work calendar.')}
                     </p>
                   </div>
                 </div>
@@ -5254,7 +6442,7 @@ export default function StaffPortal({
             {/* Modal Footer */}
             <div className="bg-slate-50 border-t border-slate-200 p-4 flex items-center justify-between">
               <span className="text-[11px] text-slate-500 font-bold">
-                Eet-staminée In De Molen • Agenda Koppeling
+                {t('Eet-staminée In De Molen • Agenda Koppeling', 'Eet-staminée In De Molen • Calendar Sync')}
               </span>
               <button
                 type="button"
@@ -5264,7 +6452,7 @@ export default function StaffPortal({
                 }}
                 className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold uppercase transition cursor-pointer"
               >
-                Sluiten
+                {t('Sluiten', 'Close')}
               </button>
             </div>
 
@@ -5272,7 +6460,7 @@ export default function StaffPortal({
         </div>
       )}
 
-      {/* Staff Self-Service Profile Modal (Naam, Telefoonnummer, Facebook) */}
+      {/* Staff Self-Service Profile Modal */}
       <StaffProfileModal
         isOpen={showProfileModal}
         onClose={() => setShowProfileModal(false)}
@@ -5281,6 +6469,7 @@ export default function StaffPortal({
         onAddEmployee={handleAddNewEmployeeProfile}
         onSelectEmployeeId={(id) => setLoggedInStaffId(id)}
         allEmployeesCount={employees.length}
+        defaultDepartment={isKitchenMode ? 'keuken' : 'zaal'}
       />
 
       {/* Automatisch Herinneringsbericht & Visueel Alarm Modal (shifts < 24u) */}
@@ -5308,12 +6497,15 @@ export default function StaffPortal({
               sessionStorage.setItem(`dismissed_open_shifts_modal_${currentEmployee.id}`, 'true');
             } catch {}
           }}
-          shifts={shifts}
+          shifts={scopedPortalShifts}
           currentEmployee={currentEmployee}
           onSelfAssignOpenShift={(shiftId, empId) => {
             if (onSelfAssignOpenShift) {
               onSelfAssignOpenShift(shiftId, empId);
-              setSuccessMsg(`🎉 Geweldig, ${currentEmployee.name}! Je hebt de openstaande dienst succesvol aangenomen en bent direct ingepland.`);
+              setSuccessMsg(t(
+                `🎉 Geweldig, ${currentEmployee.name}! Je hebt de openstaande dienst succesvol aangenomen en bent direct ingepland.`,
+                `🎉 Awesome, ${currentEmployee.name}! You successfully claimed the open shift and are now scheduled.`
+              ));
               setTimeout(() => setSuccessMsg(null), 5000);
             }
           }}
@@ -5327,7 +6519,7 @@ export default function StaffPortal({
         initialSection={handbookInitialSection}
       />
 
-      {/* Persoonlijke Notificatie- & Communicatievoorkeuren Modal (WhatsApp, E-mail, Push & Firestore) */}
+      {/* Persoonlijke Notificatie- & Communicatievoorkeuren Modal */}
       {showNotificationSettingsModal && currentEmployee && (
         <StaffNotificationSettingsModal
           key={`notif_settings_${currentEmployee.id}`}
@@ -5344,7 +6536,7 @@ export default function StaffPortal({
 
       {/* SMARTPHONE VASTE ONDERBALK (Thumb-zone navigation) */}
       <nav
-        aria-label="Mobiel personeelsmenu"
+        aria-label={t('Mobiel personeelsmenu', 'Mobile staff menu')}
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-orange-200/80 shadow-[0_-8px_24px_-6px_rgba(15,23,42,0.12)] px-1.5 pt-1.5 pb-safe"
       >
         <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
@@ -5360,7 +6552,7 @@ export default function StaffPortal({
             }`}
           >
             <CalendarIcon size={18} />
-            <span className="truncate max-w-full">Planning</span>
+            <span className="truncate max-w-full">{t('Planning', 'Schedule')}</span>
           </button>
 
           <button
@@ -5375,7 +6567,7 @@ export default function StaffPortal({
             }`}
           >
             <Sparkles size={18} />
-            <span className="truncate max-w-full">Beschikb.</span>
+            <span className="truncate max-w-full">{t('Beschikb.', 'Avail.')}</span>
           </button>
 
           <button
@@ -5390,7 +6582,7 @@ export default function StaffPortal({
             }`}
           >
             <Clock size={18} />
-            <span className="truncate max-w-full">Uren</span>
+            <span className="truncate max-w-full">{t('Uren', 'Hours')}</span>
           </button>
 
           <button
@@ -5405,7 +6597,7 @@ export default function StaffPortal({
             }`}
           >
             <Megaphone size={18} />
-            <span className="truncate max-w-full">Berichten</span>
+            <span className="truncate max-w-full">{t('Berichten', 'Messages')}</span>
             {unreadNoticesCount > 0 && (
               <span className="absolute top-1 right-2.5 px-1.5 py-0.5 bg-rose-500 text-white rounded-full text-[9px] font-black leading-none">
                 {unreadNoticesCount}
@@ -5417,13 +6609,13 @@ export default function StaffPortal({
             type="button"
             onClick={() => setShowStaffMobileMoreSheet(prev => !prev)}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              showStaffMobileMoreSheet || ['ruilen', 'collegas', 'instellingen'].includes(activeSubTab)
+              showStaffMobileMoreSheet || ['keuken', 'ruilen', 'collegas', 'instellingen'].includes(activeSubTab)
                 ? 'bg-orange-50 text-orange-600'
                 : 'text-slate-500'
             }`}
           >
             <MoreHorizontal size={18} />
-            <span className="truncate max-w-full">Meer</span>
+            <span className="truncate max-w-full">{t('Meer', 'More')}</span>
           </button>
         </div>
       </nav>
@@ -5441,10 +6633,10 @@ export default function StaffPortal({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black uppercase tracking-tight text-slate-900">
-                  Extra Opties • {currentEmployee.name}
+                  {t('Extra Opties', 'More Options')} • {currentEmployee.name}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Ruilen, collega&apos;s, richtlijnen &amp; profiel
+                  {t("Ruilen, collega's, richtlijnen & profiel", 'Swaps, colleagues, handbook & profile')}
                 </p>
               </div>
               <button
@@ -5460,6 +6652,33 @@ export default function StaffPortal({
               <button
                 type="button"
                 onClick={() => {
+                  setActiveSubTab('keuken');
+                  setShowStaffMobileMoreSheet(false);
+                  setSuccessMsg(null);
+                }}
+                className={`col-span-2 p-3.5 rounded-2xl border-2 text-left flex items-center justify-between gap-2.5 cursor-pointer ${
+                  activeSubTab === 'keuken'
+                    ? 'bg-amber-50 border-amber-400 text-amber-950'
+                    : 'bg-amber-50/40 border-amber-200 text-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <ChefHat size={18} className="text-amber-600 shrink-0" />
+                  <div>
+                    <div className="text-xs font-black uppercase">🍳 {t('Keuken Planning & Updates', 'Kitchen Schedule & Updates')}</div>
+                    <div className="text-[10px] text-slate-500">{t('Enkel keukendiensten, open shifts & berichten', 'Kitchen shifts, open shifts & notices only')}</div>
+                  </div>
+                </div>
+                {(kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white shrink-0">
+                    {kitchenOpenShifts.length + unreadKitchenNoticesCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   setActiveSubTab('ruilen');
                   setShowStaffMobileMoreSheet(false);
                   setSuccessMsg(null);
@@ -5472,8 +6691,8 @@ export default function StaffPortal({
               >
                 <ArrowLeftRight size={18} className="text-orange-600 shrink-0" />
                 <div>
-                  <div className="text-xs font-black uppercase">Ruilen</div>
-                  <div className="text-[10px] text-slate-500">Dienst ruilen / open</div>
+                  <div className="text-xs font-black uppercase">{t('Ruilen', 'Swaps')}</div>
+                  <div className="text-[10px] text-slate-500">{t('Dienst ruilen / open', 'Swap / open shifts')}</div>
                 </div>
               </button>
 
@@ -5492,8 +6711,8 @@ export default function StaffPortal({
               >
                 <Users size={18} className="text-indigo-600 shrink-0" />
                 <div>
-                  <div className="text-xs font-black uppercase">Collega&apos;s</div>
-                  <div className="text-[10px] text-slate-500">Bellen &amp; WhatsApp</div>
+                  <div className="text-xs font-black uppercase">{t("Collega's", 'Colleagues')}</div>
+                  <div className="text-[10px] text-slate-500">{t('Bellen & WhatsApp', 'Call & WhatsApp')}</div>
                 </div>
               </button>
 
@@ -5508,8 +6727,8 @@ export default function StaffPortal({
               >
                 <BookOpen size={18} className="text-emerald-600 shrink-0" />
                 <div>
-                  <div className="text-xs font-black uppercase">Richtlijnen</div>
-                  <div className="text-[10px] text-slate-500">Werkafspraken</div>
+                  <div className="text-xs font-black uppercase">{t('Richtlijnen', 'Handbook')}</div>
+                  <div className="text-[10px] text-slate-500">{t('Werkafspraken', 'Team guidelines')}</div>
                 </div>
               </button>
 
@@ -5523,8 +6742,8 @@ export default function StaffPortal({
               >
                 <BellRing size={18} className="text-amber-600 shrink-0" />
                 <div>
-                  <div className="text-xs font-black uppercase">Meldingen</div>
-                  <div className="text-[10px] text-slate-500">Push &amp; herinnering</div>
+                  <div className="text-xs font-black uppercase">{t('Meldingen', 'Alerts')}</div>
+                  <div className="text-[10px] text-slate-500">{t('Push & herinnering', 'Push & reminders')}</div>
                 </div>
               </button>
             </div>
@@ -5539,7 +6758,7 @@ export default function StaffPortal({
                 className="flex-1 min-h-[44px] py-2.5 px-3 bg-orange-600 text-white rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Edit3 size={14} />
-                <span>Gegevens &amp; PIN</span>
+                <span>{t('Gegevens & PIN', 'Details & PIN')}</span>
               </button>
               <button
                 type="button"
@@ -5550,7 +6769,7 @@ export default function StaffPortal({
                 className="min-h-[44px] py-2.5 px-4 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <LogOut size={14} />
-                <span>Uitloggen</span>
+                <span>{t('Uitloggen', 'Log out')}</span>
               </button>
             </div>
           </div>
