@@ -454,6 +454,59 @@ export function getDecember2026DayForecast(
 }
 
 /**
+ * Geeft de werkelijk gewerkte uren op de vergelijkbare dag in 2025 voor het gekozen afdelingsfilter ('all' | 'zaal' | 'keuken').
+ */
+export function getComparable2025HoursForDepartment(
+  forecast: December2026DayForecast,
+  departmentFilter: 'all' | Department
+): number {
+  if (departmentFilter === 'zaal') return forecast.comparable2025ZaalHours;
+  if (departmentFilter === 'keuken') return forecast.comparable2025KeukenHours;
+  return forecast.comparable2025TotalHours;
+}
+
+/**
+ * Sommeert de werkelijk gewerkte uren uit december 2025 (vergelijkbare dagen) voor alle decemberdagen in de geselecteerde week.
+ */
+export function getDecember2026WeekComparable2025Summary(
+  weekNumber: number,
+  departmentFilter: 'all' | Department
+): December2026WeekForecastSummary {
+  let daysCovered = 0;
+  let zaalHours = 0;
+  let keukenHours = 0;
+  let totalHours = 0;
+
+  for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
+    const f = getDecember2026DayForecast(weekNumber, dayIdx);
+    if (!f) continue;
+    daysCovered += 1;
+    zaalHours += f.comparable2025ZaalHours;
+    keukenHours += f.comparable2025KeukenHours;
+    totalHours += f.comparable2025TotalHours;
+  }
+
+  zaalHours = Math.round(zaalHours * 100) / 100;
+  keukenHours = Math.round(keukenHours * 100) / 100;
+  totalHours = Math.round(totalHours * 100) / 100;
+
+  const filteredHours =
+    departmentFilter === 'zaal'
+      ? zaalHours
+      : departmentFilter === 'keuken'
+      ? keukenHours
+      : totalHours;
+
+  return {
+    daysCovered,
+    zaalHours,
+    keukenHours,
+    totalHours,
+    filteredHours
+  };
+}
+
+/**
  * Geeft de voorspelde uren voor het gekozen afdelingsfilter ('all' | 'zaal' | 'keuken').
  */
 export function getForecastHoursForDepartment(

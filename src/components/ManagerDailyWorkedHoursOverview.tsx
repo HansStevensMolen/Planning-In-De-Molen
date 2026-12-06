@@ -25,9 +25,9 @@ import {
 } from '../utils/weekUtils';
 import {
   DECEMBER_2026_WEEK_NUMBERS,
+  getComparable2025HoursForDepartment,
   getDecember2026DayForecast,
-  getDecember2026WeekForecastSummary,
-  getForecastHoursForDepartment
+  getDecember2026WeekComparable2025Summary
 } from '../utils/december2026Forecast';
 import {
   buildWorkedHoursEntryId,
@@ -94,8 +94,8 @@ export default function ManagerDailyWorkedHoursOverview({
     [selectedWeek]
   );
 
-  const weekForecast = useMemo(
-    () => getDecember2026WeekForecastSummary(selectedWeek, departmentFilter),
+  const week2025Ref = useMemo(
+    () => getDecember2026WeekComparable2025Summary(selectedWeek, departmentFilter),
     [selectedWeek, departmentFilter]
   );
 
@@ -241,38 +241,9 @@ export default function ManagerDailyWorkedHoursOverview({
       summary.differenceHours
     ];
 
-    const forecastRows: string[][] = [];
-    if (weekForecast.daysCovered > 0) {
-      forecastRows.push([
-        `"VOORSPELD (${departmentFilter === 'all' ? 'TOTAAL' : departmentFilter.toUpperCase()}) (U)"`,
-        '""',
-        '""',
-        ...dayForecasts.map(f => (f ? String(getForecastHoursForDepartment(f, departmentFilter)) : '-')),
-        String(weekForecast.filteredHours),
-        '""',
-        '""'
-      ]);
-      if (departmentFilter === 'all') {
-        forecastRows.push([
-          '"VOORSPELD ZAAL (U)"',
-          '""',
-          '""',
-          ...dayForecasts.map(f => (f ? String(f.predictedZaalHours) : '-')),
-          String(weekForecast.zaalHours),
-          '""',
-          '""'
-        ]);
-        forecastRows.push([
-          '"VOORSPELD KEUKEN (U)"',
-          '""',
-          '""',
-          ...dayForecasts.map(f => (f ? String(f.predictedKeukenHours) : '-')),
-          String(weekForecast.keukenHours),
-          '""',
-          '""'
-        ]);
-      }
-      forecastRows.push([
+    const ref2025Rows: string[][] = [];
+    if (week2025Ref.daysCovered > 0) {
+      ref2025Rows.push([
         '"VERGELIJKBARE DAG 2025"',
         '""',
         '""',
@@ -281,11 +252,40 @@ export default function ManagerDailyWorkedHoursOverview({
         '""',
         '""'
       ]);
+      ref2025Rows.push([
+        `"2025 GEWERKT (${departmentFilter === 'all' ? 'TOTAAL' : departmentFilter.toUpperCase()}) (U)"`,
+        '""',
+        '""',
+        ...dayForecasts.map(f => (f ? String(getComparable2025HoursForDepartment(f, departmentFilter)) : '-')),
+        String(week2025Ref.filteredHours),
+        '""',
+        '""'
+      ]);
+      if (departmentFilter === 'all') {
+        ref2025Rows.push([
+          '"2025 GEWERKT ZAAL (U)"',
+          '""',
+          '""',
+          ...dayForecasts.map(f => (f ? String(f.comparable2025ZaalHours) : '-')),
+          String(week2025Ref.zaalHours),
+          '""',
+          '""'
+        ]);
+        ref2025Rows.push([
+          '"2025 GEWERKT KEUKEN (U)"',
+          '""',
+          '""',
+          ...dayForecasts.map(f => (f ? String(f.comparable2025KeukenHours) : '-')),
+          String(week2025Ref.keukenHours),
+          '""',
+          '""'
+        ]);
+      }
     }
 
     const csvContent =
       'data:text/csv;charset=utf-8,\uFEFF' +
-      [headers.join(';'), ...rows.map(r => r.join(';')), footerRow.join(';'), ...forecastRows.map(r => r.join(';'))].join('\n');
+      [headers.join(';'), ...rows.map(r => r.join(';')), footerRow.join(';'), ...ref2025Rows.map(r => r.join(';'))].join('\n');
     const link = document.createElement('a');
     link.setAttribute('href', encodeURI(csvContent));
     link.setAttribute('download', `effectieve_uren_per_dag_week_${selectedWeek}.csv`);
@@ -388,13 +388,13 @@ export default function ManagerDailyWorkedHoursOverview({
           <div className="text-[11px] text-emerald-900 font-medium mt-0.5">
             {weekMeta.dateRange}
           </div>
-          {weekForecast.daysCovered > 0 && (
-            <div className="mt-1.5 pt-1.5 border-t border-emerald-200/70 text-[10.5px] font-bold text-indigo-900">
-              Voorspeld dec &apos;26{weekForecast.daysCovered < 7 ? ` (${weekForecast.daysCovered}d)` : ''}:{' '}
-              <span className="font-black">{weekForecast.filteredHours}u</span>
+          {week2025Ref.daysCovered > 0 && (
+            <div className="mt-1.5 pt-1.5 border-t border-emerald-200/70 text-[10.5px] font-bold text-amber-900">
+              Ref. dec 2025{week2025Ref.daysCovered < 7 ? ` (${week2025Ref.daysCovered}d)` : ''}:{' '}
+              <span className="font-black">{week2025Ref.filteredHours}u</span>
               {departmentFilter === 'all' && (
-                <span className="block text-[9.5px] font-semibold text-indigo-700">
-                  Zaal {weekForecast.zaalHours}u • Keuken {weekForecast.keukenHours}u
+                <span className="block text-[9.5px] font-semibold text-amber-800">
+                  Zaal {week2025Ref.zaalHours}u • Keuken {week2025Ref.keukenHours}u
                 </span>
               )}
             </div>
@@ -456,8 +456,8 @@ export default function ManagerDailyWorkedHoursOverview({
             const dayInfo = getDayDateInfo(selectedWeek, dayBucket.day);
             const isSelectedDay = selectedDayDetail === dayBucket.day;
             const dayForecast = dayForecasts[dayBucket.day];
-            const filteredForecastHours = dayForecast
-              ? getForecastHoursForDepartment(dayForecast, departmentFilter)
+            const comparable2025Hours = dayForecast
+              ? getComparable2025HoursForDepartment(dayForecast, departmentFilter)
               : null;
 
             return (
@@ -497,26 +497,23 @@ export default function ManagerDailyWorkedHoursOverview({
                     <span>{dayBucket.scheduledFallbackHours}u</span>
                   </div>
 
-                  {dayForecast && filteredForecastHours !== null && (
+                  {dayForecast && comparable2025Hours !== null && (
                     <div
                       className="pt-1.5 mt-1.5 border-t border-slate-100 space-y-0.5"
-                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull} (2025: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u)`}
+                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull}: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u totaal`}
                     >
-                      <div className="flex items-center justify-between text-indigo-800">
-                        <span className="flex items-center gap-1">
+                      <div className="flex items-center justify-between text-amber-900">
+                        <span className="flex items-center gap-1 truncate">
                           <TrendingUp size={10} className="shrink-0" />
-                          <span>Voorspeld:</span>
+                          <span className="truncate">{dayForecast.comparable2025LabelShort}</span>
                         </span>
-                        <span className="font-black tabular-nums">{filteredForecastHours}u</span>
+                        <span className="font-black tabular-nums shrink-0 ml-1">{comparable2025Hours}u</span>
                       </div>
                       {departmentFilter === 'all' && (
-                        <div className="text-[9.5px] font-semibold text-indigo-600/90 tabular-nums">
-                          Zaal {dayForecast.predictedZaalHours}u • Keuken {dayForecast.predictedKeukenHours}u
+                        <div className="text-[9.5px] font-semibold text-amber-800/90 tabular-nums">
+                          Zaal {dayForecast.comparable2025ZaalHours}u • Keuken {dayForecast.comparable2025KeukenHours}u
                         </div>
                       )}
-                      <div className="text-[9.5px] font-semibold text-amber-800 truncate">
-                        ≈ {dayForecast.comparable2025LabelShort}
-                      </div>
                     </div>
                   )}
                 </div>
@@ -549,23 +546,20 @@ export default function ManagerDailyWorkedHoursOverview({
           {dayForecasts[selectedDayDetail] && (() => {
             const f = dayForecasts[selectedDayDetail]!;
             return (
-              <div className="bg-white/90 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-2 text-indigo-950 font-bold">
-                  <TrendingUp size={14} className="text-indigo-600 shrink-0" />
+              <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 text-amber-950 font-bold">
+                  <TrendingUp size={14} className="text-amber-700 shrink-0" />
                   <span>
-                    Prognose dec 2026: <strong>{getForecastHoursForDepartment(f, departmentFilter)}u</strong>
-                    {departmentFilter === 'all' && (
-                      <span className="text-indigo-700 font-semibold">
-                        {' '}(Zaal {f.predictedZaalHours}u • Keuken {f.predictedKeukenHours}u)
-                      </span>
-                    )}
+                    Vergelijkbare dag 2025: <strong>{f.comparable2025LabelFull}</strong>
                   </span>
                 </div>
-                <div className="text-amber-900 font-semibold">
-                  Vergelijkbaar met <strong>{f.comparable2025LabelFull}</strong>
-                  <span className="text-slate-500 font-medium">
-                    {' '}({f.comparable2025ZaalHours}u zaal • {f.comparable2025KeukenHours}u keuken • {f.comparable2025TotalHours}u tot.)
-                  </span>
+                <div className="text-amber-900 font-bold tabular-nums">
+                  2025 totaal: <strong>{getComparable2025HoursForDepartment(f, departmentFilter)}u</strong>
+                  {departmentFilter === 'all' && (
+                    <span className="text-amber-800 font-semibold">
+                      {' '}(Zaal {f.comparable2025ZaalHours}u • Keuken {f.comparable2025KeukenHours}u)
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -674,8 +668,8 @@ export default function ManagerDailyWorkedHoursOverview({
                     {bucket?.totalEffectiveHours || 0}u
                   </span>
                   {mobForecast && (
-                    <span className={`text-[8.5px] font-bold leading-tight tabular-nums ${isActive ? 'text-emerald-100/90' : 'text-indigo-600'}`}>
-                      pr {getForecastHoursForDepartment(mobForecast, departmentFilter)}u
+                    <span className={`text-[8.5px] font-bold leading-tight tabular-nums ${isActive ? 'text-emerald-100/90' : 'text-amber-700'}`}>
+                      &apos;25: {getComparable2025HoursForDepartment(mobForecast, departmentFilter)}u
                     </span>
                   )}
                 </button>
@@ -695,16 +689,16 @@ export default function ManagerDailyWorkedHoursOverview({
           {dayForecasts[mobileDayIdx] && (() => {
             const mf = dayForecasts[mobileDayIdx]!;
             return (
-              <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-0.5">
-                <div className="flex items-center justify-between font-bold text-indigo-950">
-                  <span>Voorspeld dec &apos;26:</span>
+              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between font-bold text-amber-950">
+                  <span>Vergelijkbaar 2025:</span>
                   <span className="font-black tabular-nums">
-                    {getForecastHoursForDepartment(mf, departmentFilter)}u
-                    {departmentFilter === 'all' && ` (Z ${mf.predictedZaalHours}u / K ${mf.predictedKeukenHours}u)`}
+                    {getComparable2025HoursForDepartment(mf, departmentFilter)}u
+                    {departmentFilter === 'all' && ` (Z ${mf.comparable2025ZaalHours}u / K ${mf.comparable2025KeukenHours}u)`}
                   </span>
                 </div>
-                <div className="text-[10px] font-semibold text-amber-900">
-                  Vergelijkbaar met {mf.comparable2025LabelFull}
+                <div className="text-[10px] font-semibold text-amber-800">
+                  {mf.comparable2025LabelFull}
                 </div>
               </div>
             );
@@ -897,52 +891,52 @@ export default function ManagerDailyWorkedHoursOverview({
                   {summary.totalScheduledHours} u
                 </td>
               </tr>
-              {weekForecast.daysCovered > 0 && (
-                <tr className="bg-indigo-50/70 border-t border-indigo-200 text-indigo-950">
-                  <td className="py-2.5 px-3 sticky left-0 bg-indigo-50/95 uppercase text-[10px] leading-snug">
-                    <div className="font-black text-indigo-950">Voorspeld (Dec &apos;26)</div>
+              {week2025Ref.daysCovered > 0 && (
+                <tr className="bg-amber-50/70 border-t border-amber-200 text-amber-950">
+                  <td className="py-2.5 px-3 sticky left-0 bg-amber-50/95 uppercase text-[10px] leading-snug">
+                    <div className="font-black text-amber-950">Vergelijkbaar 2025</div>
                     <div className="text-[9px] font-semibold text-amber-800 normal-case">
-                      &amp; vergelijkbaar 2025
+                      gewerkte uren dec &apos;25
                     </div>
                   </td>
                   {summary.dailyTotals.map((dayBucket) => {
                     const f = dayForecasts[dayBucket.day];
                     if (!f) {
                       return (
-                        <td key={`fc_${dayBucket.day}`} className="py-2.5 px-2 text-center text-slate-400 font-normal text-[10px]">
+                        <td key={`ref25_${dayBucket.day}`} className="py-2.5 px-2 text-center text-slate-400 font-normal text-[10px]">
                           -
                         </td>
                       );
                     }
-                    const predVal = getForecastHoursForDepartment(f, departmentFilter);
+                    const refVal = getComparable2025HoursForDepartment(f, departmentFilter);
                     return (
                       <td
-                        key={`fc_${dayBucket.day}`}
+                        key={`ref25_${dayBucket.day}`}
                         className="py-2.5 px-1.5 text-center font-mono align-top"
-                        title={`Voorspeld ${f.isoDate}: ${f.predictedZaalHours}u zaal + ${f.predictedKeukenHours}u keuken = ${f.predictedTotalHours}u • Vergelijkbaar met ${f.comparable2025LabelFull} (2025: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u)`}
+                        title={`Vergelijkbaar met ${f.comparable2025LabelFull}: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u`}
                       >
-                        <div className="text-xs font-black text-indigo-900">{predVal}u</div>
+                        <div className="text-xs font-black text-amber-950">{refVal}u</div>
                         {departmentFilter === 'all' && (
-                          <div className="text-[8.5px] font-sans font-bold text-indigo-700 leading-tight whitespace-nowrap">
-                            Z {f.predictedZaalHours} • K {f.predictedKeukenHours}
+                          <div className="text-[8.5px] font-sans font-bold text-amber-800 leading-tight whitespace-nowrap">
+                            Z {f.comparable2025ZaalHours} • K {f.comparable2025KeukenHours}
                           </div>
                         )}
-                        <div className="text-[8.5px] font-sans font-semibold text-amber-800 leading-tight mt-0.5 whitespace-nowrap">
+                        <div className="text-[8.5px] font-sans font-semibold text-amber-700 leading-tight mt-0.5 whitespace-nowrap">
                           ≈ {f.comparable2025LabelShort.replace(' 2025', " '25")}
                         </div>
                       </td>
                     );
                   })}
-                  <td className="py-2.5 px-3 text-right font-mono bg-indigo-100/70 align-top">
-                    <div className="text-xs font-black text-indigo-950">{weekForecast.filteredHours} u</div>
+                  <td className="py-2.5 px-3 text-right font-mono bg-amber-100/70 align-top">
+                    <div className="text-xs font-black text-amber-950">{week2025Ref.filteredHours} u</div>
                     {departmentFilter === 'all' && (
-                      <div className="text-[8.5px] font-sans font-bold text-indigo-700 leading-tight whitespace-nowrap">
-                        Z {weekForecast.zaalHours} • K {weekForecast.keukenHours}
+                      <div className="text-[8.5px] font-sans font-bold text-amber-800 leading-tight whitespace-nowrap">
+                        Z {week2025Ref.zaalHours} • K {week2025Ref.keukenHours}
                       </div>
                     )}
                   </td>
-                  <td className="py-2.5 px-3 text-right text-[10px] font-sans font-semibold text-slate-500 align-top">
-                    {weekForecast.daysCovered < 7 ? `${weekForecast.daysCovered}d dec` : '7d dec'}
+                  <td className="py-2.5 px-3 text-right text-[10px] font-sans font-semibold text-amber-800 align-top">
+                    {week2025Ref.daysCovered < 7 ? `${week2025Ref.daysCovered}d dec` : '7d dec'}
                   </td>
                 </tr>
               )}
