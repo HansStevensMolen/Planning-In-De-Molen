@@ -146,7 +146,8 @@ import {
   getShiftTimingDetails,
   getOfficialClosingTime,
   getSluitActualEndTime,
-  getHulpsluitActualEndTime
+  getHulpsluitActualEndTime,
+  isFullDayStartTime
 } from '../utils/employeeAgeUtils';
 import { CAFE_OPENING_HOURS, CAFE_SUMMARY_OPENING_HOURS } from '../utils/openingHours';
 import {
@@ -8042,12 +8043,15 @@ export default function ManagerDashboard({
                         )}
                       </div>
                       <p className="text-[11px] opacity-85 font-medium">
-                        {currentShiftDuration > 0
+                        {isFullDayStartTime(selectedShift.startTime)
                           ? t(
                               "Voor 'De hele dag' in de keuken wordt ongeveer 13 uur gerekend (einduur is niet van toepassing).",
                               "A full day in the kitchen counts as approximately 13 hours (end time is not applicable)."
                             )
-                          : t('Einduur is voor het keukenpersoneel niet van toepassing.', 'End time is not applicable for kitchen staff.')}
+                          : t(
+                              'Einduur is niet van toepassing; voor geplande uren wordt gemiddeld 23u00 gerekend.',
+                              'End time is not applicable; planned hours use an average 23:00 end time.'
+                            )}
                       </p>
                     </div>
                   </div>

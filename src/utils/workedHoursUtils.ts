@@ -98,7 +98,7 @@ export function normalizeToClockHHMM(
     return getSluitActualEndTime(day, weekNumber).timeStr.replace('u', ':');
   }
 
-  const match = lower.match(/^(\d{1,2})[:uh.]?(\d{2})?/);
+  const match = lower.match(/^(?:vanaf|va\.?|from)?\s*(\d{1,2})[:uh.]?(\d{2})?/);
   if (match) {
     const h = Math.min(23, Math.max(0, parseInt(match[1], 10)));
     const m = match[2] ? Math.min(59, Math.max(0, parseInt(match[2], 10))) : 0;

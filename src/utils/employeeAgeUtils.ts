@@ -2,6 +2,7 @@ import { Department, Employee, Shift } from '../types';
 import { SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
 
 export const KITCHEN_FULL_DAY_HOURS = 13;
+export const KITCHEN_DEFAULT_END_HOUR = 23;
 
 /**
  * Checks whether a startTime represents a full-day ("Open" / "De hele dag") shift.
@@ -124,8 +125,8 @@ export function timeStringToDecimalHours(
     return getSluitActualEndTime(day, weekNumber).decimalHours;
   }
 
-  // Parse strings like "9u30", "11:00", "11:30", "11u30", "16:00", "01:00", "0u00", "23u00"
-  const match = lower.match(/^(\d{1,2})[:u\.]?(\d{2})?/);
+  // Parse strings like "9u30", "11:00", "11:30", "11u30", "vanaf 16u00", "16:00", "01:00", "0u00", "23u00"
+  const match = lower.match(/^(?:vanaf|va\.?|from)?\s*(\d{1,2})[:uh\.]?(\d{2})?/);
   if (match) {
     const hours = parseInt(match[1], 10);
     const minutes = match[2] ? parseInt(match[2], 10) : 0;
@@ -238,7 +239,13 @@ export function getShiftTimingDetails(
       isSluit: false,
       isHulpsluit: false,
       calculatedEndTimeStr: '',
-      durationHours
+      durationHours,
+      explanation:
+        !shift.endTime || !shift.endTime.trim()
+          ? lang === 'en'
+            ? 'Estimated using average 23:00 kitchen end time.'
+            : 'Berekend met gemiddeld einduur van 23u00 voor de keuken.'
+          : undefined
     };
   }
 
@@ -279,7 +286,9 @@ export function getShiftTimingDetails(
 
 /**
  * Calculates duration of a shift in hours.
- * For kitchen staff ('keuken'), a full-day shift ('Open' / 'De hele dag') counts as ~13 hours.
+ * For kitchen staff ('keuken'):
+ * - A full-day shift ('Open' / 'De hele dag') counts as ~13 hours.
+ * - Regular shifts without an explicit end time use an average 23:00 end time.
  */
 export function calculateShiftDurationHours(
   startTime: string,
@@ -289,9 +298,27 @@ export function calculateShiftDurationHours(
   weekNumber?: number,
   department?: Department
 ): number {
-  if (department === 'keuken' && isFullDayStartTime(startTime)) {
-    return KITCHEN_FULL_DAY_HOURS;
+  if (department === 'keuken') {
+    if (isFullDayStartTime(startTime)) {
+      return KITCHEN_FULL_DAY_HOURS;
+    }
+    const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
+    const hasExplicitEnd = Boolean(endTime && endTime.trim());
+    let end = hasExplicitEnd
+      ? timeStringToDecimalHours(endTime, true, day, notes, weekNumber)
+      : KITCHEN_DEFAULT_END_HOUR;
+
+    if (end < start) {
+      if (hasExplicitEnd) {
+        end += 24;
+      } else {
+        end = start;
+      }
+    }
+
+    return Math.round((end - start) * 10) / 10;
   }
+
   if (!endTime || !endTime.trim()) return 0;
   const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
   let end = timeStringToDecimalHours(endTime, true, day, notes, weekNumber);
