@@ -47,6 +47,11 @@ import {
 } from 'lucide-react';
 import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability, DayAvailability } from '../types';
 import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeAvailability } from '../utils/weekUtils';
+import {
+  getComparable2025HoursForDepartment,
+  getDecember2026DayForecast,
+  getDecember2026WeekComparable2025Summary
+} from '../utils/december2026Forecast';
 import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
 import { getSluitOptionLabel } from '../utils/availabilityTimeOptions';
 import { sortEmployeesByDayAvailability, deduplicateEmployees, canEmployeeWorkSluitOrHulpsluit } from '../utils/employeeSortUtils';
@@ -252,6 +257,118 @@ export default function AvailabilityGanttTimeline({
     });
   }, [employees, weekShifts, selectedDay, selectedDeptFilter, selectedStatuutFilter, availabilities]);
 
+  // Scheduled hours this year vs comparable 2025 hours per day (0..6)
+  const dailyHoursComparison = useMemo(() => {
+    const empMap = new Map<string, Employee>();
+    employees.forEach(e => empMap.set(e.id, e));
+
+    return Array.from({ length: 7 }, (_, dayIdx) => {
+      let zaalHours = 0;
+      let keukenHours = 0;
+      let draftHours = 0;
+      let publishedHours = 0;
+
+      weekShifts.forEach(s => {
+        if (s.day !== dayIdx) return;
+        const emp = empMap.get(s.employeeId);
+        if (selectedStatuutFilter !== 'all' && emp?.statuut !== selectedStatuutFilter) return;
+
+        const dept: Department = s.department || emp?.department || 'zaal';
+        if (selectedDeptFilter !== 'all' && dept !== selectedDeptFilter) return;
+
+        const h = calculateShiftDurationHours(
+          s.startTime,
+          s.endTime,
+          s.day,
+          s.notes,
+          s.weekNumber ?? selectedWeek,
+          dept
+        );
+
+        if (dept === 'keuken') {
+          keukenHours += h;
+        } else {
+          zaalHours += h;
+        }
+        if (s.status === 'draft') {
+          draftHours += h;
+        } else {
+          publishedHours += h;
+        }
+      });
+
+      zaalHours = Math.round(zaalHours * 100) / 100;
+      keukenHours = Math.round(keukenHours * 100) / 100;
+      draftHours = Math.round(draftHours * 100) / 100;
+      publishedHours = Math.round(publishedHours * 100) / 100;
+      const totalHours = Math.round((zaalHours + keukenHours) * 100) / 100;
+      const filteredHours =
+        selectedDeptFilter === 'zaal'
+          ? zaalHours
+          : selectedDeptFilter === 'keuken'
+          ? keukenHours
+          : totalHours;
+
+      const ref2025 = getDecember2026DayForecast(selectedWeek, dayIdx);
+      const lastYearHours = ref2025
+        ? getComparable2025HoursForDepartment(ref2025, selectedDeptFilter)
+        : null;
+
+      return {
+        dayIdx,
+        zaalHours,
+        keukenHours,
+        totalHours,
+        filteredHours,
+        draftHours,
+        publishedHours,
+        ref2025,
+        lastYearHours
+      };
+    });
+  }, [employees, weekShifts, selectedWeek, selectedDeptFilter, selectedStatuutFilter]);
+
+  const activeHoursComparison = useMemo(() => {
+    if (selectedDay === 'week') {
+      const zaalHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.zaalHours, 0) * 100) / 100;
+      const keukenHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.keukenHours, 0) * 100) / 100;
+      const filteredHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.filteredHours, 0) * 100) / 100;
+      const draftHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.draftHours, 0) * 100) / 100;
+      const publishedHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.publishedHours, 0) * 100) / 100;
+      const week2025 = getDecember2026WeekComparable2025Summary(selectedWeek, selectedDeptFilter);
+
+      return {
+        label: `Hele Week ${selectedWeek}`,
+        zaalHours,
+        keukenHours,
+        filteredHours,
+        draftHours,
+        publishedHours,
+        hasLastYear: week2025.daysCovered > 0,
+        lastYearLabel: week2025.daysCovered < 7 ? `Dec 2025 (${week2025.daysCovered}d)` : 'Vergelijkbare week 2025',
+        lastYearHours: week2025.daysCovered > 0 ? week2025.filteredHours : null,
+        lastYearZaalHours: week2025.zaalHours,
+        lastYearKeukenHours: week2025.keukenHours
+      };
+    }
+
+    const dayComp = dailyHoursComparison[selectedDay];
+    const dayDate = getDayDateInfo(selectedWeek, selectedDay);
+    return {
+      label: `${DAYS_OF_WEEK[selectedDay]} ${dayDate.shortDate}`,
+      zaalHours: dayComp.zaalHours,
+      keukenHours: dayComp.keukenHours,
+      filteredHours: dayComp.filteredHours,
+      draftHours: dayComp.draftHours,
+      publishedHours: dayComp.publishedHours,
+      hasLastYear: Boolean(dayComp.ref2025),
+      lastYearLabel: dayComp.ref2025?.comparable2025LabelFull || 'Vorig jaar (2025)',
+      lastYearHours: dayComp.lastYearHours,
+      lastYearZaalHours: dayComp.ref2025?.comparable2025ZaalHours ?? null,
+      lastYearKeukenHours: dayComp.ref2025?.comparable2025KeukenHours ?? null
+    };
+  }, [dailyHoursComparison, selectedDay, selectedWeek, selectedDeptFilter]);
+
   // Overall Statistics for this day
   const dayStats = useMemo(() => {
     const dayIndex = typeof selectedDay === 'number' ? selectedDay : 4;
@@ -447,14 +564,14 @@ export default function AvailabilityGanttTimeline({
           });
 
           const isSelected = selectedDay === idx;
-          const isComplete = schedCount >= 4; // evening requirement
+          const dayHoursComp = dailyHoursComparison[idx];
 
           return (
             <button
               key={idx}
               type="button"
               onClick={() => setSelectedDay(idx)}
-              className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[110px] border transition cursor-pointer shrink-0 text-left ${
+              className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[132px] border transition cursor-pointer shrink-0 text-left ${
                 isSelected
                   ? 'bg-slate-900 text-white border-slate-900 shadow-sm ring-2 ring-amber-500/40'
                   : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
@@ -480,6 +597,27 @@ export default function AvailabilityGanttTimeline({
                   ({schedCount} pl)
                 </span>
               </div>
+              <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
+                isSelected ? 'border-slate-700/80' : 'border-slate-100'
+              }`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={isSelected ? 'text-emerald-300' : 'text-emerald-700'}>Dit jaar:</span>
+                  <span className={`font-black ${isSelected ? 'text-white' : 'text-slate-900'}`}>
+                    {dayHoursComp.filteredHours}u
+                  </span>
+                </div>
+                {dayHoursComp.lastYearHours !== null && (
+                  <div
+                    className="flex items-center justify-between gap-2"
+                    title={`Vorig jaar (${dayHoursComp.ref2025?.comparable2025LabelFull}): ${dayHoursComp.ref2025?.comparable2025ZaalHours}u zaal + ${dayHoursComp.ref2025?.comparable2025KeukenHours}u keuken`}
+                  >
+                    <span className={isSelected ? 'text-amber-300' : 'text-amber-700'}>Vorig jaar:</span>
+                    <span className={`font-black ${isSelected ? 'text-amber-200' : 'text-amber-900'}`}>
+                      {dayHoursComp.lastYearHours}u
+                    </span>
+                  </div>
+                )}
+              </div>
             </button>
           );
         })}
@@ -487,7 +625,7 @@ export default function AvailabilityGanttTimeline({
         <button
           type="button"
           onClick={() => setSelectedDay('week')}
-          className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[110px] border transition cursor-pointer shrink-0 text-left ${
+          className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[132px] border transition cursor-pointer shrink-0 text-left ${
             selectedDay === 'week'
               ? 'bg-purple-900 text-white border-purple-900 shadow-sm ring-2 ring-purple-400/40'
               : 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200'
@@ -495,11 +633,31 @@ export default function AvailabilityGanttTimeline({
         >
           <div className="flex items-center justify-between w-full">
             <span className="text-[11px] font-black uppercase tracking-tight">Hele Week</span>
-            <Layers size={13} className="text-purple-400" />
+            <Layers size={13} className={selectedDay === 'week' ? 'text-purple-300' : 'text-purple-600'} />
           </div>
-          <span className="text-[10px] font-bold mt-1 text-purple-200">
+          <span className={`text-[10px] font-bold mt-1.5 ${selectedDay === 'week' ? 'text-purple-200' : 'text-purple-700'}`}>
             Alle 7 Dagen
           </span>
+          {(() => {
+            const weekScheduled = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.filteredHours, 0) * 100) / 100;
+            const week2025 = getDecember2026WeekComparable2025Summary(selectedWeek, selectedDeptFilter);
+            return (
+              <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
+                selectedDay === 'week' ? 'border-purple-700/80' : 'border-purple-200'
+              }`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={selectedDay === 'week' ? 'text-emerald-300' : 'text-emerald-800'}>Dit jaar:</span>
+                  <span className="font-black">{weekScheduled}u</span>
+                </div>
+                {week2025.daysCovered > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={selectedDay === 'week' ? 'text-amber-300' : 'text-amber-800'}>Vorig jaar:</span>
+                    <span className="font-black">{week2025.filteredHours}u</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </button>
       </div>
 
@@ -608,6 +766,84 @@ export default function AvailabilityGanttTimeline({
           <div className="flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-950 border border-indigo-300">
             <ShieldCheck size={12} className="text-indigo-700" />
             <span>Sluitkrachten: {dayStats.closingCount}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 3b. Urenvergelijking: Dit jaar al ingepland vs. Vorig jaar (2025) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[10px] font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+              <Clock size={12} className="text-emerald-700 shrink-0" />
+              <span>Dit jaar al ingepland ({activeHoursComparison.label})</span>
+            </div>
+            <div className="text-[11px] text-emerald-800 font-semibold mt-0.5 truncate">
+              {selectedDeptFilter === 'all'
+                ? `Zaal ${activeHoursComparison.zaalHours}u • Keuken ${activeHoursComparison.keukenHours}u`
+                : `Afdeling: ${selectedDeptFilter === 'zaal' ? 'Zaal' : 'Keuken'}`}
+              {activeHoursComparison.draftHours > 0 && (
+                <span className="text-slate-600 font-medium">
+                  {' '}• {activeHoursComparison.publishedHours}u def. + {activeHoursComparison.draftHours}u concept
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="text-right shrink-0">
+            <div className="text-2xl font-black text-emerald-950 tabular-nums leading-none">
+              {activeHoursComparison.filteredHours}
+              <span className="text-xs font-bold text-emerald-700 ml-0.5">u</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+              <TrendingUp size={12} className="text-amber-700 shrink-0" />
+              <span>Vorig jaar ingepland / gewerkt (2025)</span>
+            </div>
+            {activeHoursComparison.hasLastYear && activeHoursComparison.lastYearHours !== null ? (
+              <div className="text-[11px] text-amber-900 font-semibold mt-0.5 truncate">
+                <span className="font-bold">{activeHoursComparison.lastYearLabel}</span>
+                {selectedDeptFilter === 'all' &&
+                  activeHoursComparison.lastYearZaalHours !== null &&
+                  activeHoursComparison.lastYearKeukenHours !== null && (
+                    <span className="text-amber-800">
+                      {' '}• Zaal {activeHoursComparison.lastYearZaalHours}u • Keuken {activeHoursComparison.lastYearKeukenHours}u
+                    </span>
+                  )}
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-500 font-medium mt-0.5">
+                Geen 2025-referentiedata beschikbaar voor deze week.
+              </div>
+            )}
+          </div>
+          <div className="text-right shrink-0">
+            {activeHoursComparison.hasLastYear && activeHoursComparison.lastYearHours !== null ? (
+              <>
+                <div className="text-2xl font-black text-amber-950 tabular-nums leading-none">
+                  {activeHoursComparison.lastYearHours}
+                  <span className="text-xs font-bold text-amber-700 ml-0.5">u</span>
+                </div>
+                {(() => {
+                  const diff =
+                    Math.round((activeHoursComparison.filteredHours - activeHoursComparison.lastYearHours) * 100) / 100;
+                  return (
+                    <div
+                      className={`text-[10px] font-black mt-0.5 tabular-nums ${
+                        diff >= 0 ? 'text-emerald-700' : 'text-amber-800'
+                      }`}
+                    >
+                      {diff > 0 ? `+${diff}u` : `${diff}u`} t.o.v. 2025
+                    </div>
+                  );
+                })()}
+              </>
+            ) : (
+              <div className="text-lg font-black text-slate-400">—</div>
+            )}
           </div>
         </div>
       </div>
