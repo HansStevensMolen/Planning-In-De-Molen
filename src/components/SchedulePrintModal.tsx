@@ -24,6 +24,7 @@ import { AVAILABLE_WEEKS, getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getA
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { downloadInDeMolenPdf, buildInDeMolenDayGridData } from '../utils/inDeMolenPdfGenerator';
 import { formatShiftRangeDisplay } from '../utils/i18n';
+import { calculateShiftDurationHours } from '../utils/employeeAgeUtils';
 
 interface SchedulePrintModalProps {
   isOpen: boolean;
@@ -90,47 +91,16 @@ export default function SchedulePrintModal({
     return true;
   });
 
-  // Calculate shift duration in hours (Hulpsluit stopt om 00u00)
-  const calculateShiftHours = (start: string, end: string, notes?: string, day = 0): number => {
-    if (!start || !end) return 0;
-    const lowerEnd = end.toLowerCase().trim();
-    const lowerNotes = (notes || '').toLowerCase().trim();
-    const lowerStart = start.toLowerCase().trim();
-
-    let startDec = 11.5;
-    if (lowerStart.includes('open')) {
-      startDec = day === 6 ? 10.0 : 11.5;
-    } else {
-      const matchS = lowerStart.match(/^(\d{1,2})[:uh.]?(\d{2})?$/);
-      if (matchS) {
-        startDec = parseInt(matchS[1], 10) + (matchS[2] ? parseInt(matchS[2], 10) / 60 : 0);
-      }
-    }
-
-    let endDec = 24.0;
-    if (lowerEnd.includes('hulpsluit') || lowerNotes.includes('hulpsluit') || lowerEnd.startsWith('hulp')) {
-      endDec = 24.0; // Hulpsluit stopt om 00u00 (middernacht)
-    } else if (lowerEnd.includes('sluit') || lowerNotes.includes('sluit')) {
-      endDec = 24.5;
-    } else {
-      const matchE = lowerEnd.match(/^(\d{1,2})[:uh.]?(\d{2})?$/);
-      if (matchE) {
-        const h = parseInt(matchE[1], 10);
-        const m = matchE[2] ? parseInt(matchE[2], 10) : 0;
-        endDec = h + m / 60;
-        if (endDec < 6) endDec += 24;
-      }
-    }
-
-    const diff = Math.max(0, endDec - startDec);
-    return Math.round(diff * 10) / 10;
+  // Calculate shift duration in hours (incl. keuken 'De hele dag' = ~13u)
+  const calculateShiftHours = (start: string, end: string, notes?: string, day = 0, department?: Department): number => {
+    return calculateShiftDurationHours(start, end, day, notes, selectedWeek, department);
   };
 
   // Staff summary for the week
   const employeeStats = employees
     .map(emp => {
       const empShifts = weekShifts.filter(s => s.employeeId === emp.id);
-      const totalHours = empShifts.reduce((acc, s) => acc + calculateShiftHours(s.startTime, s.endTime, s.notes, Number(s.day)), 0);
+      const totalHours = empShifts.reduce((acc, s) => acc + calculateShiftHours(s.startTime, s.endTime, s.notes, Number(s.day), s.department || emp.department), 0);
       return {
         employee: emp,
         shiftCount: empShifts.length,
@@ -1022,7 +992,7 @@ export default function SchedulePrintModal({
                                   )}
                                   {keukenShifts.map((shift) => {
                                     const emp = employees.find(e => e.id === shift.employeeId);
-                                    const hours = calculateShiftHours(shift.startTime, shift.endTime);
+                                    const hours = calculateShiftHours(shift.startTime, shift.endTime, shift.notes, Number(shift.day), shift.department || 'keuken');
                                     const roleBadge = getKitchenRoleBadge(shift, emp);
 
                                     const isConfirmed = shift.acknowledged;
@@ -1087,7 +1057,7 @@ export default function SchedulePrintModal({
                                   )}
                                   {zaalShifts.map((shift) => {
                                     const emp = employees.find(e => e.id === shift.employeeId);
-                                    const hours = calculateShiftHours(shift.startTime, shift.endTime);
+                                    const hours = calculateShiftHours(shift.startTime, shift.endTime, shift.notes, Number(shift.day), shift.department || 'zaal');
                                     const roleBadge = getZaalRoleBadge(shift, emp);
 
                                     return (

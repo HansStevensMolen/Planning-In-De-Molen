@@ -733,7 +733,7 @@ export default function StaffHoursTracker({
                           <span className="font-black text-orange-600">{dayRes.scheduledHours}u</span>
                         </div>
                         {dayRes.scheduledShifts.map(shift => {
-                          const timing = getShiftTimingDetails(shift);
+                          const timing = getShiftTimingDetails({ ...shift, department: shift.department || currentEmployee.department || 'zaal' });
                           return (
                             <div key={shift.id} className="space-y-1">
                               <div className="flex items-center justify-between text-[11px] font-bold text-slate-800">

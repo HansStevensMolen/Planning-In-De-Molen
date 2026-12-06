@@ -948,7 +948,7 @@ export default function AvailabilityGanttTimeline({
                           const clampedStart = Math.max(TIMELINE_START, sStart);
                           const clampedEnd = Math.min(TIMELINE_END, sEnd);
                           const durationHours = Math.max(0.5, clampedEnd - clampedStart);
-                          const actualDuration = calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                          const actualDuration = calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek, shift.department || emp.department);
 
                           const leftPct = ((clampedStart - TIMELINE_START) / TOTAL_HOURS) * 100;
                           const widthPct = Math.max(2.5, (durationHours / TOTAL_HOURS) * 100);

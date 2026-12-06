@@ -247,10 +247,13 @@ export const getShift24HourDetails = (
     return null;
   }
 
+  const isKitchenDept = shift.department === 'keuken';
   const endDisplay = formatShiftTimeDisplay(shift.endTime, lang);
   let timeRemainingText = '';
   if (isOngoing) {
-    timeRemainingText = isEn ? `Active now (until ${endDisplay})` : `Nu actief (tot ${endDisplay})`;
+    timeRemainingText = isKitchenDept
+      ? (isEn ? 'Active now' : 'Nu actief')
+      : (isEn ? `Active now (until ${endDisplay})` : `Nu actief (tot ${endDisplay})`);
   } else {
     const totalMinutes = Math.max(0, Math.floor(msToStart / (1000 * 60)));
     const h = Math.floor(totalMinutes / 60);
@@ -264,8 +267,14 @@ export const getShift24HourDetails = (
     }
   }
 
-  let durationHours = (endDate.getTime() - shiftDate.getTime()) / (1000 * 60 * 60);
-  durationHours = Math.round(durationHours * 10) / 10;
+  const durationHours = calculateShiftDurationHours(
+    shift.startTime,
+    shift.endTime,
+    shift.day,
+    shift.notes,
+    currentISOWeek,
+    shift.department
+  );
 
   const isToday = shiftDate.toDateString() === now.toDateString();
   const tomorrow = new Date(now.getTime() + 86400000);
@@ -1163,8 +1172,8 @@ export default function StaffPortal({
       return (a.startTime || '').localeCompare(b.startTime || '');
     });
   const personalWeekHours = React.useMemo(() => {
-    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek), 0) * 10) / 10;
-  }, [personalShifts, selectedRosterWeek]);
+    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek, sh.department || currentEmployee.department), 0) * 10) / 10;
+  }, [personalShifts, selectedRosterWeek, currentEmployee.department]);
   const unconfirmedShifts = personalShifts.filter(s => !s.acknowledged);
   const otherEmployees = sortEmployeesByFirstName(deduplicateEmployees(scopedColleagues.filter(e => e.id !== activeEmployeeId)));
 
@@ -1203,7 +1212,7 @@ export default function StaffPortal({
         const week = sh.weekNumber || CURRENT_WEEK_NUMBER;
         const { startDate, endDate } = getShiftStartAndEndDates(sh, week);
         const alert24 = getShift24HourDetails(sh, currentTime, lang);
-        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? week);
+        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? week, sh.department || currentEmployee.department);
         const isPast = endDate.getTime() < currentTime.getTime();
         const isOngoing = startDate.getTime() <= currentTime.getTime() && endDate.getTime() > currentTime.getTime();
         return {
@@ -2460,7 +2469,7 @@ export default function StaffPortal({
                     const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
                     const shiftDeptKey = (sh.department || currentEmployee.department || 'zaal') as Department;
                     const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, shiftDeptKey);
-                    const shiftHrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek);
+                    const shiftHrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek, shiftDeptKey);
                     const dayInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
                     
                     let cardBgClass = '';
@@ -3262,7 +3271,7 @@ export default function StaffPortal({
                   {myKitchenWeekShifts.map(sh => {
                     const dInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
                     const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, 'keuken');
-                    const hrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek);
+                    const hrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek, sh.department || 'keuken');
                     return (
                       <div
                         key={sh.id}

@@ -1,5 +1,21 @@
-import { Employee, Shift } from '../types';
+import { Department, Employee, Shift } from '../types';
 import { SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
+
+export const KITCHEN_FULL_DAY_HOURS = 13;
+
+/**
+ * Checks whether a startTime represents a full-day ("Open" / "De hele dag") shift.
+ */
+export function isFullDayStartTime(startTime?: string): boolean {
+  const lower = (startTime || '').trim().toLowerCase();
+  return (
+    lower.startsWith('open') ||
+    lower === 'de hele dag' ||
+    lower === 'hele dag' ||
+    lower === 'the whole day' ||
+    lower === 'whole day'
+  );
+}
 
 /**
  * Calculates exact age in full years based on ISO birthDate (YYYY-MM-DD or parseable date string).
@@ -180,6 +196,7 @@ export function getShiftTimingDetails(
     day?: number;
     notes?: string;
     weekNumber?: number;
+    department?: Department;
   },
   lang: 'nl' | 'en' = 'nl'
 ): {
@@ -194,10 +211,39 @@ export function getShiftTimingDetails(
   const lowerEnd = (shift.endTime || '').trim().toLowerCase();
   const notesLower = (shift.notes || '').trim().toLowerCase();
 
+  const durationHours = calculateShiftDurationHours(
+    shift.startTime,
+    shift.endTime,
+    day,
+    shift.notes,
+    shift.weekNumber,
+    shift.department
+  );
+
+  if (shift.department === 'keuken') {
+    if (isFullDayStartTime(shift.startTime)) {
+      return {
+        isSluit: false,
+        isHulpsluit: false,
+        calculatedEndTimeStr: '',
+        durationHours: KITCHEN_FULL_DAY_HOURS,
+        badgeLabel: lang === 'en' ? '~13h (Full day)' : '~13u (De hele dag)',
+        explanation:
+          lang === 'en'
+            ? 'Kitchen full day counts as approximately 13 hours.'
+            : 'Een volledige dag in de keuken telt voor ongeveer 13 uur.'
+      };
+    }
+    return {
+      isSluit: false,
+      isHulpsluit: false,
+      calculatedEndTimeStr: '',
+      durationHours
+    };
+  }
+
   const isHulpsluit = lowerEnd === 'hulpsluit' || lowerEnd.startsWith('hulp') || notesLower.includes('hulpsluit');
   const isSluit = !isHulpsluit && (lowerEnd === 'sluit' || lowerEnd.startsWith('sluit') || notesLower.includes('sluit'));
-
-  const durationHours = calculateShiftDurationHours(shift.startTime, shift.endTime, day, shift.notes, shift.weekNumber);
 
   if (isHulpsluit) {
     return {
@@ -233,14 +279,19 @@ export function getShiftTimingDetails(
 
 /**
  * Calculates duration of a shift in hours.
+ * For kitchen staff ('keuken'), a full-day shift ('Open' / 'De hele dag') counts as ~13 hours.
  */
 export function calculateShiftDurationHours(
   startTime: string,
   endTime: string,
   day = 0,
   notes?: string,
-  weekNumber?: number
+  weekNumber?: number,
+  department?: Department
 ): number {
+  if (department === 'keuken' && isFullDayStartTime(startTime)) {
+    return KITCHEN_FULL_DAY_HOURS;
+  }
   if (!endTime || !endTime.trim()) return 0;
   const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
   let end = timeStringToDecimalHours(endTime, true, day, notes, weekNumber);
@@ -294,15 +345,16 @@ export interface MinorShiftValidationResult {
  */
 export function validateMinorShift(
   employee?: Employee | null,
-  shift?: { startTime?: string; endTime?: string; day?: number; notes?: string; weekNumber?: number },
+  shift?: { startTime?: string; endTime?: string; day?: number; notes?: string; weekNumber?: number; department?: Department },
   existingShiftsOnSameDay: Shift[] = [],
   currentShiftId?: string,
   lang: 'nl' | 'en' = 'nl'
 ): MinorShiftValidationResult {
   const startTime = shift?.startTime || '16u00';
-  const endTime = shift?.endTime || '';
+  const effectiveDept = shift?.department || employee?.department;
+  const endTime = effectiveDept === 'keuken' ? '' : (shift?.endTime || '');
   const day = shift?.day !== undefined ? shift.day : 0;
-  const shiftHours = calculateShiftDurationHours(startTime, endTime, day, shift?.notes, shift?.weekNumber);
+  const shiftHours = calculateShiftDurationHours(startTime, endTime, day, shift?.notes, shift?.weekNumber, effectiveDept);
 
   if (!employee) {
     return { valid: true, isMinor: false, age: null, shiftHours };
@@ -364,7 +416,7 @@ export function validateMinorShift(
     s => s.employeeId === employee.id && s.day === day && (!currentShiftId || s.id !== currentShiftId)
   );
   const otherHoursToday = otherShiftsToday.reduce(
-    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? shift?.weekNumber),
+    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? shift?.weekNumber, s.department || employee.department),
     0
   );
 
@@ -399,14 +451,15 @@ export interface WeeklyHoursComplianceResult {
 export function calculateEmployeeWeeklyHours(
   employeeId: string,
   weekNumber: number,
-  shifts: Shift[]
+  shifts: Shift[],
+  fallbackDepartment?: Department
 ): number {
   if (!employeeId || employeeId === 'open_shift') return 0;
   const empShifts = shifts.filter(
     s => s.employeeId === employeeId && (s.weekNumber || 26) === weekNumber
   );
   const total = empShifts.reduce(
-    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber),
+    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber, s.department || fallbackDepartment),
     0
   );
   return Math.round(total * 10) / 10;

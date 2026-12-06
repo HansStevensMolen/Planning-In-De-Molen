@@ -1261,7 +1261,7 @@ export default function ManagerDashboard({
     if (assignedEmp) {
       const minorValidation = validateMinorShift(
         assignedEmp,
-        { startTime: selectedShift.startTime, endTime: finalEndTime, day: selectedShift.day, weekNumber: targetWeekNumber },
+        { startTime: selectedShift.startTime, endTime: finalEndTime, day: selectedShift.day, weekNumber: targetWeekNumber, department: shiftDept },
         shifts.filter(s => s.weekNumber === targetWeekNumber),
         selectedShift.id,
         lang
@@ -2371,7 +2371,7 @@ export default function ManagerDashboard({
 
             // Compliance check
             const empComplianceList = deptEmployees.map(emp => {
-              const hours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+              const hours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
               const compliance = checkWeeklyHoursCompliance(emp, hours, lang);
               return { emp, ...compliance };
             });
@@ -2590,7 +2590,7 @@ export default function ManagerDashboard({
                         </div>
                         <div className="max-h-48 overflow-y-auto space-y-1 divide-y divide-slate-100">
                           {scheduledStaff.map((emp) => {
-                            const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+                            const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
                             return (
                               <div key={emp.id} className="pt-1 flex items-center justify-between">
                                 <span className="font-bold text-slate-800 truncate">{emp.name}</span>
@@ -3086,7 +3086,7 @@ export default function ManagerDashboard({
                         const isAvail = dayAvail?.status === 'available' || dayAvail?.status === 'preferred';
                         const isPref = dayAvail?.status === 'preferred';
                         const isUnavail = dayAvail?.status === 'unavailable';
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
                         const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                         return (
@@ -3380,7 +3380,7 @@ export default function ManagerDashboard({
                     </tr>
                   ) : (
                     deptEmployees.map((emp) => {
-                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts);
+                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
                       const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
                       const { isOvertime, isVastUnderhours, isVastOptimal, excessHours, shortageHours } = compliance;
                       const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
@@ -4927,7 +4927,7 @@ export default function ManagerDashboard({
                         const employeeAvail = effectiveResult.availability;
                         const isFromRecurring = effectiveResult.source === 'recurring';
                         const empWeekShifts = availShifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availShifts);
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availShifts, emp.department);
                         const isScheduledThisWeek = empWeekShifts.length > 0;
                         
                         return (
@@ -6278,7 +6278,7 @@ export default function ManagerDashboard({
                               ) : null}
                               {renderExperienceBadge(emp.experience)}
                               {(() => {
-                                const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, scopedShifts);
+                                const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, scopedShifts, emp.department);
                                 const compliance = checkWeeklyHoursCompliance(emp, empHours);
                                 if (compliance.isOvertime) {
                                   return (
@@ -7310,10 +7310,12 @@ export default function ManagerDashboard({
 
         const isKitchenShiftModal = isKitchenMode || selectedShift.department === 'keuken' || currentAssignedEmp?.department === 'keuken';
 
+        const effectiveModalDept: Department = isKitchenShiftModal ? 'keuken' : (selectedShift.department || currentAssignedEmp?.department || 'zaal');
+
         const currentShiftValidation = selectedShift.employeeId && selectedShift.startTime && (isKitchenShiftModal || selectedShift.endTime) && selectedShift.day !== undefined
           ? validateMinorShift(
               currentAssignedEmp,
-              { startTime: selectedShift.startTime, endTime: isKitchenShiftModal ? '' : (selectedShift.endTime || ''), day: selectedShift.day, weekNumber: modalWeekNumber },
+              { startTime: selectedShift.startTime, endTime: isKitchenShiftModal ? '' : (selectedShift.endTime || ''), day: selectedShift.day, weekNumber: modalWeekNumber, department: effectiveModalDept },
               scopedShifts.filter(s => s.weekNumber === modalWeekNumber),
               selectedShift.id
             )
@@ -7329,7 +7331,7 @@ export default function ManagerDashboard({
           s.id !== selectedShift.id
         );
         const existingWeekHours = Math.round(
-          otherShiftsInWeek.reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? modalWeekNumber), 0) * 10
+          otherShiftsInWeek.reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? modalWeekNumber, s.department || currentAssignedEmp?.department), 0) * 10
         ) / 10;
         const effectiveModalEnd = isKitchenShiftModal ? '' : (selectedShift.endTime || '01:00');
         const currentShiftDuration = calculateShiftDurationHours(
@@ -7337,14 +7339,16 @@ export default function ManagerDashboard({
           effectiveModalEnd,
           selectedShift.day !== undefined ? selectedShift.day : 0,
           selectedShift.notes,
-          modalWeekNumber
+          modalWeekNumber,
+          effectiveModalDept
         );
         const shiftTiming = getShiftTimingDetails({
           startTime: selectedShift.startTime || (isKitchenShiftModal ? '16u00' : '17:00'),
           endTime: effectiveModalEnd,
           day: selectedShift.day !== undefined ? selectedShift.day : 0,
           notes: selectedShift.notes,
-          weekNumber: modalWeekNumber
+          weekNumber: modalWeekNumber,
+          department: effectiveModalDept
         });
         const projectedWeekHours = Math.round((existingWeekHours + currentShiftDuration) * 10) / 10;
         const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours);
@@ -8031,9 +8035,19 @@ export default function ManagerDashboard({
                         <span className="font-black text-orange-700 text-sm">
                           {formatShiftRangeDisplay(selectedShift.startTime || '16u00', '', lang, 'keuken')}
                         </span>
+                        {currentShiftDuration > 0 && (
+                          <span className="font-black text-amber-900 font-mono text-xs bg-amber-100 px-1.5 py-0.5 rounded-md border border-amber-200">
+                            ~{currentShiftDuration} uur
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] opacity-85 font-medium">
-                        {t('Einduur is voor het keukenpersoneel niet van toepassing.', 'End time is not applicable for kitchen staff.')}
+                        {currentShiftDuration > 0
+                          ? t(
+                              "Voor 'De hele dag' in de keuken wordt ongeveer 13 uur gerekend (einduur is niet van toepassing).",
+                              "A full day in the kitchen counts as approximately 13 hours (end time is not applicable)."
+                            )
+                          : t('Einduur is voor het keukenpersoneel niet van toepassing.', 'End time is not applicable for kitchen staff.')}
                       </p>
                     </div>
                   </div>

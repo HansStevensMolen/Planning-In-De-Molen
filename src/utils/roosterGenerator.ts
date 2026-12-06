@@ -354,10 +354,11 @@ export function generateSmartAutoPlan(
 
         // Wetgeving controle voor minderjarigen (<18): mag niet na 23u00 & max 8u/dag
         if (isEmpMinor) {
-          if (isShiftEndingAfter23(candidateEnd, day, slot.notes, weekNumber)) {
+          if (slot.department !== 'keuken' && isShiftEndingAfter23(candidateEnd, day, slot.notes, weekNumber)) {
             candidateEnd = '23u00';
           }
-          const duration = calculateShiftDurationHours(candidateStart, candidateEnd, day, slot.notes, weekNumber);
+          const effectiveEnd = slot.department === 'keuken' ? '' : candidateEnd;
+          const duration = calculateShiftDurationHours(candidateStart, effectiveEnd, day, slot.notes, weekNumber, slot.department);
           if (duration > 8) {
             continue; // Overschrijdt 8 uur per dag limiet
           }

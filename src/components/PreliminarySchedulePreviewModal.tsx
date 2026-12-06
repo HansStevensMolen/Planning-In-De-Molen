@@ -120,7 +120,7 @@ export default function PreliminarySchedulePreviewModal({
 
   const selectedEmpWeeklyHours = useMemo(() => {
     return Math.round(
-      selectedEmpShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber), 0) * 10
+      selectedEmpShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber, sh.department || selectedEmp?.department), 0) * 10
     ) / 10;
   }, [selectedEmpShifts]);
 
@@ -133,7 +133,7 @@ export default function PreliminarySchedulePreviewModal({
         const draftCount = empShifts.filter(s => s.status === 'draft').length;
         const pubCount = empShifts.filter(s => s.status === 'published').length;
         const totalHours = Math.round(
-          empShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber), 0) * 10
+          empShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber, sh.department || emp.department), 0) * 10
         ) / 10;
         return {
           emp,
@@ -350,7 +350,7 @@ export default function PreliminarySchedulePreviewModal({
                     .sort((a, b) => parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime));
 
                   const dayTotalHours = Math.round(
-                    dayShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber), 0) * 10
+                    dayShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber, sh.department), 0) * 10
                   ) / 10;
 
                   const hasDraftOnDay = dayShifts.some(s => s.status === 'draft');
@@ -566,7 +566,7 @@ export default function PreliminarySchedulePreviewModal({
                         const dayName = DAYS_OF_WEEK[sh.day];
                         const dateStr = weekMeta.dayDatesFull ? weekMeta.dayDatesFull[sh.day] : '';
                         const isDraft = sh.status === 'draft';
-                        const hours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber);
+                        const hours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? weekNumber, sh.department || selectedEmp?.department);
 
                         // Find colleagues on the same day
                         const colleagues = allWeekShifts

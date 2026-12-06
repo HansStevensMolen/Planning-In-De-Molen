@@ -219,7 +219,8 @@ export default function ScheduleGanttTimeline({
     });
 
     filteredShifts.forEach(s => {
-      totalScheduledHours += calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek);
+      const empDept = employees.find(e => e.id === s.employeeId)?.department;
+      totalScheduledHours += calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek, s.department || empDept);
       const endLower = (s.endTime || '').toLowerCase();
       const notesLower = (s.notes || '').toLowerCase();
       if (endLower.includes('hulpsluit') || notesLower.includes('hulpsluit') || endLower.startsWith('hulp')) {
@@ -677,7 +678,7 @@ export default function ScheduleGanttTimeline({
                 {ganttRows.map((emp) => {
                   const empShifts = filteredShifts.filter(s => s.employeeId === emp.id);
                   const totalEmpHours = Math.round(
-                    empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek), 0) * 10
+                    empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek, s.department || emp.department), 0) * 10
                   ) / 10;
 
                   return (
@@ -757,7 +758,7 @@ export default function ScheduleGanttTimeline({
                           const endLower = (shift.endTime || '').toLowerCase();
                           const isSluit = !isKeuken && (endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit'));
                           const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || emp.department || 'zaal');
-                          const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek) * 10) / 10;
+                          const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek, shift.department || emp.department) * 10) / 10;
 
                           return (
                             <div

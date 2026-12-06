@@ -2,7 +2,8 @@ import { Department, Employee, Shift, WorkedHoursEntry } from '../types';
 import {
   calculateShiftDurationHours,
   getHulpsluitActualEndTime,
-  getSluitActualEndTime
+  getSluitActualEndTime,
+  isFullDayStartTime
 } from './employeeAgeUtils';
 import { CURRENT_WEEK_NUMBER } from './weekUtils';
 
@@ -110,10 +111,16 @@ export function normalizeToClockHHMM(
 /**
  * Resolves a Shift's start and end times into clean HH:MM strings.
  */
-export function resolveShiftClockTimes(shift: Pick<Shift, 'startTime' | 'endTime' | 'day' | 'notes' | 'weekNumber'>): {
+export function resolveShiftClockTimes(shift: Pick<Shift, 'startTime' | 'endTime' | 'day' | 'notes' | 'weekNumber' | 'department'>): {
   startTime: string;
   endTime: string;
 } {
+  if (shift.department === 'keuken' && isFullDayStartTime(shift.startTime)) {
+    return {
+      startTime: '10:00',
+      endTime: '23:00'
+    };
+  }
   return {
     startTime: normalizeToClockHHMM(shift.startTime, false, shift.day, shift.notes, shift.weekNumber),
     endTime: normalizeToClockHHMM(shift.endTime, true, shift.day, shift.notes, shift.weekNumber)
@@ -167,7 +174,7 @@ export function getEffectiveDayWorkedHours(
   );
 
   const scheduledHoursRaw = scheduledShifts.reduce(
-    (acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber),
+    (acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? weekNumber, s.department || fallbackDepartment),
     0
   );
   const scheduledHours = Math.round(scheduledHoursRaw * 10) / 10;
