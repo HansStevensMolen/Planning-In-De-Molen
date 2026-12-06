@@ -49,8 +49,14 @@ import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability, Day
 import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeAvailability } from '../utils/weekUtils';
 import {
   getComparable2025HoursForDepartment,
+  getComparable2025RevenuePerHourForDepartment,
+  getComparable2025ScopeSummary,
+  getComparable2025StatusForDepartment,
   getDecember2026DayForecast,
-  getDecember2026WeekComparable2025Summary
+  getDecember2026WeekComparable2025Summary,
+  getHoursStatusBadgeMeta,
+  getWeekDayBelgianHolidayInfo,
+  getWeekDayComparablePreviousYear
 } from '../utils/december2026Forecast';
 import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
 import { getSluitOptionLabel } from '../utils/availabilityTimeOptions';
@@ -310,8 +316,19 @@ export default function AvailabilityGanttTimeline({
           : totalHours;
 
       const ref2025 = getDecember2026DayForecast(selectedWeek, dayIdx);
+      const holidayInfo = getWeekDayBelgianHolidayInfo(selectedWeek, dayIdx);
+      const comparablePrevDay = getWeekDayComparablePreviousYear(selectedWeek, dayIdx);
       const lastYearHours = ref2025
         ? getComparable2025HoursForDepartment(ref2025, selectedDeptFilter)
+        : null;
+      const lastYearStatus = ref2025
+        ? getComparable2025StatusForDepartment(ref2025, selectedDeptFilter)
+        : null;
+      const lastYearScope = ref2025
+        ? getComparable2025ScopeSummary(ref2025, selectedDeptFilter)
+        : null;
+      const lastYearRevPerHour = ref2025
+        ? getComparable2025RevenuePerHourForDepartment(ref2025, selectedDeptFilter)
         : null;
 
       return {
@@ -323,7 +340,12 @@ export default function AvailabilityGanttTimeline({
         draftHours,
         publishedHours,
         ref2025,
-        lastYearHours
+        holidayInfo,
+        comparablePrevDay,
+        lastYearHours,
+        lastYearStatus,
+        lastYearScope,
+        lastYearRevPerHour
       };
     });
   }, [employees, weekShifts, selectedWeek, selectedDeptFilter, selectedStatuutFilter]);
@@ -336,6 +358,17 @@ export default function AvailabilityGanttTimeline({
       const draftHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.draftHours, 0) * 100) / 100;
       const publishedHours = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.publishedHours, 0) * 100) / 100;
       const week2025 = getDecember2026WeekComparable2025Summary(selectedWeek, selectedDeptFilter);
+      const weekSchoolHoliday = dailyHoursComparison.find(d => d.holidayInfo?.isSchoolHoliday)?.holidayInfo || null;
+      const weekStatusCounts = dailyHoursComparison.reduce(
+        (acc, d) => {
+          if (d.lastYearStatus === 'sufficient') acc.sufficient++;
+          else if (d.lastYearStatus === 'too_many') acc.tooMany++;
+          else if (d.lastYearStatus === 'attention') acc.attention++;
+          else if (d.lastYearStatus === 'too_few') acc.tooFew++;
+          return acc;
+        },
+        { sufficient: 0, tooMany: 0, attention: 0, tooFew: 0 }
+      );
 
       return {
         label: `Hele Week ${selectedWeek}`,
@@ -348,7 +381,15 @@ export default function AvailabilityGanttTimeline({
         lastYearLabel: week2025.daysCovered < 7 ? `Dec 2025 (${week2025.daysCovered}d)` : 'Vergelijkbare week 2025',
         lastYearHours: week2025.daysCovered > 0 ? week2025.filteredHours : null,
         lastYearZaalHours: week2025.zaalHours,
-        lastYearKeukenHours: week2025.keukenHours
+        lastYearKeukenHours: week2025.keukenHours,
+        lastYearStatus: null,
+        lastYearScope: null,
+        lastYearStatusZaal: null,
+        lastYearStatusKeuken: null,
+        lastYearRevPerHour: null,
+        holidayInfo: weekSchoolHoliday,
+        comparablePrevDay: null,
+        weekStatusCounts
       };
     }
 
@@ -362,10 +403,21 @@ export default function AvailabilityGanttTimeline({
       draftHours: dayComp.draftHours,
       publishedHours: dayComp.publishedHours,
       hasLastYear: Boolean(dayComp.ref2025),
-      lastYearLabel: dayComp.ref2025?.comparable2025LabelFull || 'Vorig jaar (2025)',
+      lastYearLabel:
+        dayComp.ref2025?.comparable2025LabelFull ||
+        dayComp.comparablePrevDay?.comparableLabelFull ||
+        'Vorig jaar (2025)',
       lastYearHours: dayComp.lastYearHours,
       lastYearZaalHours: dayComp.ref2025?.comparable2025ZaalHours ?? null,
-      lastYearKeukenHours: dayComp.ref2025?.comparable2025KeukenHours ?? null
+      lastYearKeukenHours: dayComp.ref2025?.comparable2025KeukenHours ?? null,
+      lastYearStatus: dayComp.lastYearStatus,
+      lastYearScope: dayComp.lastYearScope,
+      lastYearStatusZaal: dayComp.ref2025?.comparable2025StatusZaal ?? null,
+      lastYearStatusKeuken: dayComp.ref2025?.comparable2025StatusKeuken ?? null,
+      lastYearRevPerHour: dayComp.lastYearRevPerHour,
+      holidayInfo: dayComp.holidayInfo,
+      comparablePrevDay: dayComp.comparablePrevDay,
+      weekStatusCounts: null
     };
   }, [dailyHoursComparison, selectedDay, selectedWeek, selectedDeptFilter]);
 
@@ -585,6 +637,18 @@ export default function AvailabilityGanttTimeline({
                   {dayDateInfo.shortDate}
                 </span>
               </div>
+              {dayHoursComp.holidayInfo?.badgeLabel && (
+                <span
+                  className={`mt-1 inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded-md border truncate max-w-full ${
+                    isSelected
+                      ? 'bg-sky-500/25 text-sky-100 border-sky-400/50'
+                      : 'bg-sky-50 text-sky-900 border-sky-200'
+                  }`}
+                  title={dayHoursComp.holidayInfo.fullLabel || dayHoursComp.holidayInfo.badgeLabel}
+                >
+                  🏫 {dayHoursComp.holidayInfo.schoolHoliday?.shortName || dayHoursComp.holidayInfo.badgeLabel}
+                </span>
+              )}
               <div className="flex items-center gap-1.5 mt-1.5">
                 <span className={`text-[10px] font-black px-1.5 py-0.2 rounded ${
                   isSelected 
@@ -607,15 +671,28 @@ export default function AvailabilityGanttTimeline({
                   </span>
                 </div>
                 {dayHoursComp.lastYearHours !== null && (
-                  <div
-                    className="flex items-center justify-between gap-2"
-                    title={`Vorig jaar (${dayHoursComp.ref2025?.comparable2025LabelFull}): ${dayHoursComp.ref2025?.comparable2025ZaalHours}u zaal + ${dayHoursComp.ref2025?.comparable2025KeukenHours}u keuken`}
-                  >
-                    <span className={isSelected ? 'text-amber-300' : 'text-amber-700'}>Vorig jaar:</span>
-                    <span className={`font-black ${isSelected ? 'text-amber-200' : 'text-amber-900'}`}>
-                      {dayHoursComp.lastYearHours}u
-                    </span>
-                  </div>
+                  <>
+                    <div
+                      className="flex items-center justify-between gap-2"
+                      title={`Vorig jaar (${dayHoursComp.ref2025?.comparable2025LabelFull}): ${dayHoursComp.ref2025?.comparable2025ZaalHours}u zaal + ${dayHoursComp.ref2025?.comparable2025KeukenHours}u keuken`}
+                    >
+                      <span className={isSelected ? 'text-amber-300' : 'text-amber-700'}>Vorig jaar:</span>
+                      <span className={`font-black ${isSelected ? 'text-amber-200' : 'text-amber-900'}`}>
+                        {dayHoursComp.lastYearHours}u
+                      </span>
+                    </div>
+                    {dayHoursComp.lastYearScope && (
+                      <div
+                        className={`mt-0.5 text-[8.5px] font-black px-1.5 py-0.5 rounded border text-center leading-tight ${dayHoursComp.lastYearScope.badgeMeta.compactClass}`}
+                        title={`${dayHoursComp.lastYearScope.fullText}${dayHoursComp.lastYearRevPerHour ? ` (€${dayHoursComp.lastYearRevPerHour.toFixed(0)}/u)` : ''}`}
+                      >
+                        <div className="truncate">&apos;25: {dayHoursComp.lastYearScope.compactText}</div>
+                        {dayHoursComp.lastYearScope.subNote && (
+                          <div className="text-[7.5px] font-bold opacity-85 truncate">{dayHoursComp.lastYearScope.subNote}</div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </button>
@@ -674,7 +751,7 @@ export default function AvailabilityGanttTimeline({
                 selectedDeptFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Alles
+              🌐 Alles
             </button>
             <button
               type="button"
@@ -683,7 +760,7 @@ export default function AvailabilityGanttTimeline({
                 selectedDeptFilter === 'zaal' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Zaal
+              🍽️ Zaal
             </button>
             <button
               type="button"
@@ -692,7 +769,7 @@ export default function AvailabilityGanttTimeline({
                 selectedDeptFilter === 'keuken' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Keuken
+              🍳 Keuken
             </button>
           </div>
 
@@ -798,25 +875,92 @@ export default function AvailabilityGanttTimeline({
         </div>
 
         <div className="bg-amber-50/70 border border-amber-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+          <div className="min-w-0 space-y-1">
+            <div className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1.5 flex-wrap">
               <TrendingUp size={12} className="text-amber-700 shrink-0" />
               <span>Vorig jaar ingepland / gewerkt (2025)</span>
+              {activeHoursComparison.holidayInfo?.badgeLabel && (
+                <span className="px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[9.5px] font-black normal-case">
+                  🏫 {activeHoursComparison.holidayInfo.fullLabel || activeHoursComparison.holidayInfo.badgeLabel} (BE)
+                </span>
+              )}
             </div>
             {activeHoursComparison.hasLastYear && activeHoursComparison.lastYearHours !== null ? (
-              <div className="text-[11px] text-amber-900 font-semibold mt-0.5 truncate">
-                <span className="font-bold">{activeHoursComparison.lastYearLabel}</span>
-                {selectedDeptFilter === 'all' &&
-                  activeHoursComparison.lastYearZaalHours !== null &&
-                  activeHoursComparison.lastYearKeukenHours !== null && (
-                    <span className="text-amber-800">
-                      {' '}• Zaal {activeHoursComparison.lastYearZaalHours}u • Keuken {activeHoursComparison.lastYearKeukenHours}u
-                    </span>
-                  )}
-              </div>
+              <>
+                <div className="text-[11px] text-amber-900 font-semibold truncate">
+                  <span className="font-bold">{activeHoursComparison.lastYearLabel}</span>
+                  {selectedDeptFilter === 'all' &&
+                    activeHoursComparison.lastYearZaalHours !== null &&
+                    activeHoursComparison.lastYearKeukenHours !== null && (
+                      <span className="text-amber-800">
+                        {' '}• 🍽️ Zaal {activeHoursComparison.lastYearZaalHours}u • 🍳 Keuken {activeHoursComparison.lastYearKeukenHours}u
+                      </span>
+                    )}
+                </div>
+                {activeHoursComparison.lastYearScope && (() => {
+                  const scopeSummary = activeHoursComparison.lastYearScope;
+                  const zaalMeta = activeHoursComparison.lastYearStatusZaal
+                    ? getHoursStatusBadgeMeta(activeHoursComparison.lastYearStatusZaal)
+                    : null;
+                  const keukenMeta = activeHoursComparison.lastYearStatusKeuken
+                    ? getHoursStatusBadgeMeta(activeHoursComparison.lastYearStatusKeuken)
+                    : null;
+                  return (
+                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10px] font-black ${scopeSummary.badgeMeta.badgeClass}`}
+                        title={`${scopeSummary.fullText}${activeHoursComparison.lastYearRevPerHour ? ` — Omzet/uur 2025: €${activeHoursComparison.lastYearRevPerHour.toFixed(2)}/u` : ''}`}
+                      >
+                        Beoordeling &apos;25: {scopeSummary.fullText}
+                      </span>
+                      {selectedDeptFilter === 'all' && zaalMeta && keukenMeta && (
+                        <span className="text-[10px] font-bold text-slate-600">
+                          (🍽️ Zaal: <span className="font-black text-slate-800">{zaalMeta.shortLabel}</span> • 🍳 Keuken:{' '}
+                          <span className="font-black text-slate-800">{keukenMeta.shortLabel}</span>)
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+                {selectedDay === 'week' && activeHoursComparison.weekStatusCounts && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[9.5px] font-black pt-0.5">
+                    {activeHoursComparison.weekStatusCounts.sufficient > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200">
+                        {activeHoursComparison.weekStatusCounts.sufficient}d voldoende
+                      </span>
+                    )}
+                    {activeHoursComparison.weekStatusCounts.tooMany > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-900 border border-red-200">
+                        {activeHoursComparison.weekStatusCounts.tooMany}d te veel
+                      </span>
+                    )}
+                    {activeHoursComparison.weekStatusCounts.attention > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-200">
+                        {activeHoursComparison.weekStatusCounts.attention}d iets te veel
+                      </span>
+                    )}
+                    {activeHoursComparison.weekStatusCounts.tooFew > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-200">
+                        {activeHoursComparison.weekStatusCounts.tooFew}d te weinig
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="text-[11px] text-slate-500 font-medium mt-0.5">
-                Geen 2025-referentiedata beschikbaar voor deze week.
+              <div className="text-[11px] text-slate-600 font-medium">
+                {activeHoursComparison.comparablePrevDay ? (
+                  <>
+                    Overeenkomstige dag vorig jaar:{' '}
+                    <strong className="text-slate-800">{activeHoursComparison.comparablePrevDay.comparableLabelFull}</strong>
+                    {activeHoursComparison.comparablePrevDay.matchedBySchoolHoliday && (
+                      <span className="text-sky-800 font-bold"> (schoolvakantie-koppeling)</span>
+                    )}
+                    <span className="block text-[10px] text-slate-500">Geen geüploade 2025-uren voor deze week.</span>
+                  </>
+                ) : (
+                  'Geen 2025-referentiedata beschikbaar voor deze week.'
+                )}
               </div>
             )}
           </div>
@@ -1037,17 +1181,36 @@ export default function AvailabilityGanttTimeline({
                       }`}
                     >
                       {/* Left Column: Employee details + Action button */}
-                      <div className="w-64 min-w-[250px] max-w-[250px] p-3 border-r border-slate-100 shrink-0 bg-white space-y-1.5">
+                      <div
+                        className={`w-64 min-w-[250px] max-w-[250px] p-3 border-r border-slate-100 border-l-4 shrink-0 bg-white space-y-1.5 ${
+                          emp.department === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
+                        }`}
+                      >
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-7 h-7 rounded-xl bg-orange-100 text-orange-950 font-black text-xs flex items-center justify-center shrink-0">
+                            <div
+                              className={`w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${
+                                emp.department === 'keuken'
+                                  ? 'bg-amber-100 text-amber-950'
+                                  : 'bg-orange-100 text-orange-950'
+                              }`}
+                            >
                               {emp.name.charAt(0)}
                             </div>
                             <div className="min-w-0">
                               <span className="font-black text-xs text-slate-900 truncate block">
                                 {emp.name}
                               </span>
-                              <div className="flex items-center gap-1 flex-wrap">
+                              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                <span
+                                  className={`text-[8.5px] font-black uppercase px-1.5 py-0.2 rounded border ${
+                                    emp.department === 'keuken'
+                                      ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                      : 'bg-orange-100 text-orange-950 border-orange-200'
+                                  }`}
+                                >
+                                  {emp.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                </span>
                                 <span className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded ${
                                   emp.statuut === 'Vast'
                                     ? 'bg-indigo-100 text-indigo-900'

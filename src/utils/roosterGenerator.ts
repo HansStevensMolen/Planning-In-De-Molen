@@ -240,14 +240,26 @@ export function generateSmartAutoPlan(
   weekNumber: number,
   employees: Employee[],
   availabilities: EmployeeAvailability[] = [],
-  forcePublished = false
+  forcePublished = false,
+  departmentScope?: Department
 ): Shift[] {
   if (!employees || employees.length === 0) {
     return [];
   }
 
   const activeEmployees = employees.filter(e => e.active !== false);
-  const pool = activeEmployees.length > 0 ? activeEmployees : employees;
+  const deptScopedEmployees = departmentScope
+    ? activeEmployees.filter(e => (e.department || 'zaal') === departmentScope)
+    : activeEmployees;
+  const pool = deptScopedEmployees.length > 0
+    ? deptScopedEmployees
+    : departmentScope
+      ? employees.filter(e => (e.department || 'zaal') === departmentScope)
+      : (activeEmployees.length > 0 ? activeEmployees : employees);
+
+  if (pool.length === 0) {
+    return [];
+  }
 
   // Track assigned shifts per employee in this week
   const shiftCounts: Record<string, number> = {};
@@ -282,9 +294,12 @@ export function generateSmartAutoPlan(
   // Plan day by day (0 = Maandag to 6 = Zondag)
   for (let day = 0; day < 7; day++) {
     const dayReq = getDailyShiftRequirements(day);
+    const slotsToFill = departmentScope
+      ? dayReq.slots.filter(sl => sl.department === departmentScope)
+      : dayReq.slots;
     const assignedToday = new Set<string>();
 
-    for (const slot of dayReq.slots) {
+    for (const slot of slotsToFill) {
       // Score all candidate employees for this specific slot
       let bestCandidate: Employee | null = null;
       let highestScore = -Infinity;

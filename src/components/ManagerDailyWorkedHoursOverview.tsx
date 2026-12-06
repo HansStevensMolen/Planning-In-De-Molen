@@ -26,8 +26,13 @@ import {
 import {
   DECEMBER_2026_WEEK_NUMBERS,
   getComparable2025HoursForDepartment,
+  getComparable2025RevenuePerHourForDepartment,
+  getComparable2025ScopeSummary,
   getDecember2026DayForecast,
-  getDecember2026WeekComparable2025Summary
+  getDecember2026WeekComparable2025Summary,
+  getHoursStatusBadgeMeta,
+  getWeekDayBelgianHolidayInfo,
+  getWeekDayComparablePreviousYear
 } from '../utils/december2026Forecast';
 import {
   buildWorkedHoursEntryId,
@@ -94,6 +99,16 @@ export default function ManagerDailyWorkedHoursOverview({
     [selectedWeek]
   );
 
+  const dayHolidayInfos = useMemo(
+    () => Array.from({ length: 7 }, (_, dayIdx) => getWeekDayBelgianHolidayInfo(selectedWeek, dayIdx)),
+    [selectedWeek]
+  );
+
+  const dayComparablePrev = useMemo(
+    () => Array.from({ length: 7 }, (_, dayIdx) => getWeekDayComparablePreviousYear(selectedWeek, dayIdx)),
+    [selectedWeek]
+  );
+
   const week2025Ref = useMemo(
     () => getDecember2026WeekComparable2025Summary(selectedWeek, departmentFilter),
     [selectedWeek, departmentFilter]
@@ -112,13 +127,18 @@ export default function ManagerDailyWorkedHoursOverview({
 
   const sortedRows = useMemo(() => {
     return [...summary.employeeRows].sort((a, b) => {
+      if (departmentFilter === 'all') {
+        const deptOrderA = a.employee.department === 'keuken' ? 1 : 0;
+        const deptOrderB = b.employee.department === 'keuken' ? 1 : 0;
+        if (deptOrderA !== deptOrderB) return deptOrderA - deptOrderB;
+      }
       // Show employees with hours in this week first, then alphabetically
       if ((b.totalEffectiveHours > 0 ? 1 : 0) !== (a.totalEffectiveHours > 0 ? 1 : 0)) {
         return b.totalEffectiveHours > 0 ? 1 : -1;
       }
       return (a.employee?.name || '').localeCompare(b.employee?.name || '');
     });
-  }, [summary.employeeRows]);
+  }, [summary.employeeRows, departmentFilter]);
 
   const currentWeekIdx = availableWeeks.indexOf(selectedWeek);
   const canPrev = currentWeekIdx > 0;
@@ -281,6 +301,15 @@ export default function ManagerDailyWorkedHoursOverview({
           '""'
         ]);
       }
+      ref2025Rows.push([
+        '"2025 BEOORDELING (ZAAL/KEUKEN/BEIDEN)"',
+        '""',
+        '""',
+        ...dayForecasts.map(f => (f ? `"${getComparable2025ScopeSummary(f, departmentFilter).fullText}"` : '""')),
+        '""',
+        '""',
+        '""'
+      ]);
     }
 
     const csvContent =
@@ -345,15 +374,35 @@ export default function ManagerDailyWorkedHoursOverview({
             </button>
           </div>
 
-          <select
-            value={departmentFilter}
-            onChange={(e) => setDepartmentFilter(e.target.value as 'all' | Department)}
-            className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
-          >
-            <option value="all">Alle afdelingen</option>
-            <option value="zaal">Zaal</option>
-            <option value="keuken">Keuken</option>
-          </select>
+          <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-0.5 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setDepartmentFilter('all')}
+              className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                departmentFilter === 'all' ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              🌐 Alle
+            </button>
+            <button
+              type="button"
+              onClick={() => setDepartmentFilter('zaal')}
+              className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                departmentFilter === 'zaal' ? 'bg-orange-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              🍽️ Zaal
+            </button>
+            <button
+              type="button"
+              onClick={() => setDepartmentFilter('keuken')}
+              className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                departmentFilter === 'keuken' ? 'bg-amber-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+              }`}
+            >
+              🍳 Keuken
+            </button>
+          </div>
 
           <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer select-none">
             <input
@@ -456,8 +505,16 @@ export default function ManagerDailyWorkedHoursOverview({
             const dayInfo = getDayDateInfo(selectedWeek, dayBucket.day);
             const isSelectedDay = selectedDayDetail === dayBucket.day;
             const dayForecast = dayForecasts[dayBucket.day];
+            const holidayInfo = dayHolidayInfos[dayBucket.day];
+            const prevDay = dayComparablePrev[dayBucket.day];
             const comparable2025Hours = dayForecast
               ? getComparable2025HoursForDepartment(dayForecast, departmentFilter)
+              : null;
+            const scopeSummary = dayForecast
+              ? getComparable2025ScopeSummary(dayForecast, departmentFilter)
+              : null;
+            const comparable2025RevPerHour = dayForecast
+              ? getComparable2025RevenuePerHourForDepartment(dayForecast, departmentFilter)
               : null;
 
             return (
@@ -473,11 +530,21 @@ export default function ManagerDailyWorkedHoursOverview({
                     : 'bg-slate-50/70 border-slate-200/70 opacity-85'
                 }`}
               >
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
-                  <span className="text-xs font-black uppercase text-slate-800">
-                    {DAYS_SHORT_NL[dayBucket.day]}
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-400">{dayInfo.shortDate}</span>
+                <div>
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                    <span className="text-xs font-black uppercase text-slate-800">
+                      {DAYS_SHORT_NL[dayBucket.day]}
+                    </span>
+                    <span className="text-[10px] font-bold text-slate-400">{dayInfo.shortDate}</span>
+                  </div>
+                  {holidayInfo?.badgeLabel && (
+                    <div
+                      className="mt-1.5 inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-900 border border-sky-200 max-w-full truncate"
+                      title={holidayInfo.fullLabel || holidayInfo.badgeLabel}
+                    >
+                      🏫 {holidayInfo.schoolHoliday?.shortName || holidayInfo.badgeLabel}
+                    </div>
+                  )}
                 </div>
 
                 <div className="my-2">
@@ -497,10 +564,10 @@ export default function ManagerDailyWorkedHoursOverview({
                     <span>{dayBucket.scheduledFallbackHours}u</span>
                   </div>
 
-                  {dayForecast && comparable2025Hours !== null && (
+                  {dayForecast && comparable2025Hours !== null ? (
                     <div
-                      className="pt-1.5 mt-1.5 border-t border-slate-100 space-y-0.5"
-                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull}: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u totaal`}
+                      className="pt-1.5 mt-1.5 border-t border-slate-100 space-y-1"
+                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull}: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u totaal${scopeSummary ? ` • ${scopeSummary.fullText}` : ''}${comparable2025RevPerHour ? ` (€${comparable2025RevPerHour.toFixed(0)}/u)` : ''}`}
                     >
                       <div className="flex items-center justify-between text-amber-900">
                         <span className="flex items-center gap-1 truncate">
@@ -511,11 +578,28 @@ export default function ManagerDailyWorkedHoursOverview({
                       </div>
                       {departmentFilter === 'all' && (
                         <div className="text-[9.5px] font-semibold text-amber-800/90 tabular-nums">
-                          Zaal {dayForecast.comparable2025ZaalHours}u • Keuken {dayForecast.comparable2025KeukenHours}u
+                          🍽️ {dayForecast.comparable2025ZaalHours}u • 🍳 {dayForecast.comparable2025KeukenHours}u
+                        </div>
+                      )}
+                      {scopeSummary && (
+                        <div
+                          className={`text-[9px] font-black px-1.5 py-0.5 rounded-md border text-center leading-tight ${scopeSummary.badgeMeta.compactClass}`}
+                        >
+                          <div className="truncate">&apos;25: {scopeSummary.compactText}</div>
+                          {scopeSummary.subNote && (
+                            <div className="text-[8px] font-bold opacity-85 truncate">{scopeSummary.subNote}</div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
+                  ) : prevDay && holidayInfo?.isSchoolHoliday ? (
+                    <div
+                      className="pt-1.5 mt-1.5 border-t border-slate-100 text-[9px] font-semibold text-sky-800 truncate"
+                      title={`Overeenkomstige schoolvakantiedag vorig jaar: ${prevDay.comparableLabelFull}`}
+                    >
+                      ≈ {prevDay.comparableLabelShort}
+                    </div>
+                  ) : null}
                 </div>
               </button>
             );
@@ -543,22 +627,75 @@ export default function ManagerDailyWorkedHoursOverview({
             </button>
           </div>
 
-          {dayForecasts[selectedDayDetail] && (() => {
-            const f = dayForecasts[selectedDayDetail]!;
-            return (
-              <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-2 text-amber-950 font-bold">
-                  <TrendingUp size={14} className="text-amber-700 shrink-0" />
-                  <span>
-                    Vergelijkbare dag 2025: <strong>{f.comparable2025LabelFull}</strong>
-                  </span>
+          {(() => {
+            const f = dayForecasts[selectedDayDetail];
+            const hInfo = dayHolidayInfos[selectedDayDetail];
+            const prevDay = dayComparablePrev[selectedDayDetail];
+            if (!f && !hInfo?.badgeLabel && !prevDay) return null;
+
+            if (!f) {
+              return (
+                <div className="bg-sky-50/80 border border-sky-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-sky-950 font-bold flex-wrap">
+                    {hInfo?.badgeLabel && (
+                      <span className="px-2 py-0.5 rounded-lg bg-sky-100 border border-sky-300 font-black">
+                        🏫 {hInfo.fullLabel || hInfo.badgeLabel} (België)
+                      </span>
+                    )}
+                    {prevDay && (
+                      <span>
+                        Overeenkomstige dag vorig jaar: <strong>{prevDay.comparableLabelFull}</strong>
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-amber-900 font-bold tabular-nums">
-                  2025 totaal: <strong>{getComparable2025HoursForDepartment(f, departmentFilter)}u</strong>
-                  {departmentFilter === 'all' && (
-                    <span className="text-amber-800 font-semibold">
-                      {' '}(Zaal {f.comparable2025ZaalHours}u • Keuken {f.comparable2025KeukenHours}u)
+              );
+            }
+
+            const scopeSummary = getComparable2025ScopeSummary(f, departmentFilter);
+            const zaalMeta = getHoursStatusBadgeMeta(f.comparable2025StatusZaal);
+            const keukenMeta = getHoursStatusBadgeMeta(f.comparable2025StatusKeuken);
+            const revPerHour = getComparable2025RevenuePerHourForDepartment(f, departmentFilter);
+
+            return (
+              <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3.5 py-2.5 space-y-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-950 font-bold flex-wrap">
+                    <TrendingUp size={14} className="text-amber-700 shrink-0" />
+                    <span>
+                      Vergelijkbare dag 2025: <strong>{f.comparable2025LabelFull}</strong>
                     </span>
+                    {hInfo?.badgeLabel && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-black">
+                        🏫 {hInfo.fullLabel || hInfo.badgeLabel} (BE)
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-amber-900 font-bold tabular-nums">
+                    2025 gewerkt: <strong>{getComparable2025HoursForDepartment(f, departmentFilter)}u</strong>
+                    {departmentFilter === 'all' && (
+                      <span className="text-amber-800 font-semibold">
+                        {' '}(🍽️ Zaal {f.comparable2025ZaalHours}u • 🍳 Keuken {f.comparable2025KeukenHours}u)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-200/70">
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[10.5px] font-black ${scopeSummary.badgeMeta.badgeClass}`}
+                    title={`Omzet per uur in 2025: €${revPerHour.toFixed(2)}/u`}
+                  >
+                    Beoordeling 2025: {scopeSummary.fullText}
+                  </span>
+                  {departmentFilter === 'all' && (
+                    <>
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10px] font-black ${zaalMeta.compactClass}`}>
+                        🍽️ Zaal: {zaalMeta.label}
+                      </span>
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10px] font-black ${keukenMeta.compactClass}`}>
+                        🍳 Keuken: {keukenMeta.label}
+                      </span>
+                    </>
                   )}
                 </div>
               </div>
@@ -686,19 +823,43 @@ export default function ManagerDailyWorkedHoursOverview({
             </span>
           </div>
 
-          {dayForecasts[mobileDayIdx] && (() => {
-            const mf = dayForecasts[mobileDayIdx]!;
+          {(() => {
+            const mf = dayForecasts[mobileDayIdx];
+            const mHoliday = dayHolidayInfos[mobileDayIdx];
+            const mPrev = dayComparablePrev[mobileDayIdx];
+            if (!mf && !mHoliday?.badgeLabel) return null;
+
+            if (!mf) {
+              return (
+                <div className="bg-sky-50/80 border border-sky-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-0.5">
+                  <div className="font-black text-sky-900">🏫 {mHoliday?.fullLabel || mHoliday?.badgeLabel} (BE)</div>
+                  {mPrev && (
+                    <div className="text-[10px] font-semibold text-sky-800">
+                      Overeenkomstig vorig jaar: {mPrev.comparableLabelFull}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const mScope = getComparable2025ScopeSummary(mf, departmentFilter);
             return (
-              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-0.5">
+              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-1">
                 <div className="flex items-center justify-between font-bold text-amber-950">
                   <span>Vergelijkbaar 2025:</span>
                   <span className="font-black tabular-nums">
                     {getComparable2025HoursForDepartment(mf, departmentFilter)}u
-                    {departmentFilter === 'all' && ` (Z ${mf.comparable2025ZaalHours}u / K ${mf.comparable2025KeukenHours}u)`}
+                    {departmentFilter === 'all' && ` (🍽️ ${mf.comparable2025ZaalHours}u / 🍳 ${mf.comparable2025KeukenHours}u)`}
                   </span>
                 </div>
-                <div className="text-[10px] font-semibold text-amber-800">
-                  {mf.comparable2025LabelFull}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[10px] font-semibold text-amber-800">
+                    {mf.comparable2025LabelFull}
+                    {mHoliday?.badgeLabel ? ` • 🏫 ${mHoliday.badgeLabel}` : ''}
+                  </span>
+                  <span className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-black ${mScope.badgeMeta.compactClass}`}>
+                    &apos;25: {mScope.fullText}
+                  </span>
                 </div>
               </div>
             );
@@ -715,7 +876,9 @@ export default function ManagerDailyWorkedHoursOverview({
                 <div
                   key={`mob_wh_${row.employee.id}`}
                   onClick={() => openCellEditor(row.employee, mobileDayIdx)}
-                  className={`p-3.5 rounded-2xl border-2 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition ${
+                  className={`p-3.5 rounded-2xl border-2 border-l-4 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition ${
+                    row.employee.department === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
+                  } ${
                     cell.source === 'actual'
                       ? 'bg-emerald-50/50 border-emerald-300'
                       : cell.source === 'scheduled'
@@ -724,7 +887,18 @@ export default function ManagerDailyWorkedHoursOverview({
                   }`}
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="font-black text-xs text-slate-900 truncate">{row.employee.name}</div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-black text-xs text-slate-900 truncate">{row.employee.name}</span>
+                      <span
+                        className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+                          row.employee.department === 'keuken'
+                            ? 'bg-amber-100 text-amber-950 border-amber-300'
+                            : 'bg-orange-100 text-orange-950 border-orange-200'
+                        }`}
+                      >
+                        {row.employee.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                      </span>
+                    </div>
                     <div className="text-[11px] font-medium text-slate-600">
                       {cell.source === 'actual' && entry ? (
                         <span className="text-emerald-700 font-bold">
@@ -775,15 +949,19 @@ export default function ManagerDailyWorkedHoursOverview({
                 <th className="py-3 px-3 sticky left-0 bg-slate-100 z-10 min-w-[150px]">Medewerker</th>
                 {DAYS_SHORT_NL.map((d, idx) => {
                   const headerForecast = dayForecasts[idx];
+                  const headerHoliday = dayHolidayInfos[idx];
+                  const headerPrev = dayComparablePrev[idx];
                   return (
                     <th
                       key={d}
                       title={
                         headerForecast
-                          ? `Vergelijkbaar met ${headerForecast.comparable2025LabelFull}`
+                          ? `Vergelijkbaar met ${headerForecast.comparable2025LabelFull}${headerHoliday?.fullLabel ? ` • ${headerHoliday.fullLabel}` : ''}`
+                          : headerPrev && headerHoliday?.isSchoolHoliday
+                          ? `${headerHoliday.fullLabel} • Vergelijkbaar met ${headerPrev.comparableLabelFull}`
                           : undefined
                       }
-                      className={`py-3 px-2 text-center min-w-[84px] ${
+                      className={`py-3 px-2 text-center min-w-[88px] ${
                         selectedDayDetail === idx ? 'bg-emerald-100 text-emerald-950' : ''
                       }`}
                     >
@@ -791,11 +969,20 @@ export default function ManagerDailyWorkedHoursOverview({
                       <div className="text-[9px] font-bold text-slate-500 normal-case">
                         {getDayDateInfo(selectedWeek, idx).shortDate}
                       </div>
-                      {headerForecast && (
+                      {headerHoliday?.badgeLabel && (
+                        <div className="text-[8.5px] font-black text-sky-900 bg-sky-100/90 border border-sky-200 rounded px-1 py-0.2 normal-case mt-0.5 whitespace-nowrap">
+                          🏫 {headerHoliday.schoolHoliday?.shortName || headerHoliday.badgeLabel}
+                        </div>
+                      )}
+                      {headerForecast ? (
                         <div className="text-[8.5px] font-semibold text-amber-800 normal-case mt-0.5 whitespace-nowrap">
                           ≈ {headerForecast.comparable2025LabelShort.replace(' 2025', " '25")}
                         </div>
-                      )}
+                      ) : headerPrev && headerHoliday?.isSchoolHoliday ? (
+                        <div className="text-[8.5px] font-semibold text-sky-800 normal-case mt-0.5 whitespace-nowrap">
+                          ≈ {headerPrev.comparableLabelShort}
+                        </div>
+                      ) : null}
                     </th>
                   );
                 })}
@@ -806,68 +993,102 @@ export default function ManagerDailyWorkedHoursOverview({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sortedRows.map(row => (
-                <tr key={row.employee.id} className="hover:bg-slate-50/70 transition">
-                  <td className="py-2.5 px-3 sticky left-0 bg-white font-bold text-slate-900 border-r border-slate-100">
-                    <div className="truncate max-w-[160px]">{row.employee.name}</div>
-                    <div className="text-[10px] font-medium text-slate-400">
-                      {row.employee.department === 'keuken' ? 'Keuken' : 'Zaal'} • {row.employee.statuut}
-                    </div>
-                  </td>
-
-                  {row.days.map((cell, dayIdx) => {
-                    const entry = cell.entries[0];
-                    return (
+              {sortedRows.map((row, rowIdx) => {
+                const prevRow = rowIdx > 0 ? sortedRows[rowIdx - 1] : null;
+                const showDeptGroupHeader =
+                  departmentFilter === 'all' &&
+                  (rowIdx === 0 || (prevRow?.employee.department || 'zaal') !== (row.employee.department || 'zaal'));
+                const isKeukenRow = row.employee.department === 'keuken';
+                return (
+                  <React.Fragment key={row.employee.id}>
+                    {showDeptGroupHeader && (
+                      <tr className={isKeukenRow ? 'bg-amber-50/90 border-y border-amber-200' : 'bg-orange-50/90 border-y border-orange-200'}>
+                        <td
+                          colSpan={10}
+                          className={`py-2 px-3 font-black uppercase text-[10.5px] tracking-wider ${
+                            isKeukenRow ? 'text-amber-950' : 'text-orange-950'
+                          }`}
+                        >
+                          {isKeukenRow ? '🍳 Afdeling Keuken' : '🍽️ Afdeling Zaal'}
+                        </td>
+                      </tr>
+                    )}
+                    <tr className="hover:bg-slate-50/70 transition">
                       <td
-                        key={dayIdx}
-                        onClick={() => openCellEditor(row.employee, dayIdx)}
-                        title={
-                          cell.source === 'actual' && entry
-                            ? `Opgegeven: ${entry.actualStartTime}-${entry.actualEndTime} (${cell.hours}u)${cell.scheduledHours ? ` • Gepland was ${cell.scheduledHours}u` : ''}${entry.notes ? ` • ${entry.notes}` : ''}`
-                            : cell.source === 'scheduled'
-                            ? `Volgens planning: ${cell.scheduledHours}u (klik om werkelijke uren in te vullen)`
-                            : 'Klik om gewerkte uren toe te voegen'
-                        }
-                        className={`py-2 px-1.5 text-center cursor-pointer transition ${
-                          selectedDayDetail === dayIdx ? 'bg-emerald-50/40' : ''
+                        className={`py-2.5 px-3 sticky left-0 bg-white font-bold text-slate-900 border-r border-slate-100 border-l-4 ${
+                          isKeukenRow ? 'border-l-amber-400' : 'border-l-orange-400'
                         }`}
                       >
-                        {cell.source === 'actual' ? (
-                          <div className="inline-flex flex-col items-center px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 min-w-[54px]">
-                            <span className="font-mono font-black text-xs">{cell.hours}u</span>
-                            {entry && (
-                              <span className="text-[9px] text-emerald-700 leading-tight">
-                                {entry.actualStartTime}-{entry.actualEndTime}
+                        <div className="truncate max-w-[160px]">{row.employee.name}</div>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          <span
+                            className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded border ${
+                              isKeukenRow
+                                ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                : 'bg-orange-100 text-orange-950 border-orange-200'
+                            }`}
+                          >
+                            {isKeukenRow ? '🍳 Keuken' : '🍽️ Zaal'}
+                          </span>
+                          <span className="text-[10px] font-medium text-slate-400">{row.employee.statuut}</span>
+                        </div>
+                      </td>
+
+                      {row.days.map((cell, dayIdx) => {
+                        const entry = cell.entries[0];
+                        return (
+                          <td
+                            key={dayIdx}
+                            onClick={() => openCellEditor(row.employee, dayIdx)}
+                            title={
+                              cell.source === 'actual' && entry
+                                ? `Opgegeven: ${entry.actualStartTime}-${entry.actualEndTime} (${cell.hours}u)${cell.scheduledHours ? ` • Gepland was ${cell.scheduledHours}u` : ''}${entry.notes ? ` • ${entry.notes}` : ''}`
+                                : cell.source === 'scheduled'
+                                ? `Volgens planning: ${cell.scheduledHours}u (klik om werkelijke uren in te vullen)`
+                                : 'Klik om gewerkte uren toe te voegen'
+                            }
+                            className={`py-2 px-1.5 text-center cursor-pointer transition ${
+                              selectedDayDetail === dayIdx ? 'bg-emerald-50/40' : ''
+                            }`}
+                          >
+                            {cell.source === 'actual' ? (
+                              <div className="inline-flex flex-col items-center px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 min-w-[54px]">
+                                <span className="font-mono font-black text-xs">{cell.hours}u</span>
+                                {entry && (
+                                  <span className="text-[9px] text-emerald-700 leading-tight">
+                                    {entry.actualStartTime}-{entry.actualEndTime}
+                                  </span>
+                                )}
+                              </div>
+                            ) : cell.source === 'scheduled' ? (
+                              <div className="inline-flex flex-col items-center px-2 py-1 rounded-lg bg-amber-50/80 border border-amber-200 text-amber-900 min-w-[54px]">
+                                <span className="font-mono font-bold text-xs">{cell.hours}u</span>
+                                <span className="text-[8.5px] uppercase text-amber-700 leading-tight">plan</span>
+                              </div>
+                            ) : (
+                              <span className="text-slate-300 hover:text-orange-500 font-bold text-xs px-2 py-1 inline-block">
+                                -
                               </span>
                             )}
+                          </td>
+                        );
+                      })}
+
+                      <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800 bg-emerald-50/40">
+                        <div>{row.totalEffectiveHours} u</div>
+                        {row.actualDaysCount > 0 && (
+                          <div className="text-[9px] font-sans font-bold text-emerald-700 flex items-center justify-end gap-0.5">
+                            <CheckCircle2 size={9} /> {row.actualDaysCount}d opgegeven
                           </div>
-                        ) : cell.source === 'scheduled' ? (
-                          <div className="inline-flex flex-col items-center px-2 py-1 rounded-lg bg-amber-50/80 border border-amber-200 text-amber-900 min-w-[54px]">
-                            <span className="font-mono font-bold text-xs">{cell.hours}u</span>
-                            <span className="text-[8.5px] uppercase text-amber-700 leading-tight">plan</span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-300 hover:text-orange-500 font-bold text-xs px-2 py-1 inline-block">
-                            -
-                          </span>
                         )}
                       </td>
-                    );
-                  })}
-
-                  <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800 bg-emerald-50/40">
-                    <div>{row.totalEffectiveHours} u</div>
-                    {row.actualDaysCount > 0 && (
-                      <div className="text-[9px] font-sans font-bold text-emerald-700 flex items-center justify-end gap-0.5">
-                        <CheckCircle2 size={9} /> {row.actualDaysCount}d opgegeven
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-500">
-                    {row.totalScheduledHours} u
-                  </td>
-                </tr>
-              ))}
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-500">
+                        {row.totalScheduledHours} u
+                      </td>
+                    </tr>
+                  </React.Fragment>
+                );
+              })}
             </tbody>
             <tfoot className="bg-slate-100 font-black text-slate-900 border-t-2 border-slate-300">
               <tr>
@@ -896,7 +1117,7 @@ export default function ManagerDailyWorkedHoursOverview({
                   <td className="py-2.5 px-3 sticky left-0 bg-amber-50/95 uppercase text-[10px] leading-snug">
                     <div className="font-black text-amber-950">Vergelijkbaar 2025</div>
                     <div className="text-[9px] font-semibold text-amber-800 normal-case">
-                      gewerkte uren dec &apos;25
+                      gewerkte uren &amp; norm dec &apos;25
                     </div>
                   </td>
                   {summary.dailyTotals.map((dayBucket) => {
@@ -909,20 +1130,30 @@ export default function ManagerDailyWorkedHoursOverview({
                       );
                     }
                     const refVal = getComparable2025HoursForDepartment(f, departmentFilter);
+                    const scopeSummary = getComparable2025ScopeSummary(f, departmentFilter);
+                    const revPerHour = getComparable2025RevenuePerHourForDepartment(f, departmentFilter);
                     return (
                       <td
                         key={`ref25_${dayBucket.day}`}
                         className="py-2.5 px-1.5 text-center font-mono align-top"
-                        title={`Vergelijkbaar met ${f.comparable2025LabelFull}: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u`}
+                        title={`Vergelijkbaar met ${f.comparable2025LabelFull}: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u • ${scopeSummary.fullText} (€${revPerHour.toFixed(0)}/u)`}
                       >
                         <div className="text-xs font-black text-amber-950">{refVal}u</div>
                         {departmentFilter === 'all' && (
                           <div className="text-[8.5px] font-sans font-bold text-amber-800 leading-tight whitespace-nowrap">
-                            Z {f.comparable2025ZaalHours} • K {f.comparable2025KeukenHours}
+                            🍽️ {f.comparable2025ZaalHours} • 🍳 {f.comparable2025KeukenHours}
                           </div>
                         )}
                         <div className="text-[8.5px] font-sans font-semibold text-amber-700 leading-tight mt-0.5 whitespace-nowrap">
                           ≈ {f.comparable2025LabelShort.replace(' 2025', " '25")}
+                        </div>
+                        <div
+                          className={`mt-1 inline-block font-sans text-[8.5px] font-black px-1.5 py-0.5 rounded border leading-tight whitespace-nowrap ${scopeSummary.badgeMeta.compactClass}`}
+                        >
+                          <div>{scopeSummary.compactText}</div>
+                          {scopeSummary.subNote && (
+                            <div className="text-[7.5px] font-bold opacity-85">{scopeSummary.subNote}</div>
+                          )}
                         </div>
                       </td>
                     );
@@ -931,7 +1162,7 @@ export default function ManagerDailyWorkedHoursOverview({
                     <div className="text-xs font-black text-amber-950">{week2025Ref.filteredHours} u</div>
                     {departmentFilter === 'all' && (
                       <div className="text-[8.5px] font-sans font-bold text-amber-800 leading-tight whitespace-nowrap">
-                        Z {week2025Ref.zaalHours} • K {week2025Ref.keukenHours}
+                        🍽️ {week2025Ref.zaalHours} • 🍳 {week2025Ref.keukenHours}
                       </div>
                     )}
                   </td>

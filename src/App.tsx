@@ -7,7 +7,7 @@ import {
   INITIAL_LOGS,
   INITIAL_AVAILABILITIES
 } from './data/mockData';
-import { Employee, Shift, Notice, SwapRequest, SwapCandidate, ChangeLog, EmployeeAvailability, DayAvailability, WorkedHoursEntry, ManagerWorkLogEntry } from './types';
+import { Employee, Shift, Notice, SwapRequest, SwapCandidate, ChangeLog, EmployeeAvailability, DayAvailability, WorkedHoursEntry, ManagerWorkLogEntry, Department } from './types';
 import ManagerDashboard from './components/ManagerDashboard';
 import StaffPortal from './components/StaffPortal';
 import InDeMolenLogo from './components/InDeMolenLogo';
@@ -112,6 +112,7 @@ import {
   canViewKitchenPlanning,
   canViewZaalSection,
   getEmployeeDepartment,
+  getShiftDepartment,
   isManagerRole
 } from './utils/accessControl';
 
@@ -1408,13 +1409,14 @@ export default function App() {
   };
 
   // Action: Publish schedule for a specific week (or all) & alert team
-  const handlePublishAllDrafts = (targetWeek?: number) => {
+  const handlePublishAllDrafts = (targetWeek?: number, targetDepartment?: Department) => {
     const targetW = targetWeek !== undefined ? targetWeek : CURRENT_WEEK_NUMBER;
-    const isKitchenScope = appMode === 'keuken';
+    const scopedDept: Department | undefined = appMode === 'keuken' ? 'keuken' : targetDepartment;
+    const isKitchenScope = scopedDept === 'keuken';
+    const isZaalScope = scopedDept === 'zaal';
     const matchesScope = (s: Shift) => {
-      if (!isKitchenScope) return true;
-      const emp = employees.find(e => e.id === s.employeeId);
-      return (s.department || emp?.department || 'zaal') === 'keuken';
+      if (!scopedDept) return true;
+      return getShiftDepartment(s, employees) === scopedDept;
     };
 
     const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetW && matchesScope(s));
@@ -1433,7 +1435,11 @@ export default function App() {
     saveShiftsToCloud(publishedShifts);
     
     const weekLabel = targetWeek ? `Week ${targetWeek}` : t('Alle Weken', 'All Weeks');
-    const deptBadge = isKitchenScope ? t(' (Keuken)', ' (Kitchen)') : '';
+    const deptBadge = isKitchenScope
+      ? t(' (Keuken)', ' (Kitchen)')
+      : isZaalScope
+        ? t(' (Zaal)', ' (Floor)')
+        : '';
     const publishedCount = targetWeek !== undefined ? weekShifts.length : shifts.filter(matchesScope).length;
 
     // Add nice system log
@@ -1446,13 +1452,17 @@ export default function App() {
       id: `notice_${Date.now()}`,
       title: isKitchenScope
         ? `🍳 Kitchen Schedule ${weekLabel} published! / Keukenplanning ${weekLabel} gepubliceerd!`
-        : `📢 Planning ${weekLabel} is gepubliceerd!`,
+        : isZaalScope
+          ? `🍽️ Zaalplanning ${weekLabel} is gepubliceerd!`
+          : `📢 Planning ${weekLabel} is gepubliceerd!`,
       content: isKitchenScope
         ? `De keukenplanning voor ${weekLabel}${dateRangeStr} staat live! / The kitchen schedule for ${weekLabel}${dateRangeStr} is now live in the staff portal!`
-        : `De officiële planning voor ${weekLabel}${dateRangeStr} staat nu live in het personeelsportaal! Bekijk direct jouw ingeplande diensten en bevestig deze als "Gezien".`,
+        : isZaalScope
+          ? `De officiële zaalplanning voor ${weekLabel}${dateRangeStr} staat nu live in het personeelsportaal! Bekijk direct jouw ingeplande diensten en bevestig deze als "Gezien".`
+          : `De officiële planning voor ${weekLabel}${dateRangeStr} staat nu live in het personeelsportaal! Bekijk direct jouw ingeplande diensten en bevestig deze als "Gezien".`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
-      department: isKitchenScope ? 'keuken' : 'all',
+      department: scopedDept || 'all',
       author: 'Hans Stevens (Beheerder)'
     };
     const nextNotices = [newNotice, ...notices];
@@ -1472,9 +1482,9 @@ export default function App() {
         defaultMessage: generateScheduleUpdateWhatsAppText({
           weekNumber: targetWeek || CURRENT_WEEK_NUMBER,
           shiftsCount: publishedCount,
-          shifts: publishedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === (targetWeek || CURRENT_WEEK_NUMBER)),
+          shifts: publishedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === (targetWeek || CURRENT_WEEK_NUMBER) && matchesScope(s)),
           employees,
-          department: isKitchenScope ? 'keuken' : undefined,
+          department: scopedDept,
           notes: t(
             `De definitieve planning voor ${weekLabel}${deptBadge} staat online in het personeelsportaal. Gelieve je diensten te bekijken en te bevestigen!`,
             `The final schedule for ${weekLabel}${deptBadge} is online in the staff portal. Please check and confirm your shifts!`
@@ -1491,23 +1501,22 @@ export default function App() {
       weekForBackup,
       finalizedWeekShifts,
       'Hans Stevens (Beheerder)',
-      `Definitieve Planning Week ${weekForBackup}${deptBadge} (${finalizedWeekShifts.length} diensten)`,
-      `Automatische cloud snapshot bij publiceren van ${publishedCount} diensten`,
+      `Definitieve Planning Week ${weekForBackup}${deptBadge} (${publishedCount} diensten)`,
+      `Automatische cloud snapshot bij publiceren van ${publishedCount} diensten${deptBadge}`,
       true
     ).then(() => {
-      addLog('Cloud Backup Aangemaakt', `Definitieve planning voor Week ${weekForBackup} veilig gearchiveerd in Google Cloud Firestore`);
+      addLog('Cloud Backup Aangemaakt', `Definitieve planning voor Week ${weekForBackup}${deptBadge} veilig gearchiveerd in Google Cloud Firestore`);
     }).catch(err => {
       console.warn('Cloud schedule backup error:', err);
     });
   };
 
   // Action: Unpublish / Hide schedule for a specific week (set back to draft / invisible for staff)
-  const handleUnpublishWeek = (targetWeek: number) => {
-    const isKitchenScope = appMode === 'keuken';
+  const handleUnpublishWeek = (targetWeek: number, targetDepartment?: Department) => {
+    const scopedDept: Department | undefined = appMode === 'keuken' ? 'keuken' : targetDepartment;
     const matchesScope = (s: Shift) => {
-      if (!isKitchenScope) return true;
-      const emp = employees.find(e => e.id === s.employeeId);
-      return (s.department || emp?.department || 'zaal') === 'keuken';
+      if (!scopedDept) return true;
+      return getShiftDepartment(s, employees) === scopedDept;
     };
     const targetShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && matchesScope(s));
     if (targetShifts.length === 0) return;
@@ -1522,7 +1531,12 @@ export default function App() {
     setShifts(unpublishedShifts);
     saveShiftsToCloud(unpublishedShifts);
 
-    addLog('Rooster Ingetrokken', `Planning voor Week ${targetWeek} (${targetShifts.length} diensten) teruggezet naar concept / tijdelijk onzichtbaar gemaakt voor medewerkers`);
+    const deptBadge = scopedDept === 'keuken'
+      ? ' (Keuken)'
+      : scopedDept === 'zaal'
+        ? ' (Zaal)'
+        : '';
+    addLog('Rooster Ingetrokken', `Planning voor Week ${targetWeek}${deptBadge} (${targetShifts.length} diensten) teruggezet naar concept / tijdelijk onzichtbaar gemaakt voor medewerkers`);
   };
 
   // Action: Register new Employee member

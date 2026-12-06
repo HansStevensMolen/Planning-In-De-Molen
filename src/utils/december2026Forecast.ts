@@ -5,6 +5,121 @@ import {
   SPECIAL_DAYS_LIST,
   SPECIAL_DAYS_WEEK_NUMBER
 } from './weekUtils';
+import {
+  BelgianDayHolidayInfo,
+  ComparablePreviousYearDay,
+  getBelgianHolidayInfoForDate,
+  getComparablePreviousYearDay
+} from './belgianSchoolHolidays';
+
+/**
+ * Beoordeling van gepresteerde uren op basis van de geüploade Horeca-omzet/uur normen (2025):
+ * - 'too_many':   Donkerrood (< ondergrens) — te veel uren ingezet / lage productiviteit
+ * - 'attention':  Oranje (onder basisnorm) — iets te veel uren (aandachtszone)
+ * - 'sufficient': Groen (op doel) — voldoende / optimale uren
+ * - 'too_few':    Lichtrood (> bovengrens) — te weinig uren / onderbezetting & hoge werkdruk
+ */
+export type HoursPerformanceStatus = 'too_many' | 'attention' | 'sufficient' | 'too_few';
+
+export interface HoursPerformanceBadgeMeta {
+  status: HoursPerformanceStatus;
+  shortLabel: string;
+  label: string;
+  detailLabel: string;
+  badgeClass: string;
+  compactClass: string;
+}
+
+export const HOURS_PERFORMANCE_META: Record<HoursPerformanceStatus, HoursPerformanceBadgeMeta> = {
+  too_many: {
+    status: 'too_many',
+    shortLabel: 'Te veel',
+    label: 'Te veel uren',
+    detailLabel: 'Te veel uren (onder ondergrens — overbezetting)',
+    badgeClass: 'bg-red-100 text-red-900 border-red-300',
+    compactClass: 'bg-red-100 text-red-800 border-red-200'
+  },
+  attention: {
+    status: 'attention',
+    shortLabel: 'Iets te veel',
+    label: 'Iets te veel uren',
+    detailLabel: 'Iets te veel uren (onder basisnorm — aandachtszone)',
+    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+    compactClass: 'bg-orange-100 text-orange-800 border-orange-200'
+  },
+  sufficient: {
+    status: 'sufficient',
+    shortLabel: 'Voldoende',
+    label: 'Voldoende uren',
+    detailLabel: 'Voldoende uren (op doel — optimale bezetting)',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    compactClass: 'bg-emerald-100 text-emerald-800 border-emerald-200'
+  },
+  too_few: {
+    status: 'too_few',
+    shortLabel: 'Te weinig',
+    label: 'Te weinig uren',
+    detailLabel: 'Te weinig uren (boven bovengrens — onderbezetting / hoge werkdruk)',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
+    compactClass: 'bg-rose-100 text-rose-800 border-rose-200'
+  }
+};
+
+export interface December2025ActualDay {
+  isoDate: string;
+  keukenHours: number;
+  zaalHours: number;
+  totalHours: number;
+  statusTotal: HoursPerformanceStatus;
+  statusKeuken: HoursPerformanceStatus;
+  statusZaal: HoursPerformanceStatus;
+  revenuePerHourTotal: number;
+  revenuePerHourKeuken: number;
+  revenuePerHourZaal: number;
+}
+
+/**
+ * Exacte cijfers & bezettingsstatussen uit het geüploade december 2025 overzicht.
+ */
+export const DECEMBER_2025_ACTUALS: December2025ActualDay[] = [
+  { isoDate: '2025-12-01', keukenHours: 32, zaalHours: 31.5, totalHours: 63.5, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'attention', revenuePerHourTotal: 75.85, revenuePerHourKeuken: 98.57, revenuePerHourZaal: 152.9 },
+  { isoDate: '2025-12-02', keukenHours: 33.75, zaalHours: 28.25, totalHours: 62, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'attention', revenuePerHourTotal: 69.04, revenuePerHourKeuken: 83.29, revenuePerHourZaal: 151.52 },
+  { isoDate: '2025-12-03', keukenHours: 33.5, zaalHours: 36.75, totalHours: 70.25, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'too_few', revenuePerHourTotal: 95.64, revenuePerHourKeuken: 128.8, revenuePerHourZaal: 182.82 },
+  { isoDate: '2025-12-04', keukenHours: 35.5, zaalHours: 35.5, totalHours: 71, statusTotal: 'sufficient', statusKeuken: 'attention', statusZaal: 'too_few', revenuePerHourTotal: 90.35, revenuePerHourKeuken: 121.74, revenuePerHourZaal: 180.69 },
+  { isoDate: '2025-12-05', keukenHours: 46.75, zaalHours: 46.75, totalHours: 93.5, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 105.32, revenuePerHourKeuken: 147.08, revenuePerHourZaal: 210.64 },
+  { isoDate: '2025-12-06', keukenHours: 41.5, zaalHours: 44, totalHours: 85.5, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 73.95, revenuePerHourKeuken: 102.74, revenuePerHourZaal: 143.7 },
+  { isoDate: '2025-12-07', keukenHours: 48.25, zaalHours: 59.5, totalHours: 107.75, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 73.11, revenuePerHourKeuken: 111.26, revenuePerHourZaal: 132.4 },
+  { isoDate: '2025-12-08', keukenHours: 30.75, zaalHours: 28, totalHours: 58.75, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 68.27, revenuePerHourKeuken: 85.97, revenuePerHourZaal: 143.24 },
+  { isoDate: '2025-12-09', keukenHours: 34.5, zaalHours: 34.5, totalHours: 69, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 73.42, revenuePerHourKeuken: 93.74, revenuePerHourZaal: 146.84 },
+  { isoDate: '2025-12-10', keukenHours: 29.25, zaalHours: 33.25, totalHours: 62.5, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'attention', revenuePerHourTotal: 84.9, revenuePerHourKeuken: 117.18, revenuePerHourZaal: 159.59 },
+  { isoDate: '2025-12-11', keukenHours: 31, zaalHours: 35, totalHours: 66, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 100.98, revenuePerHourKeuken: 144.88, revenuePerHourZaal: 190.43 },
+  { isoDate: '2025-12-12', keukenHours: 34.5, zaalHours: 43.75, totalHours: 78.25, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'sufficient', revenuePerHourTotal: 99.63, revenuePerHourKeuken: 153.07, revenuePerHourZaal: 178.2 },
+  { isoDate: '2025-12-13', keukenHours: 49.75, zaalHours: 51.5, totalHours: 101.25, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'sufficient', revenuePerHourTotal: 85.04, revenuePerHourKeuken: 119.7, revenuePerHourZaal: 167.19 },
+  { isoDate: '2025-12-14', keukenHours: 47, zaalHours: 56.25, totalHours: 103.25, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'attention', revenuePerHourTotal: 83.61, revenuePerHourKeuken: 124.16, revenuePerHourZaal: 153.48 },
+  { isoDate: '2025-12-15', keukenHours: 31.25, zaalHours: 33, totalHours: 64.25, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'sufficient', revenuePerHourTotal: 83.32, revenuePerHourKeuken: 109.12, revenuePerHourZaal: 162.22 },
+  { isoDate: '2025-12-16', keukenHours: 38.5, zaalHours: 24.5, totalHours: 63, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_few', revenuePerHourTotal: 74.72, revenuePerHourKeuken: 77.73, revenuePerHourZaal: 192.13 },
+  { isoDate: '2025-12-17', keukenHours: 39.75, zaalHours: 37, totalHours: 76.75, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'too_few', revenuePerHourTotal: 101.2, revenuePerHourKeuken: 133.36, revenuePerHourZaal: 209.92 },
+  { isoDate: '2025-12-18', keukenHours: 41.25, zaalHours: 30.5, totalHours: 71.75, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'too_few', revenuePerHourTotal: 114.87, revenuePerHourKeuken: 133.56, revenuePerHourZaal: 270.23 },
+  { isoDate: '2025-12-19', keukenHours: 43.25, zaalHours: 46, totalHours: 89.25, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 95.28, revenuePerHourKeuken: 138.55, revenuePerHourZaal: 184.86 },
+  { isoDate: '2025-12-20', keukenHours: 44, zaalHours: 42.5, totalHours: 86.5, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 119.91, revenuePerHourKeuken: 161.05, revenuePerHourZaal: 244.04 },
+  { isoDate: '2025-12-21', keukenHours: 49.25, zaalHours: 54.75, totalHours: 104, statusTotal: 'too_few', statusKeuken: 'attention', statusZaal: 'sufficient', revenuePerHourTotal: 94.65, revenuePerHourKeuken: 134.41, revenuePerHourZaal: 179.79 },
+  { isoDate: '2025-12-22', keukenHours: 37.25, zaalHours: 37.25, totalHours: 74.5, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 115.56, revenuePerHourKeuken: 162.81, revenuePerHourZaal: 231.12 },
+  { isoDate: '2025-12-23', keukenHours: 42.75, zaalHours: 48.25, totalHours: 91, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'sufficient', revenuePerHourTotal: 95.25, revenuePerHourKeuken: 135.04, revenuePerHourZaal: 179.64 },
+  { isoDate: '2025-12-24', keukenHours: 11.5, zaalHours: 12.5, totalHours: 24, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 47.49, revenuePerHourKeuken: 52.79, revenuePerHourZaal: 91.18 },
+  { isoDate: '2025-12-25', keukenHours: 29, zaalHours: 22.5, totalHours: 51.5, statusTotal: 'attention', statusKeuken: 'too_many', statusZaal: 'too_few', revenuePerHourTotal: 85.75, revenuePerHourKeuken: 96.14, revenuePerHourZaal: 196.26 },
+  { isoDate: '2025-12-26', keukenHours: 42.75, zaalHours: 40.25, totalHours: 83, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 69.91, revenuePerHourKeuken: 89.74, revenuePerHourZaal: 144.17 },
+  { isoDate: '2025-12-27', keukenHours: 29, zaalHours: 50, totalHours: 79, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 116.83, revenuePerHourKeuken: 211.55, revenuePerHourZaal: 184.59 },
+  { isoDate: '2025-12-28', keukenHours: 44, zaalHours: 57.75, totalHours: 101.75, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'sufficient', revenuePerHourTotal: 99.72, revenuePerHourKeuken: 147.03, revenuePerHourZaal: 175.7 },
+  { isoDate: '2025-12-29', keukenHours: 35.5, zaalHours: 32.75, totalHours: 68.25, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 120.21, revenuePerHourKeuken: 160.12, revenuePerHourZaal: 250.52 },
+  { isoDate: '2025-12-30', keukenHours: 39, zaalHours: 45.25, totalHours: 84.25, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'attention', revenuePerHourTotal: 82.98, revenuePerHourKeuken: 114.41, revenuePerHourZaal: 154.5 },
+  { isoDate: '2025-12-31', keukenHours: 11.5, zaalHours: 6.75, totalHours: 18.25, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_few', revenuePerHourTotal: 74.35, revenuePerHourKeuken: 40.78, revenuePerHourZaal: 201.02 }
+];
+
+export const DECEMBER_2025_ACTUALS_BY_DATE: Record<string, December2025ActualDay> =
+  DECEMBER_2025_ACTUALS.reduce((acc, item) => {
+    acc[item.isoDate] = item;
+    return acc;
+  }, {} as Record<string, December2025ActualDay>);
 
 export interface December2026DayForecast {
   isoDate: string; // YYYY-MM-DD in december 2026
@@ -17,6 +132,14 @@ export interface December2026DayForecast {
   comparable2025KeukenHours: number;
   comparable2025ZaalHours: number;
   comparable2025TotalHours: number;
+  comparable2025StatusTotal: HoursPerformanceStatus;
+  comparable2025StatusKeuken: HoursPerformanceStatus;
+  comparable2025StatusZaal: HoursPerformanceStatus;
+  comparable2025RevenuePerHourTotal: number;
+  comparable2025RevenuePerHourKeuken: number;
+  comparable2025RevenuePerHourZaal: number;
+  isSchoolHoliday: boolean;
+  schoolHolidayLabel?: string;
   holidayNote?: string;
 }
 
@@ -28,11 +151,23 @@ export interface December2026WeekForecastSummary {
   filteredHours: number;
 }
 
+interface RawDecember2026Entry {
+  isoDate: string;
+  predictedKeukenHours: number;
+  predictedZaalHours: number;
+  predictedTotalHours: number;
+  comparable2025IsoDate: string;
+  comparable2025LabelShort: string;
+  comparable2025LabelFull: string;
+  holidayNote?: string;
+}
+
 /**
- * Volledige maandprognose december 2026 (tabblad December 2026) met bijhorende
- * vergelijkbare referentiedag uit december 2025 (tabblad December 2025).
+ * December 2026 referentiekoppeling naar overeenkomstige dagen in december 2025,
+ * rekening houdend met weekdag, feestdagen én de Belgische schoolvakanties
+ * (Kerstvakantie 2026: ma 21 dec 2026 – zo 3 jan 2027 ↔ Kerstvakantie 2025: ma 22 dec 2025 – zo 4 jan 2026).
  */
-export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
+const RAW_DECEMBER_2026_MAPPING: RawDecember2026Entry[] = [
   {
     isoDate: '2026-12-01',
     predictedKeukenHours: 24.5,
@@ -40,10 +175,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 52.25,
     comparable2025IsoDate: '2025-12-02',
     comparable2025LabelShort: 'Di 2 dec 2025',
-    comparable2025LabelFull: 'dinsdag 2 december 2025',
-    comparable2025KeukenHours: 33.75,
-    comparable2025ZaalHours: 28.25,
-    comparable2025TotalHours: 62
+    comparable2025LabelFull: 'dinsdag 2 december 2025'
   },
   {
     isoDate: '2026-12-02',
@@ -52,10 +184,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 80.75,
     comparable2025IsoDate: '2025-12-03',
     comparable2025LabelShort: 'Wo 3 dec 2025',
-    comparable2025LabelFull: 'woensdag 3 december 2025',
-    comparable2025KeukenHours: 33.5,
-    comparable2025ZaalHours: 36.75,
-    comparable2025TotalHours: 70.25
+    comparable2025LabelFull: 'woensdag 3 december 2025'
   },
   {
     isoDate: '2026-12-03',
@@ -64,10 +193,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 79,
     comparable2025IsoDate: '2025-12-04',
     comparable2025LabelShort: 'Do 4 dec 2025',
-    comparable2025LabelFull: 'donderdag 4 december 2025',
-    comparable2025KeukenHours: 35.5,
-    comparable2025ZaalHours: 35.5,
-    comparable2025TotalHours: 71
+    comparable2025LabelFull: 'donderdag 4 december 2025'
   },
   {
     isoDate: '2026-12-04',
@@ -76,10 +202,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 123.5,
     comparable2025IsoDate: '2025-12-05',
     comparable2025LabelShort: 'Vr 5 dec 2025',
-    comparable2025LabelFull: 'vrijdag 5 december 2025',
-    comparable2025KeukenHours: 46.75,
-    comparable2025ZaalHours: 46.75,
-    comparable2025TotalHours: 93.5
+    comparable2025LabelFull: 'vrijdag 5 december 2025'
   },
   {
     isoDate: '2026-12-05',
@@ -88,10 +211,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 78,
     comparable2025IsoDate: '2025-12-06',
     comparable2025LabelShort: 'Za 6 dec 2025',
-    comparable2025LabelFull: 'zaterdag 6 december 2025',
-    comparable2025KeukenHours: 41.5,
-    comparable2025ZaalHours: 44,
-    comparable2025TotalHours: 85.5,
+    comparable2025LabelFull: 'zaterdag 6 december 2025 (Sinterklaas)',
     holidayNote: 'Sinterklaasweekend'
   },
   {
@@ -102,9 +222,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     comparable2025IsoDate: '2025-12-07',
     comparable2025LabelShort: 'Zo 7 dec 2025',
     comparable2025LabelFull: 'zondag 7 december 2025',
-    comparable2025KeukenHours: 48.25,
-    comparable2025ZaalHours: 59.5,
-    comparable2025TotalHours: 107.75
+    holidayNote: 'Sinterklaas'
   },
   {
     isoDate: '2026-12-07',
@@ -113,10 +231,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 49,
     comparable2025IsoDate: '2025-12-08',
     comparable2025LabelShort: 'Ma 8 dec 2025',
-    comparable2025LabelFull: 'maandag 8 december 2025',
-    comparable2025KeukenHours: 30.75,
-    comparable2025ZaalHours: 28,
-    comparable2025TotalHours: 58.75
+    comparable2025LabelFull: 'maandag 8 december 2025'
   },
   {
     isoDate: '2026-12-08',
@@ -125,10 +240,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 60.75,
     comparable2025IsoDate: '2025-12-09',
     comparable2025LabelShort: 'Di 9 dec 2025',
-    comparable2025LabelFull: 'dinsdag 9 december 2025',
-    comparable2025KeukenHours: 34.5,
-    comparable2025ZaalHours: 34.5,
-    comparable2025TotalHours: 69
+    comparable2025LabelFull: 'dinsdag 9 december 2025'
   },
   {
     isoDate: '2026-12-09',
@@ -137,10 +249,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 64,
     comparable2025IsoDate: '2025-12-10',
     comparable2025LabelShort: 'Wo 10 dec 2025',
-    comparable2025LabelFull: 'woensdag 10 december 2025',
-    comparable2025KeukenHours: 29.25,
-    comparable2025ZaalHours: 33.25,
-    comparable2025TotalHours: 62.5
+    comparable2025LabelFull: 'woensdag 10 december 2025'
   },
   {
     isoDate: '2026-12-10',
@@ -149,10 +258,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 82.25,
     comparable2025IsoDate: '2025-12-11',
     comparable2025LabelShort: 'Do 11 dec 2025',
-    comparable2025LabelFull: 'donderdag 11 december 2025',
-    comparable2025KeukenHours: 31,
-    comparable2025ZaalHours: 35,
-    comparable2025TotalHours: 66
+    comparable2025LabelFull: 'donderdag 11 december 2025'
   },
   {
     isoDate: '2026-12-11',
@@ -161,10 +267,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 96.25,
     comparable2025IsoDate: '2025-12-12',
     comparable2025LabelShort: 'Vr 12 dec 2025',
-    comparable2025LabelFull: 'vrijdag 12 december 2025',
-    comparable2025KeukenHours: 34.5,
-    comparable2025ZaalHours: 43.75,
-    comparable2025TotalHours: 78.25
+    comparable2025LabelFull: 'vrijdag 12 december 2025'
   },
   {
     isoDate: '2026-12-12',
@@ -173,10 +276,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 107.5,
     comparable2025IsoDate: '2025-12-13',
     comparable2025LabelShort: 'Za 13 dec 2025',
-    comparable2025LabelFull: 'zaterdag 13 december 2025',
-    comparable2025KeukenHours: 49.75,
-    comparable2025ZaalHours: 51.5,
-    comparable2025TotalHours: 101.25
+    comparable2025LabelFull: 'zaterdag 13 december 2025'
   },
   {
     isoDate: '2026-12-13',
@@ -185,10 +285,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 100.75,
     comparable2025IsoDate: '2025-12-14',
     comparable2025LabelShort: 'Zo 14 dec 2025',
-    comparable2025LabelFull: 'zondag 14 december 2025',
-    comparable2025KeukenHours: 47,
-    comparable2025ZaalHours: 56.25,
-    comparable2025TotalHours: 103.25
+    comparable2025LabelFull: 'zondag 14 december 2025'
   },
   {
     isoDate: '2026-12-14',
@@ -197,10 +294,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 64,
     comparable2025IsoDate: '2025-12-15',
     comparable2025LabelShort: 'Ma 15 dec 2025',
-    comparable2025LabelFull: 'maandag 15 december 2025',
-    comparable2025KeukenHours: 31.25,
-    comparable2025ZaalHours: 33,
-    comparable2025TotalHours: 64.25
+    comparable2025LabelFull: 'maandag 15 december 2025'
   },
   {
     isoDate: '2026-12-15',
@@ -209,10 +303,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 56.25,
     comparable2025IsoDate: '2025-12-16',
     comparable2025LabelShort: 'Di 16 dec 2025',
-    comparable2025LabelFull: 'dinsdag 16 december 2025',
-    comparable2025KeukenHours: 38.5,
-    comparable2025ZaalHours: 24.5,
-    comparable2025TotalHours: 63
+    comparable2025LabelFull: 'dinsdag 16 december 2025'
   },
   {
     isoDate: '2026-12-16',
@@ -221,10 +312,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 96.25,
     comparable2025IsoDate: '2025-12-17',
     comparable2025LabelShort: 'Wo 17 dec 2025',
-    comparable2025LabelFull: 'woensdag 17 december 2025',
-    comparable2025KeukenHours: 39.75,
-    comparable2025ZaalHours: 37,
-    comparable2025TotalHours: 76.75
+    comparable2025LabelFull: 'woensdag 17 december 2025'
   },
   {
     isoDate: '2026-12-17',
@@ -233,10 +321,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 101,
     comparable2025IsoDate: '2025-12-18',
     comparable2025LabelShort: 'Do 18 dec 2025',
-    comparable2025LabelFull: 'donderdag 18 december 2025',
-    comparable2025KeukenHours: 41.25,
-    comparable2025ZaalHours: 30.5,
-    comparable2025TotalHours: 71.75
+    comparable2025LabelFull: 'donderdag 18 december 2025'
   },
   {
     isoDate: '2026-12-18',
@@ -245,10 +330,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 107.25,
     comparable2025IsoDate: '2025-12-19',
     comparable2025LabelShort: 'Vr 19 dec 2025',
-    comparable2025LabelFull: 'vrijdag 19 december 2025',
-    comparable2025KeukenHours: 43.25,
-    comparable2025ZaalHours: 46,
-    comparable2025TotalHours: 89.25
+    comparable2025LabelFull: 'vrijdag 19 december 2025 (laatste schooldag)'
   },
   {
     isoDate: '2026-12-19',
@@ -257,10 +339,8 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 128.75,
     comparable2025IsoDate: '2025-12-20',
     comparable2025LabelShort: 'Za 20 dec 2025',
-    comparable2025LabelFull: 'zaterdag 20 december 2025',
-    comparable2025KeukenHours: 44,
-    comparable2025ZaalHours: 42.5,
-    comparable2025TotalHours: 86.5
+    comparable2025LabelFull: 'zaterdag 20 december 2025 (startweekend Kerstvakantie)',
+    holidayNote: 'Start Kerstvakantie'
   },
   {
     isoDate: '2026-12-20',
@@ -269,10 +349,8 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 114.75,
     comparable2025IsoDate: '2025-12-21',
     comparable2025LabelShort: 'Zo 21 dec 2025',
-    comparable2025LabelFull: 'zondag 21 december 2025',
-    comparable2025KeukenHours: 49.25,
-    comparable2025ZaalHours: 54.75,
-    comparable2025TotalHours: 104
+    comparable2025LabelFull: 'zondag 21 december 2025 (startweekend Kerstvakantie)',
+    holidayNote: 'Start Kerstvakantie'
   },
   {
     isoDate: '2026-12-21',
@@ -281,10 +359,8 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 108.5,
     comparable2025IsoDate: '2025-12-22',
     comparable2025LabelShort: 'Ma 22 dec 2025',
-    comparable2025LabelFull: 'maandag 22 december 2025',
-    comparable2025KeukenHours: 37.25,
-    comparable2025ZaalHours: 37.25,
-    comparable2025TotalHours: 74.5
+    comparable2025LabelFull: 'maandag 22 december 2025 (Kerstvakantie)',
+    holidayNote: 'Kerstvakantie'
   },
   {
     isoDate: '2026-12-22',
@@ -293,22 +369,20 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 106.25,
     comparable2025IsoDate: '2025-12-23',
     comparable2025LabelShort: 'Di 23 dec 2025',
-    comparable2025LabelFull: 'dinsdag 23 december 2025',
-    comparable2025KeukenHours: 42.75,
-    comparable2025ZaalHours: 48.25,
-    comparable2025TotalHours: 91
+    comparable2025LabelFull: 'dinsdag 23 december 2025 (Kerstvakantie)',
+    holidayNote: 'Kerstvakantie'
   },
   {
+    // Wo 23 dec 2026 valt in de Belgische Kerstvakantie (dag vóór Kerstavond).
+    // In 2025 was wo 24 dec Kerstavond; de overeenkomstige vakantiedag vóór Kerstavond was di 23 dec 2025.
     isoDate: '2026-12-23',
     predictedKeukenHours: 46,
     predictedZaalHours: 50.25,
     predictedTotalHours: 96.25,
-    comparable2025IsoDate: '2025-12-17',
-    comparable2025LabelShort: 'Wo 17 dec 2025',
-    comparable2025LabelFull: 'woensdag 17 december 2025 (ref. woensdag)',
-    comparable2025KeukenHours: 39.75,
-    comparable2025ZaalHours: 37,
-    comparable2025TotalHours: 76.75
+    comparable2025IsoDate: '2025-12-23',
+    comparable2025LabelShort: 'Di 23 dec 2025',
+    comparable2025LabelFull: 'dinsdag 23 december 2025 (Kerstvakantie, dag vóór Kerstavond)',
+    holidayNote: 'Kerstvakantie'
   },
   {
     isoDate: '2026-12-24',
@@ -317,10 +391,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 12.5,
     comparable2025IsoDate: '2025-12-24',
     comparable2025LabelShort: 'Wo 24 dec 2025',
-    comparable2025LabelFull: 'woensdag 24 december 2025 (Kerstavond)',
-    comparable2025KeukenHours: 11.5,
-    comparable2025ZaalHours: 12.5,
-    comparable2025TotalHours: 24,
+    comparable2025LabelFull: 'woensdag 24 december 2025 (Kerstavond • Kerstvakantie)',
     holidayNote: 'Kerstavond (dicht 17u)'
   },
   {
@@ -330,10 +401,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 52.75,
     comparable2025IsoDate: '2025-12-25',
     comparable2025LabelShort: 'Do 25 dec 2025',
-    comparable2025LabelFull: 'donderdag 25 december 2025 (Kerstmis)',
-    comparable2025KeukenHours: 29,
-    comparable2025ZaalHours: 22.5,
-    comparable2025TotalHours: 51.5,
+    comparable2025LabelFull: 'donderdag 25 december 2025 (Kerstmis • Kerstvakantie)',
     holidayNote: 'Kerstmis'
   },
   {
@@ -343,10 +411,7 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 70.75,
     comparable2025IsoDate: '2025-12-26',
     comparable2025LabelShort: 'Vr 26 dec 2025',
-    comparable2025LabelFull: 'vrijdag 26 december 2025 (2e Kerstdag)',
-    comparable2025KeukenHours: 42.75,
-    comparable2025ZaalHours: 40.25,
-    comparable2025TotalHours: 83,
+    comparable2025LabelFull: 'vrijdag 26 december 2025 (2e Kerstdag • Kerstvakantie)',
     holidayNote: '2e Kerstdag'
   },
   {
@@ -356,10 +421,8 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 115.25,
     comparable2025IsoDate: '2025-12-28',
     comparable2025LabelShort: 'Zo 28 dec 2025',
-    comparable2025LabelFull: 'zondag 28 december 2025',
-    comparable2025KeukenHours: 44,
-    comparable2025ZaalHours: 57.75,
-    comparable2025TotalHours: 101.75
+    comparable2025LabelFull: 'zondag 28 december 2025 (Kerstvakantie)',
+    holidayNote: 'Kerstvakantie'
   },
   {
     isoDate: '2026-12-28',
@@ -368,10 +431,8 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 102.5,
     comparable2025IsoDate: '2025-12-29',
     comparable2025LabelShort: 'Ma 29 dec 2025',
-    comparable2025LabelFull: 'maandag 29 december 2025',
-    comparable2025KeukenHours: 35.5,
-    comparable2025ZaalHours: 32.75,
-    comparable2025TotalHours: 68.25
+    comparable2025LabelFull: 'maandag 29 december 2025 (Kerstvakantie)',
+    holidayNote: 'Kerstvakantie'
   },
   {
     isoDate: '2026-12-29',
@@ -380,22 +441,20 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 83.75,
     comparable2025IsoDate: '2025-12-30',
     comparable2025LabelShort: 'Di 30 dec 2025',
-    comparable2025LabelFull: 'dinsdag 30 december 2025',
-    comparable2025KeukenHours: 39,
-    comparable2025ZaalHours: 45.25,
-    comparable2025TotalHours: 84.25
+    comparable2025LabelFull: 'dinsdag 30 december 2025 (Kerstvakantie)',
+    holidayNote: 'Kerstvakantie'
   },
   {
+    // Wo 30 dec 2026 valt in de Belgische Kerstvakantie (dag vóór Oudejaarsavond).
+    // In 2025 was wo 31 dec Oudejaarsavond; de overeenkomstige vakantiedag vóór Oudejaar was di 30 dec 2025.
     isoDate: '2026-12-30',
     predictedKeukenHours: 46,
     predictedZaalHours: 50.25,
     predictedTotalHours: 96.25,
-    comparable2025IsoDate: '2025-12-17',
-    comparable2025LabelShort: 'Wo 17 dec 2025',
-    comparable2025LabelFull: 'woensdag 17 december 2025 (ref. woensdag)',
-    comparable2025KeukenHours: 39.75,
-    comparable2025ZaalHours: 37,
-    comparable2025TotalHours: 76.75
+    comparable2025IsoDate: '2025-12-30',
+    comparable2025LabelShort: 'Di 30 dec 2025',
+    comparable2025LabelFull: 'dinsdag 30 december 2025 (Kerstvakantie, dag vóór Oudejaar)',
+    holidayNote: 'Kerstvakantie'
   },
   {
     isoDate: '2026-12-31',
@@ -404,13 +463,30 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = [
     predictedTotalHours: 12.5,
     comparable2025IsoDate: '2025-12-31',
     comparable2025LabelShort: 'Wo 31 dec 2025',
-    comparable2025LabelFull: 'woensdag 31 december 2025 (Oudejaarsavond)',
-    comparable2025KeukenHours: 11.5,
-    comparable2025ZaalHours: 6.75,
-    comparable2025TotalHours: 18.25,
+    comparable2025LabelFull: 'woensdag 31 december 2025 (Oudejaarsavond • Kerstvakantie)',
     holidayNote: 'Oudejaarsavond (dicht 17u)'
   }
 ];
+
+export const DECEMBER_2026_FORECAST: December2026DayForecast[] = RAW_DECEMBER_2026_MAPPING.map(item => {
+  const actual2025 = DECEMBER_2025_ACTUALS_BY_DATE[item.comparable2025IsoDate];
+  const holidayInfo = getBelgianHolidayInfoForDate(item.isoDate);
+
+  return {
+    ...item,
+    comparable2025KeukenHours: actual2025?.keukenHours ?? 0,
+    comparable2025ZaalHours: actual2025?.zaalHours ?? 0,
+    comparable2025TotalHours: actual2025?.totalHours ?? 0,
+    comparable2025StatusTotal: actual2025?.statusTotal ?? 'sufficient',
+    comparable2025StatusKeuken: actual2025?.statusKeuken ?? 'sufficient',
+    comparable2025StatusZaal: actual2025?.statusZaal ?? 'sufficient',
+    comparable2025RevenuePerHourTotal: actual2025?.revenuePerHourTotal ?? 0,
+    comparable2025RevenuePerHourKeuken: actual2025?.revenuePerHourKeuken ?? 0,
+    comparable2025RevenuePerHourZaal: actual2025?.revenuePerHourZaal ?? 0,
+    isSchoolHoliday: holidayInfo.isSchoolHoliday,
+    schoolHolidayLabel: holidayInfo.schoolHoliday?.name
+  };
+});
 
 export const DECEMBER_2026_FORECAST_BY_DATE: Record<string, December2026DayForecast> =
   DECEMBER_2026_FORECAST.reduce((acc, item) => {
@@ -442,7 +518,44 @@ export function resolveWeekDayIsoDate(weekNumber: number, dayIndex: number): str
 }
 
 /**
- * Zoekt de december 2026 urenvoorspelling + vergelijkbare 2025-dag voor een specifieke week en dagindex.
+ * Geeft de Belgische schoolvakantie- en feestdaginfo voor elke week & dag.
+ */
+export function getWeekDayBelgianHolidayInfo(
+  weekNumber: number,
+  dayIndex: number
+): BelgianDayHolidayInfo | null {
+  const isoDate = resolveWeekDayIsoDate(weekNumber, dayIndex);
+  if (!isoDate) return null;
+  return getBelgianHolidayInfoForDate(isoDate);
+}
+
+/**
+ * Geeft de overeenkomstige dag vorig jaar voor elke willekeurige week & dag
+ * (met voorrang voor de december-koppeling en Belgische schoolvakanties).
+ */
+export function getWeekDayComparablePreviousYear(
+  weekNumber: number,
+  dayIndex: number
+): ComparablePreviousYearDay | null {
+  const isoDate = resolveWeekDayIsoDate(weekNumber, dayIndex);
+  if (!isoDate) return null;
+  const decMatch = DECEMBER_2026_FORECAST_BY_DATE[isoDate];
+  if (decMatch) {
+    return {
+      targetIsoDate: isoDate,
+      comparableIsoDate: decMatch.comparable2025IsoDate,
+      comparableLabelShort: decMatch.comparable2025LabelShort,
+      comparableLabelFull: decMatch.comparable2025LabelFull,
+      matchedBySchoolHoliday: decMatch.isSchoolHoliday,
+      holidayContext: decMatch.schoolHolidayLabel || decMatch.holidayNote
+    };
+  }
+  return getComparablePreviousYearDay(isoDate);
+}
+
+/**
+ * Zoekt de december 2026 koppeling + vergelijkbare 2025-dag (incl. bezettingsstatus uit 2025)
+ * voor een specifieke week en dagindex.
  */
 export function getDecember2026DayForecast(
   weekNumber: number,
@@ -463,6 +576,217 @@ export function getComparable2025HoursForDepartment(
   if (departmentFilter === 'zaal') return forecast.comparable2025ZaalHours;
   if (departmentFilter === 'keuken') return forecast.comparable2025KeukenHours;
   return forecast.comparable2025TotalHours;
+}
+
+/**
+ * Geeft de bezettingsbeoordeling (voldoende / te veel / iets te veel / te weinig uren)
+ * uit het geüploade 2025 bestand voor het gekozen afdelingsfilter.
+ */
+export function getComparable2025StatusForDepartment(
+  forecast: December2026DayForecast,
+  departmentFilter: 'all' | Department
+): HoursPerformanceStatus {
+  if (departmentFilter === 'zaal') return forecast.comparable2025StatusZaal;
+  if (departmentFilter === 'keuken') return forecast.comparable2025StatusKeuken;
+  return forecast.comparable2025StatusTotal;
+}
+
+export function getComparable2025RevenuePerHourForDepartment(
+  forecast: December2026DayForecast,
+  departmentFilter: 'all' | Department
+): number {
+  if (departmentFilter === 'zaal') return forecast.comparable2025RevenuePerHourZaal;
+  if (departmentFilter === 'keuken') return forecast.comparable2025RevenuePerHourKeuken;
+  return forecast.comparable2025RevenuePerHourTotal;
+}
+
+export function getHoursStatusBadgeMeta(status: HoursPerformanceStatus): HoursPerformanceBadgeMeta {
+  return HOURS_PERFORMANCE_META[status];
+}
+
+export interface Comparable2025ScopeSummary {
+  status: HoursPerformanceStatus;
+  badgeMeta: HoursPerformanceBadgeMeta;
+  /** Korte aanduiding incl. zaal / keuken / beiden, bvb. "Te veel (keuken)" of "Te veel (beiden)" */
+  compactText: string;
+  /** Optionele tweede regel wanneer zaal & keuken tegenovergesteld of verschillend scoorden */
+  subNote?: string;
+  /** Volledige zin voor detailbanners en tooltips */
+  fullText: string;
+}
+
+/**
+ * Geeft een duidelijke beoordeling van de gepresteerde uren in 2025,
+ * met expliciete vermelding of het om zaal, keuken of beiden ging.
+ */
+export function getComparable2025ScopeSummary(
+  forecast: December2026DayForecast,
+  departmentFilter: 'all' | Department
+): Comparable2025ScopeSummary {
+  const statusTotal = forecast.comparable2025StatusTotal;
+  const statusZaal = forecast.comparable2025StatusZaal;
+  const statusKeuken = forecast.comparable2025StatusKeuken;
+
+  if (departmentFilter === 'zaal') {
+    const meta = HOURS_PERFORMANCE_META[statusZaal];
+    return {
+      status: statusZaal,
+      badgeMeta: meta,
+      compactText: `${meta.shortLabel} (zaal)`,
+      fullText: `${meta.label} in de zaal`
+    };
+  }
+
+  if (departmentFilter === 'keuken') {
+    const meta = HOURS_PERFORMANCE_META[statusKeuken];
+    return {
+      status: statusKeuken,
+      badgeMeta: meta,
+      compactText: `${meta.shortLabel} (keuken)`,
+      fullText: `${meta.label} in de keuken`
+    };
+  }
+
+  const zaalOver = statusZaal === 'too_many';
+  const keukenOver = statusKeuken === 'too_many';
+  const zaalAtt = statusZaal === 'attention';
+  const keukenAtt = statusKeuken === 'attention';
+  const zaalUnder = statusZaal === 'too_few';
+  const keukenUnder = statusKeuken === 'too_few';
+
+  // 1. Duidelijk te veel uren in beiden
+  if (zaalOver && keukenOver) {
+    return {
+      status: 'too_many',
+      badgeMeta: HOURS_PERFORMANCE_META.too_many,
+      compactText: 'Te veel (beiden)',
+      fullText: 'Te veel uren in beiden (zaal én keuken)'
+    };
+  }
+
+  // 2. Te veel uren in één van de twee afdelingen (of totaal te veel)
+  if (statusTotal === 'too_many' || (statusTotal === 'attention' && (zaalOver || keukenOver))) {
+    if (keukenOver && !zaalOver) {
+      const zaalMeta = HOURS_PERFORMANCE_META[statusZaal];
+      return {
+        status: 'too_many',
+        badgeMeta: HOURS_PERFORMANCE_META.too_many,
+        compactText: 'Te veel (keuken)',
+        subNote: `Zaal: ${zaalMeta.shortLabel.toLowerCase()}`,
+        fullText: `Te veel uren in de keuken (zaal: ${zaalMeta.label.toLowerCase()})`
+      };
+    }
+    if (zaalOver && !keukenOver) {
+      const keukenMeta = HOURS_PERFORMANCE_META[statusKeuken];
+      return {
+        status: 'too_many',
+        badgeMeta: HOURS_PERFORMANCE_META.too_many,
+        compactText: 'Te veel (zaal)',
+        subNote: `Keuken: ${keukenMeta.shortLabel.toLowerCase()}`,
+        fullText: `Te veel uren in de zaal (keuken: ${keukenMeta.label.toLowerCase()})`
+      };
+    }
+    return {
+      status: 'too_many',
+      badgeMeta: HOURS_PERFORMANCE_META.too_many,
+      compactText: 'Te veel (beiden)',
+      fullText: 'Te veel uren in beiden (zaal én keuken)'
+    };
+  }
+
+  // 3. Aandachtszone / iets te veel uren
+  if (statusTotal === 'attention') {
+    if (zaalAtt && keukenAtt) {
+      return {
+        status: 'attention',
+        badgeMeta: HOURS_PERFORMANCE_META.attention,
+        compactText: 'Iets te veel (beiden)',
+        fullText: 'Iets te veel uren in beiden (zaal én keuken)'
+      };
+    }
+    if (keukenAtt && !zaalAtt) {
+      const zaalMeta = HOURS_PERFORMANCE_META[statusZaal];
+      return {
+        status: 'attention',
+        badgeMeta: HOURS_PERFORMANCE_META.attention,
+        compactText: 'Iets te veel (keuken)',
+        subNote: `Zaal: ${zaalMeta.shortLabel.toLowerCase()}`,
+        fullText: `Iets te veel uren in de keuken (zaal: ${zaalMeta.label.toLowerCase()})`
+      };
+    }
+    if (zaalAtt && !keukenAtt) {
+      const keukenMeta = HOURS_PERFORMANCE_META[statusKeuken];
+      return {
+        status: 'attention',
+        badgeMeta: HOURS_PERFORMANCE_META.attention,
+        compactText: 'Iets te veel (zaal)',
+        subNote: `Keuken: ${keukenMeta.shortLabel.toLowerCase()}`,
+        fullText: `Iets te veel uren in de zaal (keuken: ${keukenMeta.label.toLowerCase()})`
+      };
+    }
+    return {
+      status: 'attention',
+      badgeMeta: HOURS_PERFORMANCE_META.attention,
+      compactText: 'Iets te veel (beiden)',
+      fullText: `Iets te veel uren (zaal: ${HOURS_PERFORMANCE_META[statusZaal].shortLabel.toLowerCase()}, keuken: ${HOURS_PERFORMANCE_META[statusKeuken].shortLabel.toLowerCase()})`
+    };
+  }
+
+  // 4. Te weinig uren
+  if (statusTotal === 'too_few') {
+    if (zaalUnder && keukenUnder) {
+      return {
+        status: 'too_few',
+        badgeMeta: HOURS_PERFORMANCE_META.too_few,
+        compactText: 'Te weinig (beiden)',
+        fullText: 'Te weinig uren in beiden (zaal én keuken)'
+      };
+    }
+    if (zaalUnder && !keukenUnder) {
+      const keukenMeta = HOURS_PERFORMANCE_META[statusKeuken];
+      return {
+        status: 'too_few',
+        badgeMeta: HOURS_PERFORMANCE_META.too_few,
+        compactText: 'Te weinig (zaal)',
+        subNote: `Keuken: ${keukenMeta.shortLabel.toLowerCase()}`,
+        fullText: `Te weinig uren in de zaal (keuken: ${keukenMeta.label.toLowerCase()})`
+      };
+    }
+    if (keukenUnder && !zaalUnder) {
+      const zaalMeta = HOURS_PERFORMANCE_META[statusZaal];
+      return {
+        status: 'too_few',
+        badgeMeta: HOURS_PERFORMANCE_META.too_few,
+        compactText: 'Te weinig (keuken)',
+        subNote: `Zaal: ${zaalMeta.shortLabel.toLowerCase()}`,
+        fullText: `Te weinig uren in de keuken (zaal: ${zaalMeta.label.toLowerCase()})`
+      };
+    }
+    return {
+      status: 'too_few',
+      badgeMeta: HOURS_PERFORMANCE_META.too_few,
+      compactText: 'Te weinig (beiden)',
+      subNote: `Z: ${HOURS_PERFORMANCE_META[statusZaal].shortLabel.toLowerCase()} • K: ${HOURS_PERFORMANCE_META[statusKeuken].shortLabel.toLowerCase()}`,
+      fullText: `Te weinig uren in totaal (zaal: ${HOURS_PERFORMANCE_META[statusZaal].label.toLowerCase()}, keuken: ${HOURS_PERFORMANCE_META[statusKeuken].label.toLowerCase()})`
+    };
+  }
+
+  // 5. Voldoende uren
+  if (statusZaal === 'sufficient' && statusKeuken === 'sufficient') {
+    return {
+      status: 'sufficient',
+      badgeMeta: HOURS_PERFORMANCE_META.sufficient,
+      compactText: 'Voldoende (beiden)',
+      fullText: 'Voldoende uren in beiden (zaal én keuken)'
+    };
+  }
+  return {
+    status: 'sufficient',
+    badgeMeta: HOURS_PERFORMANCE_META.sufficient,
+    compactText: 'Voldoende (totaal)',
+    subNote: `Z: ${HOURS_PERFORMANCE_META[statusZaal].shortLabel.toLowerCase()} • K: ${HOURS_PERFORMANCE_META[statusKeuken].shortLabel.toLowerCase()}`,
+    fullText: `Voldoende uren totaal (zaal: ${HOURS_PERFORMANCE_META[statusZaal].label.toLowerCase()}, keuken: ${HOURS_PERFORMANCE_META[statusKeuken].label.toLowerCase()})`
+  };
 }
 
 /**

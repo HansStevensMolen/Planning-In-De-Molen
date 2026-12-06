@@ -416,7 +416,7 @@ export default function ScheduleGanttTimeline({
                 selectedDeptFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Alles
+              🌐 Alles
             </button>
             <button
               type="button"
@@ -425,7 +425,7 @@ export default function ScheduleGanttTimeline({
                 selectedDeptFilter === 'zaal' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Zaal
+              🍽️ Zaal
             </button>
             <button
               type="button"
@@ -434,7 +434,7 @@ export default function ScheduleGanttTimeline({
                 selectedDeptFilter === 'keuken' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Keuken
+              🍳 Keuken
             </button>
           </div>
 
@@ -687,12 +687,16 @@ export default function ScheduleGanttTimeline({
                       className="flex hover:bg-slate-50/70 transition-colors group relative"
                     >
                       {/* Left: Employee Card */}
-                      <div className="w-56 min-w-[220px] max-w-[220px] p-3 border-r border-slate-200 shrink-0 bg-white group-hover:bg-slate-50/90 flex items-center justify-between gap-2 z-1">
+                      <div
+                        className={`w-56 min-w-[220px] max-w-[220px] p-3 border-r border-slate-200 border-l-4 shrink-0 bg-white group-hover:bg-slate-50/90 flex items-center justify-between gap-2 z-1 ${
+                          emp.department === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
+                        }`}
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           {/* Avatar / Initial */}
                           <div 
                             className="w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 text-white shadow-2xs"
-                            style={{ backgroundColor: emp.color || '#ea580c' }}
+                            style={{ backgroundColor: emp.color || (emp.department === 'keuken' ? '#d97706' : '#ea580c') }}
                           >
                             {emp.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
                           </div>
@@ -701,8 +705,17 @@ export default function ScheduleGanttTimeline({
                             <div className="text-xs font-black text-slate-900 truncate leading-tight">
                               {emp.name}
                             </div>
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              <span className={`text-[9.5px] font-black uppercase px-1.5 py-0.2 rounded ${
+                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                              <span
+                                className={`text-[8.5px] font-black uppercase px-1.5 py-0.2 rounded border ${
+                                  emp.department === 'keuken'
+                                    ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                    : 'bg-orange-100 text-orange-950 border-orange-200'
+                                }`}
+                              >
+                                {emp.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                              </span>
+                              <span className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded ${
                                 emp.statuut === 'Vast' 
                                   ? 'bg-indigo-100 text-indigo-900' 
                                   : emp.statuut === 'Flexi' 
@@ -710,9 +723,6 @@ export default function ScheduleGanttTimeline({
                                   : 'bg-blue-100 text-blue-900'
                               }`}>
                                 {emp.statuut}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-bold truncate">
-                                {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
                               </span>
                             </div>
                           </div>

@@ -87,6 +87,7 @@ import {
 } from '../utils/i18n';
 import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, KitchenTask, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry, ScheduleBackup } from '../types';
 import { isKitchenRelatedNotice, resolveNoticeDepartment } from '../utils/noticeUtils';
+import { getEmployeeDepartment, getShiftDepartment } from '../utils/accessControl';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
 import BackupManagerModal from './BackupManagerModal';
@@ -171,8 +172,8 @@ interface ManagerDashboardProps {
   onAddShift: (shift: Omit<Shift, 'id' | 'updatedAt'>) => void;
   onUpdateShift: (shift: Shift) => void;
   onDeleteShift: (id: string) => void;
-  onPublishAllDrafts: (targetWeek?: number) => void;
-  onUnpublishWeek?: (targetWeek: number) => void;
+  onPublishAllDrafts: (targetWeek?: number, targetDepartment?: Department) => void;
+  onUnpublishWeek?: (targetWeek: number, targetDepartment?: Department) => void;
   onAddEmployee: (employee: Omit<Employee, 'id'>) => void;
   onUpdateEmployee: (employee: Employee) => void;
   onDeleteEmployee?: (id: string) => void;
@@ -309,7 +310,6 @@ export default function ManagerDashboard({
   useEffect(() => {
     setActiveSubTab(prev => {
       if (isKitchenMode && prev === 'zaal') return 'keuken';
-      if (!isKitchenMode && prev === 'keuken') return 'zaal';
       return prev;
     });
     setNewEmp(prev => ({
@@ -319,6 +319,9 @@ export default function ManagerDashboard({
     }));
     setBulkDepartment(isKitchenMode ? 'keuken' : 'zaal');
     setManagerAvailDeptFilter(isKitchenMode ? 'keuken' : 'all');
+    setManagerTeamDeptFilter(isKitchenMode ? 'keuken' : 'all');
+    setManagerSwapsDeptFilter(isKitchenMode ? 'keuken' : 'all');
+    setManagerNoticesDeptFilter(isKitchenMode ? 'keuken' : 'all');
     if (!isKitchenMode) setSelectedKitchenTaskFilter('all');
   }, [isKitchenMode]);
 
@@ -372,6 +375,9 @@ export default function ManagerDashboard({
   const [selectedManagerWeek, setSelectedManagerWeek] = useState<number>(NEXT_WEEK_NUMBER);
   const [managerAvailSearch, setManagerAvailSearch] = useState<string>('');
   const [managerAvailDeptFilter, setManagerAvailDeptFilter] = useState<'all' | Department>('all');
+  const [managerTeamDeptFilter, setManagerTeamDeptFilter] = useState<'all' | Department>(() => isKitchenMode ? 'keuken' : 'all');
+  const [managerSwapsDeptFilter, setManagerSwapsDeptFilter] = useState<'all' | Department>(() => isKitchenMode ? 'keuken' : 'all');
+  const [managerNoticesDeptFilter, setManagerNoticesDeptFilter] = useState<'all' | Department | 'general'>(() => isKitchenMode ? 'keuken' : 'all');
   const [managerAvailStatuutFilter, setManagerAvailStatuutFilter] = useState<'all' | EmployeeStatuut>('all');
   const [managerAvailExperienceFilter, setManagerAvailExperienceFilter] = useState<'all' | ExperienceLevel>('all');
   const [managerAvailScheduledFilter, setManagerAvailScheduledFilter] = useState<'all' | 'scheduled' | 'unscheduled'>('all');
@@ -533,12 +539,40 @@ export default function ManagerDashboard({
   // Scoped datasets for Kitchen Mode (preserving Zaal data safely in Firestore)
   const scopedEmployees = useMemo(() => {
     const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
-    return isKitchenMode ? deduped.filter(e => e.department === 'keuken') : deduped;
+    return isKitchenMode ? deduped.filter(e => getEmployeeDepartment(e) === 'keuken') : deduped;
   }, [employees, isKitchenMode]);
 
+  const zaalEmployeesCount = useMemo(
+    () => scopedEmployees.filter(e => getEmployeeDepartment(e) === 'zaal').length,
+    [scopedEmployees]
+  );
+  const keukenEmployeesCount = useMemo(
+    () => scopedEmployees.filter(e => getEmployeeDepartment(e) === 'keuken').length,
+    [scopedEmployees]
+  );
+
   const scopedShifts = useMemo(() => {
-    return isKitchenMode ? shifts.filter(s => s.department === 'keuken') : shifts;
-  }, [shifts, isKitchenMode]);
+    return isKitchenMode ? shifts.filter(s => getShiftDepartment(s, employees) === 'keuken') : shifts;
+  }, [shifts, isKitchenMode, employees]);
+
+  // Active planning department when manager views Zaalplanning or Keukenplanning (or in kitchen mode)
+  const planningActiveDept: Department | null = isKitchenMode
+    ? 'keuken'
+    : activeSubTab === 'keuken'
+      ? 'keuken'
+      : activeSubTab === 'zaal'
+        ? 'zaal'
+        : null;
+
+  const actionScopedEmployees = useMemo(() => {
+    if (!planningActiveDept) return scopedEmployees;
+    return scopedEmployees.filter(e => getEmployeeDepartment(e) === planningActiveDept);
+  }, [scopedEmployees, planningActiveDept]);
+
+  const actionScopedShifts = useMemo(() => {
+    if (!planningActiveDept) return scopedShifts;
+    return scopedShifts.filter(s => getShiftDepartment(s, employees) === planningActiveDept);
+  }, [scopedShifts, planningActiveDept, employees]);
 
   const scopedSwapRequests = useMemo(() => {
     if (!isKitchenMode) return swapRequests;
@@ -597,7 +631,7 @@ export default function ManagerDashboard({
 
   // Bepaalt of een week al gepubliceerd is (bevat minstens 1 reguliere gepubliceerde shift binnen de huidige scope)
   const isWeekAlreadyPublished = (weekNum: number): boolean => {
-    return scopedShifts.some(s => {
+    return actionScopedShifts.some(s => {
       const w = s.weekNumber || CURRENT_WEEK_NUMBER;
       if (w !== weekNum) return false;
       if (s.status !== 'published') return false;
@@ -611,10 +645,14 @@ export default function ManagerDashboard({
     return isWeekAlreadyPublished(weekNum) ? 'published' : 'draft';
   };
 
-  // Calculated statistics for the selected active week (scoped in kitchen mode)
-  const activeWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+  // Calculated statistics for the selected active week (department-scoped on Zaal/Keuken planning tabs)
+  const headerAllWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+  const headerZaalShiftsCount = headerAllWeekShifts.filter(s => getShiftDepartment(s, employees) === 'zaal').length;
+  const headerKeukenShiftsCount = headerAllWeekShifts.filter(s => getShiftDepartment(s, employees) === 'keuken').length;
+
+  const activeWeekShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
   const loggedDraftShiftsCount = activeWeekShifts.filter(s => s.status === 'draft').length;
-  const totalDraftShiftsCount = scopedShifts.filter(s => s.status === 'draft').length;
+  const totalDraftShiftsCount = actionScopedShifts.filter(s => s.status === 'draft').length;
   const loggedPendingSwapsCount = scopedSwapRequests.filter(sr => sr.status === 'pending').length;
 
   const totalShiftsCount = activeWeekShifts.length;
@@ -668,10 +706,10 @@ export default function ManagerDashboard({
     onUpdateAppSettings?.({ lockedWeeks: [CURRENT_WEEK_NUMBER, NEXT_WEEK_NUMBER] });
   };
 
-  // Action: Copy previous week's schedule to current week (scoped in kitchen mode)
+  // Action: Copy previous week's schedule to current week (scoped to active department)
   const handleCopyPreviousWeekRoster = () => {
     const previousWeek = selectedManagerWeek - 1;
-    const sourceShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
+    const sourceShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
     if (sourceShifts.length === 0) {
       setSixWeeksSuccessMsg(
         t(
@@ -682,7 +720,7 @@ export default function ManagerDashboard({
       setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
       return;
     }
-    const currentWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+    const currentWeekShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
     if (currentWeekShifts.length > 0) {
       setShowCopyWeekModal(true);
       return;
@@ -692,16 +730,17 @@ export default function ManagerDashboard({
 
   const executeCopyPreviousWeek = () => {
     const previousWeek = selectedManagerWeek - 1;
-    const sourceShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
+    const sourceShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
     const defaultStatus = getDefaultNewShiftStatus(selectedManagerWeek);
     sourceShifts.forEach(s => {
+      const sDept = getShiftDepartment(s, employees);
       onAddShift({
         employeeId: s.employeeId,
-        department: s.department,
+        department: sDept,
         weekNumber: selectedManagerWeek,
         day: s.day,
         startTime: s.startTime,
-        endTime: s.endTime,
+        endTime: sDept === 'keuken' ? '' : s.endTime,
         notes: s.notes ? `${s.notes} (${t('Kopie', 'Copy')} W${previousWeek})` : t(`Kopie uit Week ${previousWeek}`, `Copied from Week ${previousWeek}`),
         status: defaultStatus,
         acknowledged: false
@@ -722,9 +761,9 @@ export default function ManagerDashboard({
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
-  // Action: Clear active week's schedule (Wis knop / Ontwerp wissen) — safely scoped to kitchen in kitchen mode
+  // Action: Clear active week's schedule (Wis knop / Ontwerp wissen) — scoped to active department when viewing Zaal or Keuken planning
   const handleClearWeekRoster = (preferredMode?: 'drafts_only' | 'all') => {
-    const currentWeekShifts = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+    const currentWeekShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
     if (currentWeekShifts.length === 0) {
       setSixWeeksSuccessMsg(
         t(
@@ -747,9 +786,10 @@ export default function ManagerDashboard({
   const confirmClearWeekRoster = (modeToUse: 'drafts_only' | 'all' = clearModalMode) => {
     const isTargetScope = (s: Shift) =>
       (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
-      (!isKitchenMode || s.department === 'keuken');
+      (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept);
     const currentWeekShifts = shifts.filter(isTargetScope);
     const draftsInWeek = currentWeekShifts.filter(s => s.status === 'draft');
+    const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
 
     let remainingShifts: Shift[] = [];
     let count = 0;
@@ -758,11 +798,11 @@ export default function ManagerDashboard({
     if (modeToUse === 'drafts_only') {
       remainingShifts = shifts.filter(s => !(isTargetScope(s) && s.status === 'draft'));
       count = draftsInWeek.length;
-      logMsg = `Alle ${count} ontwerp/concept-diensten voor Week ${selectedManagerWeek}${isKitchenMode ? ' (Keuken)' : ''} gewist`;
+      logMsg = `Alle ${count} ontwerp/concept-diensten voor Week ${selectedManagerWeek}${deptSuffix} gewist`;
     } else {
       remainingShifts = shifts.filter(s => !isTargetScope(s));
       count = currentWeekShifts.length;
-      logMsg = `Alle ${count} diensten voor Week ${selectedManagerWeek}${isKitchenMode ? ' (Keuken)' : ''} gewist`;
+      logMsg = `Alle ${count} diensten voor Week ${selectedManagerWeek}${deptSuffix} gewist`;
     }
 
     if (count === 0) {
@@ -780,12 +820,12 @@ export default function ManagerDashboard({
     setSixWeeksSuccessMsg(
       modeToUse === 'drafts_only'
         ? t(
-            `🗑️ Alle ${count} ontwerp/concept-shiften voor Week ${selectedManagerWeek} zijn succesvol gewist.`,
-            `🗑️ Cleared all ${count} draft shifts for Week ${selectedManagerWeek}.`
+            `🗑️ Alle ${count} ontwerp/concept-shiften voor Week ${selectedManagerWeek}${deptSuffix} zijn succesvol gewist.`,
+            `🗑️ Cleared all ${count} draft shifts for Week ${selectedManagerWeek}${deptSuffix}.`
           )
         : t(
-            `🗑️ Alle ${count} diensten voor Week ${selectedManagerWeek} zijn succesvol gewist.`,
-            `🗑️ Cleared all ${count} shifts for Week ${selectedManagerWeek}.`
+            `🗑️ Alle ${count} diensten voor Week ${selectedManagerWeek}${deptSuffix} zijn succesvol gewist.`,
+            `🗑️ Cleared all ${count} shifts for Week ${selectedManagerWeek}${deptSuffix}.`
           )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
@@ -807,25 +847,32 @@ export default function ManagerDashboard({
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
   };
 
-  // 6-Weken Horizon Management: Prepare/Fill and Publish (preserves Zaal shifts in Kitchen Mode)
+  // 6-Weken Horizon Management: Prepare/Fill and Publish (strictly preserves the other department)
   const handlePrepareSixWeeksHorizon = (forceOverwrite = false, publishDirectly = false) => {
     const targetWeeks = UPCOMING_SIX_WEEKS_FROM_NEXT;
     let updatedShifts = [...shifts];
     let totalAdded = 0;
-    const planEmployees = isKitchenMode ? scopedEmployees : employees;
+    const planEmployees = planningActiveDept ? actionScopedEmployees : employees;
+    const deptSuffix = planningActiveDept ? ` ${getDeptLabel(planningActiveDept, lang)}` : '';
 
     targetWeeks.forEach(wk => {
       const matchesScope = (s: Shift) =>
-        (s.weekNumber || CURRENT_WEEK_NUMBER) === wk && (!isKitchenMode || s.department === 'keuken');
+        (s.weekNumber || CURRENT_WEEK_NUMBER) === wk &&
+        (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept);
       const existingInWeek = updatedShifts.filter(matchesScope);
-      const minThreshold = isKitchenMode ? 5 : 15;
+      const minThreshold = planningActiveDept === 'keuken' ? 5 : planningActiveDept === 'zaal' ? 10 : 15;
 
       if (forceOverwrite || existingInWeek.length < minThreshold) {
         if (forceOverwrite) {
           updatedShifts = updatedShifts.filter(s => !matchesScope(s));
         }
-        const generated = generateSmartAutoPlan(wk, planEmployees, availabilities, publishDirectly)
-          .filter(s => !isKitchenMode || s.department === 'keuken');
+        const generated = generateSmartAutoPlan(
+          wk,
+          planEmployees,
+          availabilities,
+          publishDirectly,
+          planningActiveDept || undefined
+        );
         updatedShifts.push(...generated);
         totalAdded += generated.length;
       } else if (publishDirectly) {
@@ -841,7 +888,7 @@ export default function ManagerDashboard({
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         updatedShifts,
-        `6-weken planning klaargezet (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${isKitchenMode ? ' Keuken' : ''}): ${totalAdded} diensten gegenereerd/aangevuld`
+        `6-weken planning klaargezet (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${deptSuffix}): ${totalAdded} diensten gegenereerd/aangevuld`
       );
     } else if (onRestoreSchedule) {
       onRestoreSchedule(updatedShifts, NEXT_WEEK_NUMBER);
@@ -850,12 +897,12 @@ export default function ManagerDashboard({
     setSixWeeksSuccessMsg(
       publishDirectly
         ? t(
-            `Geweldig! Alle planningen voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) zijn klaargezet én direct gepubliceerd voor het personeel!`,
-            `Great! All schedules for the next 6 weeks (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) have been prepared and published!`
+            `Geweldig! Alle planningen${deptSuffix} voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) zijn klaargezet én direct gepubliceerd voor het personeel!`,
+            `Great! All schedules${deptSuffix} for the next 6 weeks (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) have been prepared and published!`
           )
         : t(
-            `Succes! De planningshorizon voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) is volledig voorbereid!`,
-            `Success! The 6-week planning horizon (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) is prepared!`
+            `Succes! De planningshorizon${deptSuffix} voor de komende 6 weken (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]}) is volledig voorbereid!`,
+            `Success! The 6-week planning horizon${deptSuffix} (Week ${targetWeeks[0]} to ${targetWeeks[targetWeeks.length - 1]}) is prepared!`
           )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 8000);
@@ -863,7 +910,7 @@ export default function ManagerDashboard({
 
   const handlePublishAllSixWeeks = () => {
     const targetWeeks = UPCOMING_SIX_WEEKS_FROM_NEXT;
-    const draftCount = scopedShifts.filter(s => targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft').length;
+    const draftCount = actionScopedShifts.filter(s => targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) && s.status === 'draft').length;
     if (draftCount === 0) {
       setSixWeeksSuccessMsg(
         t(
@@ -882,8 +929,9 @@ export default function ManagerDashboard({
     const isTargetScope = (s: Shift) =>
       targetWeeks.includes(s.weekNumber || CURRENT_WEEK_NUMBER) &&
       s.status === 'draft' &&
-      (!isKitchenMode || s.department === 'keuken');
+      (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept);
     const draftCount = shifts.filter(isTargetScope).length;
+    const deptSuffix = planningActiveDept ? ` ${getDeptLabel(planningActiveDept, lang)}` : '';
     const updatedShifts = shifts.map(s => {
       if (isTargetScope(s)) {
         return { ...s, status: 'published' as const };
@@ -894,35 +942,43 @@ export default function ManagerDashboard({
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         updatedShifts,
-        `Alle 6 weken (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${isKitchenMode ? ' Keuken' : ''}) definitief gepubliceerd (${draftCount} diensten)`
+        `Alle 6 weken (W${targetWeeks[0]} t/m W${targetWeeks[targetWeeks.length - 1]}${deptSuffix}) definitief gepubliceerd (${draftCount} diensten)`
       );
     }
 
     onAddNotice({
-      title: isKitchenMode
+      title: planningActiveDept === 'keuken'
         ? (isEn
             ? `🍳 Kitchen 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
             : `🍳 Keuken 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`)
-        : (isEn
-            ? `📢 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
-            : `📢 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`),
-      content: isKitchenMode
+        : planningActiveDept === 'zaal'
+          ? (isEn
+              ? `🍽️ Floor 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
+              : `🍽️ Zaal 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`)
+          : (isEn
+              ? `📢 6-Week Schedules Published (Week ${targetWeeks[0]} – ${targetWeeks[targetWeeks.length - 1]})!`
+              : `📢 6 Weken Planningen Gepubliceerd (Week ${targetWeeks[0]} t/m ${targetWeeks[targetWeeks.length - 1]})!`),
+      content: planningActiveDept === 'keuken'
         ? (isEn
             ? 'Management has published the kitchen schedules for the upcoming 6 weeks. Check all your kitchen shifts in the portal!'
             : 'Het management heeft de keukenplanningen voor de komende 6 weken definitief gepubliceerd. Controleer al je keukendiensten in het portaal!')
-        : (isEn
-            ? 'Management has published the schedules for the upcoming 6 weeks. Check all your shifts in the portal and sync them to your calendar!'
-            : 'Het management heeft de roosters voor de komende 6 weken definitief gepubliceerd. Controleer al je diensten in het portaal en sync ze naar je Google, Apple of Outlook agenda!'),
+        : planningActiveDept === 'zaal'
+          ? (isEn
+              ? 'Management has published the floor schedules for the upcoming 6 weeks. Check all your shifts in the portal!'
+              : 'Het management heeft de zaalplanningen voor de komende 6 weken definitief gepubliceerd. Controleer al je diensten in het portaal!')
+          : (isEn
+              ? 'Management has published the schedules for the upcoming 6 weeks. Check all your shifts in the portal and sync them to your calendar!'
+              : 'Het management heeft de roosters voor de komende 6 weken definitief gepubliceerd. Controleer al je diensten in het portaal en sync ze naar je Google, Apple of Outlook agenda!'),
       category: 'planning',
-      department: isKitchenMode ? 'keuken' : 'all',
+      department: planningActiveDept || 'all',
       author: 'Hans Stevens (Beheerder)'
     });
 
     setShowPublishSixWeeksConfirmModal(false);
     setSixWeeksSuccessMsg(
       t(
-        `Succes! ${draftCount} concept-diensten over de komende 6 weken zijn nu gepubliceerd en direct zichtbaar voor het personeel!`,
-        `Success! ${draftCount} draft shifts across the next 6 weeks are now published and visible to staff!`
+        `Succes! ${draftCount} concept-diensten${deptSuffix} over de komende 6 weken zijn nu gepubliceerd en direct zichtbaar voor het personeel!`,
+        `Success! ${draftCount} draft shifts${deptSuffix} across the next 6 weeks are now published and visible to staff!`
       )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 8000);
@@ -957,10 +1013,10 @@ export default function ManagerDashboard({
   // Snelle Actie: Direct nieuw formulier openen voor actieve week
   const handleOpenCreateShiftQuickAction = () => {
     setIsConfirmingDeleteShift(false);
-    const pool = isKitchenMode ? scopedEmployees : employees;
+    const pool = planningActiveDept ? actionScopedEmployees : scopedEmployees;
     const sorted = sortEmployeesByFirstName(pool);
     const firstEmp = sorted[0] || pool[0];
-    const defaultDept: Department = isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : (firstEmp?.department || 'zaal');
+    const defaultDept: Department = planningActiveDept || (firstEmp ? getEmployeeDepartment(firstEmp) : 'zaal');
     setSelectedShift({
       isNew: true,
       employeeId: firstEmp?.id || '',
@@ -1561,7 +1617,7 @@ export default function ManagerDashboard({
   };
 
   const handleAutoPlanClick = () => {
-    const pool = isKitchenMode ? scopedEmployees : employees;
+    const pool = planningActiveDept ? actionScopedEmployees : scopedEmployees;
     const activeStaff = pool.filter(e => e.active !== false);
     if (!pool || pool.length === 0 || activeStaff.length === 0) {
       setShowNoTeamModal(true);
@@ -1573,15 +1629,20 @@ export default function ManagerDashboard({
   const handleExecuteAutoPlan = () => {
     setShowAutoPlanConfirmModal(false);
 
-    const pool = isKitchenMode ? scopedEmployees : employees;
+    const pool = planningActiveDept ? actionScopedEmployees : scopedEmployees;
     const activeStaff = pool.filter(e => e.active !== false);
     if (!pool || pool.length === 0 || activeStaff.length === 0) {
       setShowNoTeamModal(true);
       return;
     }
 
-    const newPlannedShifts = generateSmartAutoPlan(autoPlanWeek, pool, availabilities, false)
-      .filter(s => !isKitchenMode || s.department === 'keuken');
+    const newPlannedShifts = generateSmartAutoPlan(
+      autoPlanWeek,
+      pool,
+      availabilities,
+      false,
+      planningActiveDept || undefined
+    );
 
     if (newPlannedShifts.length === 0) {
       setShowNoTeamModal(true);
@@ -1591,17 +1652,18 @@ export default function ManagerDashboard({
     const otherWeekShifts = shifts.filter(s => {
       const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek;
       if (!sameWeek) return true;
-      return isKitchenMode ? s.department !== 'keuken' : false;
+      return planningActiveDept ? getShiftDepartment(s, employees) !== planningActiveDept : false;
     });
     const combinedShifts = [...otherWeekShifts, ...newPlannedShifts];
+    const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
 
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         combinedShifts,
-        `Slimme planning gegenereerd voor Week ${autoPlanWeek}${isKitchenMode ? ' (Keuken)' : ''} (${newPlannedShifts.length} diensten)`
+        `Slimme planning gegenereerd voor Week ${autoPlanWeek}${deptSuffix} (${newPlannedShifts.length} diensten)`
       );
     } else {
-      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek && (!isKitchenMode || s.department === 'keuken')).forEach(s => {
+      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek && (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept)).forEach(s => {
         onDeleteShift(s.id);
       });
       newPlannedShifts.forEach(s => {
@@ -1612,8 +1674,8 @@ export default function ManagerDashboard({
     setSelectedManagerWeek(autoPlanWeek);
     setSixWeeksSuccessMsg(
       t(
-        `Slimme planning voor Week ${autoPlanWeek} succesvol gegenereerd (${newPlannedShifts.length} diensten)!`,
-        `Smart schedule for Week ${autoPlanWeek} generated successfully (${newPlannedShifts.length} shifts)!`
+        `Slimme planning voor Week ${autoPlanWeek}${deptSuffix} succesvol gegenereerd (${newPlannedShifts.length} diensten)!`,
+        `Smart schedule for Week ${autoPlanWeek}${deptSuffix} generated successfully (${newPlannedShifts.length} shifts)!`
       )
     );
     setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
@@ -1628,24 +1690,25 @@ export default function ManagerDashboard({
     const otherShifts = shifts.filter(s => {
       const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek;
       if (!sameWeek) return true;
-      return isKitchenMode ? s.department !== 'keuken' : false;
+      return planningActiveDept ? getShiftDepartment(s, employees) !== planningActiveDept : false;
     });
     const preparedShifts = newShifts
-      .filter(s => !isKitchenMode || s.department === 'keuken')
+      .filter(s => !planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept)
       .map(s => ({
         ...s,
         status: publishImmediately ? ('published' as const) : ('draft' as const)
       }));
     const combinedShifts = [...otherShifts, ...preparedShifts];
+    const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
 
     setSelectedManagerWeek(targetWeek);
     if (onBatchUpdateShifts) {
       onBatchUpdateShifts(
         combinedShifts,
-        `Gemini AI roostervoorstel toegepast voor Week ${targetWeek} (${preparedShifts.length} diensten, ${publishImmediately ? 'gepubliceerd' : 'ontwerp'})${aiSummary ? ` • ${aiSummary.slice(0, 100)}...` : ''}`
+        `Gemini AI roostervoorstel toegepast voor Week ${targetWeek}${deptSuffix} (${preparedShifts.length} diensten, ${publishImmediately ? 'gepubliceerd' : 'ontwerp'})${aiSummary ? ` • ${aiSummary.slice(0, 100)}...` : ''}`
       );
     } else {
-      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && (!isKitchenMode || s.department === 'keuken')).forEach(s => onDeleteShift(s.id));
+      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek && (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept)).forEach(s => onDeleteShift(s.id));
       preparedShifts.forEach(s => onAddShift(s));
     }
   };
@@ -1708,15 +1771,40 @@ export default function ManagerDashboard({
   return (
     <div className="space-y-5 font-sans">
       
-      {/* VEREENVOUDIGDE HEADER MET ENKEL DROPDOWNMENU'S */}
-      <header className="bg-white rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+      {/* HEADER MET DUIDELIJK ONDERSCHEID TUSSEN ZAAL & KEUKEN */}
+      <header className={`bg-white rounded-3xl p-4 sm:p-5 shadow-sm border-2 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 ${
+        planningActiveDept === 'keuken'
+          ? 'border-amber-200'
+          : planningActiveDept === 'zaal'
+            ? 'border-orange-200'
+            : 'border-slate-200'
+      }`}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
               {isKitchenMode
                 ? t('Beheerdersdashboard • Keuken', 'Manager Dashboard • Kitchen')
-                : t('Beheerdersdashboard', 'Manager Dashboard')}
+                : planningActiveDept === 'keuken'
+                  ? t('Beheerdersdashboard • Keukenplanning', 'Manager Dashboard • Kitchen Schedule')
+                  : planningActiveDept === 'zaal'
+                    ? t('Beheerdersdashboard • Zaalplanning', 'Manager Dashboard • Floor Schedule')
+                    : t('Beheerdersdashboard', 'Manager Dashboard')}
             </h1>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                planningActiveDept === 'keuken'
+                  ? 'bg-amber-100 text-amber-950 border-amber-300'
+                  : planningActiveDept === 'zaal'
+                    ? 'bg-orange-100 text-orange-950 border-orange-300'
+                    : 'bg-slate-100 text-slate-800 border-slate-300'
+              }`}
+            >
+              {planningActiveDept === 'keuken'
+                ? `🍳 ${t('Afdeling Keuken', 'Kitchen Dept')}`
+                : planningActiveDept === 'zaal'
+                  ? `🍽️ ${t('Afdeling Zaal', 'Floor Dept')}`
+                  : `🍽️ ${t('Zaal', 'Floor')} & 🍳 ${t('Keuken', 'Kitchen')}`}
+            </span>
             {totalShiftsCount > 0 && (
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
@@ -1736,15 +1824,32 @@ export default function ManagerDashboard({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Week <strong className="text-slate-800 font-bold">{selectedManagerWeek}</strong> ({getLocalizedWeekLabel(selectedManagerWeek, lang).dateRange})
-            {' · '}
-            <strong className="text-slate-700">{totalShiftsCount}</strong> {t('diensten', 'shifts')}
-            {' · '}
-            <strong className="text-slate-700">{(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length}</strong> {t('medewerkers', 'staff')}
+          <p className="text-xs text-slate-500 font-medium mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span>
+              Week <strong className="text-slate-800 font-bold">{selectedManagerWeek}</strong> ({getLocalizedWeekLabel(selectedManagerWeek, lang).dateRange})
+            </span>
+            {!isKitchenMode ? (
+              <>
+                <span>·</span>
+                <span className="text-orange-800 font-bold">
+                  🍽️ {t('Zaal', 'Floor')}: <strong>{headerZaalShiftsCount}</strong> {t('diensten', 'shifts')} ({zaalEmployeesCount} {t('medew.', 'staff')})
+                </span>
+                <span>·</span>
+                <span className="text-amber-800 font-bold">
+                  🍳 {t('Keuken', 'Kitchen')}: <strong>{headerKeukenShiftsCount}</strong> {t('diensten', 'shifts')} ({keukenEmployeesCount} {t('medew.', 'staff')})
+                </span>
+              </>
+            ) : (
+              <>
+                <span>·</span>
+                <span>
+                  <strong className="text-slate-700">{totalShiftsCount}</strong> {t('diensten', 'shifts')} · <strong className="text-slate-700">{keukenEmployeesCount}</strong> {t('medewerkers', 'staff')}
+                </span>
+              </>
+            )}
             {loggedPendingSwapsCount > 0 && (
               <>
-                {' · '}
+                <span>·</span>
                 <strong className="text-rose-600">{loggedPendingSwapsCount} {t('ruilverzoek(en)', 'swap request(s)')}</strong>
               </>
             )}
@@ -1755,17 +1860,24 @@ export default function ManagerDashboard({
         <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:items-center gap-2 w-full lg:w-auto">
           <select
             aria-label={t('Dashboard Sectie', 'Dashboard Section')}
-            value={activeSubTab === 'keuken' ? 'zaal' : activeSubTab}
+            value={isKitchenMode && activeSubTab === 'zaal' ? 'keuken' : activeSubTab}
             onChange={(e) => {
               const val = e.target.value as any;
               setActiveSubTab(val === 'zaal' && isKitchenMode ? 'keuken' : val);
             }}
             className="min-h-[42px] sm:min-h-[38px] bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-900 font-bold text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
           >
-            <option value="zaal">📅 {isKitchenMode ? t('Keukenplanning', 'Kitchen Schedule') : t('Planning', 'Schedule')}</option>
-            <option value="tijdlijn">📊 {t('Tijdlijn', 'Timeline')}</option>
+            {isKitchenMode ? (
+              <option value="keuken">🍳 {t('Keukenplanning', 'Kitchen Schedule')}</option>
+            ) : (
+              <>
+                <option value="zaal">🍽️ {t('Zaalplanning', 'Floor Schedule')}</option>
+                <option value="keuken">🍳 {t('Keukenplanning', 'Kitchen Schedule')}</option>
+              </>
+            )}
+            <option value="tijdlijn">📊 {t('Tijdlijn (Zaal & Keuken)', 'Timeline (Floor & Kitchen)')}</option>
             <option value="beschikbaarheid">✨ {t('Beschikbaarheid', 'Availability')}</option>
-            <option value="team">👥 {t('Team', 'Team')} ({(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length})</option>
+            <option value="team">👥 {t('Team', 'Team')} ({scopedEmployees.length})</option>
             <option value="uren_analyse">⏱️ {t('Uren & App-tijd', 'Hours & App Time')}</option>
             <option value="verzoeken">
               🔄 {t('Ruilen', 'Swaps')}{loggedPendingSwapsCount > 0 ? ` (${loggedPendingSwapsCount})` : ''}
@@ -1787,7 +1899,7 @@ export default function ManagerDashboard({
           >
             <optgroup label={t('Actieve Weken', 'Active Weeks')}>
               {activeWeeks.map((w) => {
-                const count = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber).length;
+                const count = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === w.weekNumber).length;
                 const wRange = getLocalizedWeekLabel(w.weekNumber, lang).dateRange;
                 const label = w.weekNumber === SPECIAL_DAYS_WEEK_NUMBER
                   ? `${t('Speciale dagen', 'Special days')} (${count})`
@@ -1802,7 +1914,7 @@ export default function ManagerDashboard({
             {archivedWeeks.length > 0 && (
               <optgroup label={t('Archief (Vorige Weken)', 'Archive (Past Weeks)')}>
                 {archivedWeeks.map((aw) => {
-                  const count = scopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === aw.weekNumber).length;
+                  const count = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === aw.weekNumber).length;
                   const awRange = getLocalizedWeekLabel(aw.weekNumber, lang).dateRange;
                   return (
                     <option key={aw.weekNumber} value={aw.weekNumber}>
@@ -1819,7 +1931,11 @@ export default function ManagerDashboard({
             <button
               type="button"
               onClick={() => setShowMoreActionsMenu(prev => !prev)}
-              className="w-full lg:w-auto min-h-[42px] sm:min-h-[38px] px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className={`w-full lg:w-auto min-h-[42px] sm:min-h-[38px] px-3.5 py-2 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                planningActiveDept === 'keuken'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-orange-600 hover:bg-orange-700'
+              }`}
               title={t('Open het actiemenu voor het beheerdersportaal', 'Open the manager actions menu')}
             >
               <span>{t('Acties Menu', 'Actions Menu')}</span>
@@ -1838,6 +1954,7 @@ export default function ManagerDashboard({
               >
                 <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-slate-400">
                   {t('Planning & Week', 'Schedule & Week')} {selectedManagerWeek}
+                  {planningActiveDept ? ` • ${getDeptLabel(planningActiveDept, lang)}` : ''}
                 </div>
 
                 <button
@@ -1846,20 +1963,24 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-800 hover:bg-orange-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Plus size={15} className="text-orange-600" />
-                  <span>{t('Nieuwe Dienst Aanmaken', 'Create New Shift')}</span>
+                  <span>
+                    {t('Nieuwe Dienst Aanmaken', 'Create New Shift')}
+                    {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
+                    const targetDept: Department = planningActiveDept || 'zaal';
                     setSelectedShift({
                       isNew: true,
                       isOpenShift: true,
                       weekNumber: selectedManagerWeek,
-                      department: isKitchenMode ? 'keuken' : 'zaal',
+                      department: targetDept,
                       employeeId: 'open_shift',
-                      startTime: '11:30',
-                      endTime: '01:00',
+                      startTime: targetDept === 'keuken' ? '16u00' : '11:30',
+                      endTime: targetDept === 'keuken' ? '' : '01:00',
                       day: 4,
                       status: 'published',
                       acknowledged: false,
@@ -1870,7 +1991,10 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Megaphone size={15} className="text-amber-600" />
-                  <span>{t('Open Dienst Plaatsen', 'Post Open Shift')}</span>
+                  <span>
+                    {t('Open Dienst Plaatsen', 'Post Open Shift')}
+                    {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                  </span>
                 </button>
 
                 <button
@@ -1893,16 +2017,20 @@ export default function ManagerDashboard({
                   <button
                     type="button"
                     onClick={() => {
-                      onPublishAllDrafts(selectedManagerWeek);
+                      const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
+                      onPublishAllDrafts(selectedManagerWeek, planningActiveDept || undefined);
                       setSixWeeksSuccessMsg(
-                        t(`Planning Week ${selectedManagerWeek} is gepubliceerd.`, `Schedule Week ${selectedManagerWeek} is published.`)
+                        t(`Planning Week ${selectedManagerWeek}${deptSuffix} is gepubliceerd.`, `Schedule Week ${selectedManagerWeek}${deptSuffix} is published.`)
                       );
                       setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
                     }}
                     className="w-full text-left px-3 py-2 rounded-xl text-emerald-800 bg-emerald-50/70 hover:bg-emerald-100 flex items-center gap-2 font-black cursor-pointer"
                   >
                     <CheckCheck size={15} className="text-emerald-600" />
-                    <span>{t(`Publiceer Week ${selectedManagerWeek}`, `Publish Week ${selectedManagerWeek}`)}</span>
+                    <span>
+                      {t(`Publiceer Week ${selectedManagerWeek}`, `Publish Week ${selectedManagerWeek}`)}
+                      {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                    </span>
                   </button>
                 )}
 
@@ -1913,7 +2041,10 @@ export default function ManagerDashboard({
                     className="w-full text-left px-3 py-2 rounded-xl text-rose-700 hover:bg-rose-50 flex items-center gap-2 font-bold cursor-pointer"
                   >
                     <RotateCcw size={15} className="text-rose-600" />
-                    <span>{t('Zet Week Terug naar Concept', 'Revert Week to Draft')}</span>
+                    <span>
+                      {t('Zet Week Terug naar Concept', 'Revert Week to Draft')}
+                      {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                    </span>
                   </button>
                 )}
 
@@ -1922,16 +2053,23 @@ export default function ManagerDashboard({
                     type="button"
                     onClick={() => {
                       const unconfirmed = activeWeekShifts.filter(s => !s.acknowledged && s.status === 'published');
-                      if (onBulkAcknowledgeWeek) {
+                      if (onBulkAcknowledgeWeek && !planningActiveDept) {
                         onBulkAcknowledgeWeek(selectedManagerWeek, true);
                       } else if (onBatchUpdateShifts) {
                         const updated = shifts.map(s => {
-                          if ((s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && s.status === 'published' && (!isKitchenMode || s.department === 'keuken')) {
+                          if (
+                            (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
+                            s.status === 'published' &&
+                            (!planningActiveDept || getShiftDepartment(s, employees) === planningActiveDept)
+                          ) {
                             return { ...s, acknowledged: true, acknowledgedBy: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)', acknowledgedAt: Date.now() };
                           }
                           return s;
                         });
-                        onBatchUpdateShifts(updated, `Alle shiften van Week ${selectedManagerWeek} bevestigd door beheerder`);
+                        const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
+                        onBatchUpdateShifts(updated, `Alle shiften van Week ${selectedManagerWeek}${deptSuffix} bevestigd door beheerder`);
+                      } else if (onBulkAcknowledgeWeek) {
+                        onBulkAcknowledgeWeek(selectedManagerWeek, true);
                       }
                       setSixWeeksSuccessMsg(
                         t(
@@ -1951,16 +2089,28 @@ export default function ManagerDashboard({
                 <button
                   type="button"
                   onClick={() => {
-                    downloadInDeMolenPdf(selectedManagerWeek, isKitchenMode ? scopedEmployees : employees, activeWeekShifts, undefined, lang);
+                    downloadInDeMolenPdf(
+                      selectedManagerWeek,
+                      planningActiveDept ? actionScopedEmployees : (isKitchenMode ? scopedEmployees : employees),
+                      activeWeekShifts,
+                      undefined,
+                      lang
+                    );
                     setPdfDownloadToast(
-                      t(`Weekplanning PDF (Week ${selectedManagerWeek}) gedownload.`, `Weekly schedule PDF (Week ${selectedManagerWeek}) downloaded.`)
+                      t(
+                        `Weekplanning PDF (Week ${selectedManagerWeek}${planningActiveDept ? ` • ${getDeptLabel(planningActiveDept, lang)}` : ''}) gedownload.`,
+                        `Weekly schedule PDF (Week ${selectedManagerWeek}${planningActiveDept ? ` • ${getDeptLabel(planningActiveDept, lang)}` : ''}) downloaded.`
+                      )
                     );
                     setTimeout(() => setPdfDownloadToast(null), 6000);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <Download size={15} className="text-emerald-600" />
-                  <span>{t('Download Week PDF', 'Download Week PDF')}</span>
+                  <span>
+                    {t('Download Week PDF', 'Download Week PDF')}
+                    {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                  </span>
                 </button>
 
                 <button
@@ -1992,7 +2142,7 @@ export default function ManagerDashboard({
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveSubTab(isKitchenMode ? 'keuken' : 'zaal');
+                    setActiveSubTab(isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : 'zaal');
                     setShowAutoPlanPanel(prev => !prev);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-amber-50 flex items-center gap-2 font-bold cursor-pointer"
@@ -2016,7 +2166,10 @@ export default function ManagerDashboard({
                   className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
                 >
                   <RotateCcw size={15} className="text-slate-500" />
-                  <span>{t(`Kopieer Vorige Week (W${selectedManagerWeek - 1})`, `Copy Previous Week (W${selectedManagerWeek - 1})`)}</span>
+                  <span>
+                    {t(`Kopieer Vorige Week (W${selectedManagerWeek - 1})`, `Copy Previous Week (W${selectedManagerWeek - 1})`)}
+                    {planningActiveDept ? ` • ${getDeptLabel(planningActiveDept, lang)}` : ''}
+                  </span>
                 </button>
 
                 <button
@@ -2070,6 +2223,7 @@ export default function ManagerDashboard({
                       {loggedDraftShiftsCount > 0
                         ? t(`Wis Ontwerp (${loggedDraftShiftsCount})`, `Clear Drafts (${loggedDraftShiftsCount})`)
                         : t(`Wis Week ${selectedManagerWeek}`, `Clear Week ${selectedManagerWeek}`)}
+                      {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
                     </span>
                   </button>
                 )}
@@ -2178,9 +2332,17 @@ export default function ManagerDashboard({
       {(activeSubTab === 'zaal' || activeSubTab === 'keuken') && (() => {
         const isZaal = !isKitchenMode && activeSubTab !== 'keuken';
         const activeDept: Department = isZaal ? 'zaal' : 'keuken';
-        const deptEmployeesPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
-        const deptShifts = isKitchenMode ? scopedShifts : shifts;
+        const deptEmployeesPool = deduplicateEmployees(employees).filter(
+          e => e.id !== 'emp1' && e.id !== 'open_shift' && getEmployeeDepartment(e) === activeDept
+        );
+        const deptShifts = shifts.filter(s => getShiftDepartment(s, employees) === activeDept);
         const weekShifts = deptShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
+        const zaalWeekShiftsCount = shifts.filter(
+          s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && getShiftDepartment(s, employees) === 'zaal'
+        ).length;
+        const keukenWeekShiftsCount = shifts.filter(
+          s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && getShiftDepartment(s, employees) === 'keuken'
+        ).length;
         const scheduledEmpIdsInWeek = new Set(
           weekShifts.filter(s => s.employeeId && s.employeeId !== 'open_shift').map(s => s.employeeId)
         );
@@ -2193,7 +2355,7 @@ export default function ManagerDashboard({
           const matchSearch = planningSearch.trim() === '' || (emp.name || '').toLowerCase().includes(planningSearch.toLowerCase());
           const matchStatuut = selectedStatuutFilter === 'all' || emp.statuut === selectedStatuutFilter;
           const matchExperience = selectedExperienceFilter === 'all' || emp.experience === selectedExperienceFilter;
-          const matchKitchenTask = selectedKitchenTaskFilter === 'all' || (
+          const matchKitchenTask = activeDept !== 'keuken' || selectedKitchenTaskFilter === 'all' || (
             emp.department === 'keuken' && sanitizeKitchenTasks(emp.kitchenTasks).includes(selectedKitchenTaskFilter)
           );
           const isScheduled = scheduledEmpIdsInWeek.has(emp.id);
@@ -2228,6 +2390,92 @@ export default function ManagerDashboard({
 
         return (
         <div className="space-y-4">
+          {/* Duidelijke Afdeling-Switcher Banner: Zaalplanning vs Keukenplanning */}
+          <div className={`rounded-3xl p-3.5 sm:p-4 border-2 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs ${
+            activeDept === 'keuken'
+              ? 'bg-gradient-to-r from-amber-50 via-yellow-50/70 to-amber-50 border-amber-300'
+              : 'bg-gradient-to-r from-orange-50 via-rose-50/40 to-orange-50 border-orange-200'
+          }`}>
+            <div className="flex items-start sm:items-center gap-3">
+              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shadow-xs shrink-0 ${
+                activeDept === 'keuken'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-orange-600 text-white'
+              }`}>
+                {activeDept === 'keuken' ? '🍳' : '🍽️'}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-sm sm:text-base font-black uppercase tracking-tight text-slate-900">
+                    {activeDept === 'keuken'
+                      ? t('Keukenplanning', 'Kitchen Schedule')
+                      : t('Zaalplanning', 'Floor Schedule')}
+                  </h2>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                    activeDept === 'keuken'
+                      ? 'bg-amber-200 text-amber-950 border-amber-400'
+                      : 'bg-orange-200 text-orange-950 border-orange-300'
+                  }`}>
+                    {deptEmployeesPool.length} {t('medewerkers', 'staff')} • {weekShifts.length} {t('diensten', 'shifts')}
+                  </span>
+                </div>
+                <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                  {activeDept === 'keuken'
+                    ? t(
+                        'Keukenshiften: De hele dag (~13u), vanaf 12u00, 14u00, 16u00 of 18u00 · Einduur n.v.t. (gem. 23u00 voor urenberekening).',
+                        'Kitchen shifts: All day (~13h), from 12:00, 14:00, 16:00 or 18:00 · End time N/A (avg. 23:00 for hour totals).'
+                      )
+                    : t(
+                        'Zaalregels: 2 overdag · Avond Ma-Di 4, Wo-Do 5, Vr-Za-Zo 7 (incl. Sluit & Hulpsluit).',
+                        'Floor rules: 2 daytime · Evening Mon-Tue 4, Wed-Thu 5, Fri-Sun 7 (incl. Close & Pre-close).'
+                      )}
+                </p>
+              </div>
+            </div>
+
+            {!isKitchenMode && (
+              <div className="flex items-center gap-1.5 bg-white/95 p-1 rounded-2xl border border-slate-200 shadow-2xs shrink-0 self-start md:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('zaal')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 transition cursor-pointer ${
+                    activeDept === 'zaal'
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-orange-50 hover:text-orange-900'
+                  }`}
+                >
+                  <span>🍽️</span>
+                  <span>{t('Zaal', 'Floor')}</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    activeDept === 'zaal' ? 'bg-white/25 text-white' : 'bg-orange-100 text-orange-900'
+                  }`}>
+                    {zaalEmployeesCount} · {zaalWeekShiftsCount}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubTab('keuken');
+                    setSelectedKitchenTaskFilter('all');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 transition cursor-pointer ${
+                    activeDept === 'keuken'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-amber-50 hover:text-amber-900'
+                  }`}
+                >
+                  <span>🍳</span>
+                  <span>{t('Keuken', 'Kitchen')}</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                    activeDept === 'keuken' ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-900'
+                  }`}>
+                    {keukenEmployeesCount} · {keukenWeekShiftsCount}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Active Toasts & Notifications */}
           {reminderToast && (
             <div className="bg-amber-50 border-2 border-amber-400 text-amber-950 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-in fade-in slide-in-from-top-2">
@@ -2311,14 +2559,19 @@ export default function ManagerDashboard({
                 <div>
                   <div className="flex items-center gap-2">
                     <h4 className="text-xs font-black uppercase text-slate-900 tracking-tight">
-                      {t('6-Weken Horizon & Slimme Auto-Planner', '6-Week Horizon & Smart Auto-Planner')} (W{UPCOMING_SIX_WEEKS_FROM_NEXT[0]} {t('t/m', 'to')} W{UPCOMING_SIX_WEEKS_FROM_NEXT[UPCOMING_SIX_WEEKS_FROM_NEXT.length - 1]})
+                      {t('6-Weken Horizon & Slimme Auto-Planner', '6-Week Horizon & Smart Auto-Planner')} • {activeDept === 'keuken' ? `🍳 ${t('Keuken', 'Kitchen')}` : `🍽️ ${t('Zaal', 'Floor')}`} (W{UPCOMING_SIX_WEEKS_FROM_NEXT[0]} {t('t/m', 'to')} W{UPCOMING_SIX_WEEKS_FROM_NEXT[UPCOMING_SIX_WEEKS_FROM_NEXT.length - 1]})
                     </h4>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-0.5">
-                    {t(
-                      'Overdag 2 pers., avond Ma-Di: 4, Wo-Do: 5, Vr-Za-Zo: 7 pers. (waarvan 1 sluit & 1 hulpsluit tot 0u00).',
-                      'Daytime 2 staff, evening Mon-Tue: 4, Wed-Thu: 5, Fri-Sat-Sun: 7 staff (incl. 1 close & 1 pre-close until 00:00).'
-                    )}
+                    {activeDept === 'keuken'
+                      ? t(
+                          'Keukenbezetting: dag- en avondshiften (De hele dag / vanaf 12u00, 14u00, 16u00 of 18u00; einduur gem. 23u00). Zaalplanning blijft onaangeroerd.',
+                          'Kitchen staffing: daytime & evening shifts (All day / from 12:00, 14:00, 16:00 or 18:00; avg. end 23:00). Floor schedule stays untouched.'
+                        )
+                      : t(
+                          'Zaalbezetting: overdag & avond (Ma-Di 4, Wo-Do 5, Vr-Za-Zo 7 pers. incl. 1 sluit & 1 hulpsluit tot 0u00). Keukenplanning blijft onaangeroerd.',
+                          'Floor staffing: daytime & evening (Mon-Tue 4, Wed-Thu 5, Fri-Sun 7 staff incl. 1 close & 1 pre-close). Kitchen schedule stays untouched.'
+                        )}
                   </p>
                 </div>
 
@@ -2471,8 +2724,8 @@ export default function ManagerDashboard({
                       <option value="Verantwoordelijke">{getExperienceLabel('Verantwoordelijke', lang)}</option>
                     </select>
 
-                    {/* Keukentaak filter (alleen zichtbaar in keukenmodus voor beheerder) */}
-                    {isKitchenMode && (
+                    {/* Keukentaak filter (zichtbaar op Keukenplanning voor beheerder) */}
+                    {activeDept === 'keuken' && (
                       <select
                         aria-label={t('Filter op keukentaak (alleen beheerder)', 'Filter by kitchen task (manager only)')}
                         value={selectedKitchenTaskFilter}
@@ -2634,7 +2887,7 @@ export default function ManagerDashboard({
           {(() => {
             const weekContinuity = getAllWeekContinuityMatches(
               selectedManagerWeek,
-              isKitchenMode ? scopedEmployees : employees,
+              deptEmployeesPool,
               deptShifts,
               availabilities
             );
@@ -2652,8 +2905,8 @@ export default function ManagerDashboard({
                 employeeId: m.employeeId,
                 day: m.day,
                 startTime: m.previousShift.startTime,
-                endTime: m.previousShift.endTime,
-                department: isKitchenMode ? 'keuken' : (m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal')),
+                endTime: activeDept === 'keuken' ? '' : m.previousShift.endTime,
+                department: activeDept,
                 role: m.previousShift.role,
                 weekNumber: selectedManagerWeek,
                 status: defaultStatus,
@@ -2908,10 +3161,19 @@ export default function ManagerDashboard({
                   </div>
 
                   {/* Day summary header for selected day */}
-                  <div className="flex items-center justify-between gap-2 bg-orange-50/90 border border-orange-200 rounded-2xl px-3.5 py-2.5">
+                  <div className={`flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 border ${
+                    activeDept === 'keuken' ? 'bg-amber-50/90 border-amber-200' : 'bg-orange-50/90 border-orange-200'
+                  }`}>
                     <div>
-                      <div className="text-xs font-black text-slate-900">
-                        {localizedDaysOfWeek[dayIdx]} {dayInfo.shortDate}
+                      <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                        <span>{localizedDaysOfWeek[dayIdx]} {dayInfo.shortDate}</span>
+                        <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full border ${
+                          activeDept === 'keuken'
+                            ? 'bg-amber-200 text-amber-950 border-amber-300'
+                            : 'bg-orange-200 text-orange-950 border-orange-300'
+                        }`}>
+                          {activeDept === 'keuken' ? `🍳 ${t('Keuken', 'Kitchen')}` : `🍽️ ${t('Zaal', 'Floor')}`}
+                        </span>
                       </div>
                       <div className="text-[11px] font-semibold text-slate-600">
                         {dayScheduledShifts.length} {t('ingepland', 'scheduled')} • {dayOpenShifts.length} {t('open', 'open')}
@@ -3150,16 +3412,22 @@ export default function ManagerDashboard({
             })()}
           </div>
 
-          {/* Grid view - Vibrant Palette Style with Sticky Column (Names) and Sticky Row (Days) */}
-          <div className={`${mobilePlanningMode === 'table' ? 'flex' : 'hidden md:flex'} bg-white rounded-3xl shadow-md border-2 border-orange-100 overflow-hidden flex-col`}>
+          {/* Grid view - Department-accented Sticky Column (Names) and Sticky Row (Days) */}
+          <div className={`${mobilePlanningMode === 'table' ? 'flex' : 'hidden md:flex'} bg-white rounded-3xl shadow-md border-2 overflow-hidden flex-col ${
+            activeDept === 'keuken' ? 'border-amber-200' : 'border-orange-100'
+          }`}>
             <div className="overflow-auto max-h-[75vh] relative">
               <table className="min-w-full table-fixed border-separate border-spacing-0">
-                <thead className="sticky top-0 z-20 bg-orange-50 shadow-xs">
+                <thead className={`sticky top-0 z-20 shadow-xs ${activeDept === 'keuken' ? 'bg-amber-50' : 'bg-orange-50'}`}>
                   <tr>
-                    <th className="sticky left-0 top-0 z-30 w-52 min-w-[210px] max-w-[210px] px-4 py-3.5 text-left text-xs font-black text-slate-700 uppercase tracking-wider bg-orange-50 border-b-2 border-r-2 border-orange-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)]">
-                      <div className="flex items-center justify-between">
-                        <span>{t('Medewerker', 'Staff')} ({getDeptLabel(activeDept, lang)})</span>
-                        <span className="text-[9px] font-black text-orange-700 bg-orange-200/80 px-1.5 py-0.5 rounded-md normal-case">
+                    <th className={`sticky left-0 top-0 z-30 w-52 min-w-[210px] max-w-[210px] px-4 py-3.5 text-left text-xs font-black text-slate-700 uppercase tracking-wider border-b-2 border-r-2 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] ${
+                      activeDept === 'keuken' ? 'bg-amber-50 border-amber-200' : 'bg-orange-50 border-orange-200'
+                    }`}>
+                      <div className="flex items-center justify-between gap-1">
+                        <span>{activeDept === 'keuken' ? '🍳' : '🍽️'} {t('Medewerker', 'Staff')} ({getDeptLabel(activeDept, lang)})</span>
+                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md normal-case ${
+                          activeDept === 'keuken' ? 'text-amber-900 bg-amber-200/80' : 'text-orange-700 bg-orange-200/80'
+                        }`}>
                           📌
                         </span>
                       </div>
@@ -3173,14 +3441,18 @@ export default function ManagerDashboard({
                       const dayContinuityCandidates = getDayContinuityCandidates(
                         dIdx,
                         selectedManagerWeek,
-                        isKitchenMode ? scopedEmployees : employees,
+                        deptEmployeesPool,
                         deptShifts,
                         availabilities
                       ).filter(c => !c.isAlreadyScheduledThisWeek);
 
                       return (
                         <th key={day} className={`px-3 py-3 text-left text-xs font-black text-slate-700 uppercase tracking-wider border-b-2 border-r-2 min-w-[145px] ${
-                          isSpecial ? 'bg-amber-50/95 border-amber-300' : 'bg-orange-50/90 border-orange-200'
+                          isSpecial
+                            ? 'bg-amber-50/95 border-amber-300'
+                            : activeDept === 'keuken'
+                              ? 'bg-amber-50/90 border-amber-200'
+                              : 'bg-orange-50/90 border-orange-200'
                         }`}>
                           <div className="flex items-center justify-between gap-1 mb-1">
                             <button
@@ -3204,7 +3476,7 @@ export default function ManagerDashboard({
                               )}
                             </button>
                             <span className={`text-[11px] font-black px-2 py-0.5 rounded-lg shadow-2xs border ${
-                              isSpecial 
+                              isSpecial || activeDept === 'keuken'
                                 ? 'bg-amber-200 text-amber-950 border-amber-300' 
                                 : 'bg-orange-200/90 text-orange-950 border-orange-300'
                             }`}>
@@ -3224,6 +3496,10 @@ export default function ManagerDashboard({
                             ) : specialDay?.formNotes ? (
                               <span className="text-amber-800 font-semibold">
                                 {specialDay.formNotes}
+                              </span>
+                            ) : activeDept === 'keuken' ? (
+                              <span className="text-amber-800 font-semibold">
+                                🍳 {t('Keukendienst (gem. tot 23u)', 'Kitchen shift (avg. until 23:00)')}
                               </span>
                             ) : (
                               <span className="text-slate-500 font-semibold">
@@ -3261,7 +3537,7 @@ export default function ManagerDashboard({
                             <span className="text-[9px] bg-amber-300 text-amber-950 font-black px-1.5 py-0.2 rounded-full uppercase">{t('Zelf invullen', 'Self-assign')}</span>
                           </div>
                           <div className="text-[10px] font-bold text-amber-800 truncate">
-                            {t('Medewerkers plannen zichzelf in', 'Staff can sign up directly')}
+                            {t('Medewerkers plannen zichzelf in', 'Staff can sign up directly')} ({getDeptLabel(activeDept, lang)})
                           </div>
                         </div>
                       </div>
@@ -3273,7 +3549,7 @@ export default function ManagerDashboard({
                         (s.isOpenShift || s.employeeId === 'open_shift') &&
                         s.day === dayIdx &&
                         (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
-                        (isKitchenMode ? s.department === 'keuken' : (s.department === 'zaal' || !s.department))
+                        getShiftDepartment(s, employees) === activeDept
                       );
 
                       return (
@@ -4065,8 +4341,16 @@ export default function ManagerDashboard({
 
       {/* 1b. BESCHIKBAARHEID TAB - STRICTLY ADMIN ONLY */}
       {activeSubTab === 'beschikbaarheid' && (() => {
-        const availPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
-        const availShifts = isKitchenMode ? scopedShifts : shifts;
+        const activeAvailDept: 'all' | Department = isKitchenMode ? 'keuken' : managerAvailDeptFilter;
+        const fullAvailPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const availZaalPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'zaal');
+        const availKeukenPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'keuken');
+        const availPool = activeAvailDept === 'all'
+          ? fullAvailPool
+          : fullAvailPool.filter(e => getEmployeeDepartment(e) === activeAvailDept);
+        const availShifts = activeAvailDept === 'all'
+          ? (isKitchenMode ? scopedShifts : shifts)
+          : shifts.filter(s => getShiftDepartment(s, employees) === activeAvailDept);
         const weekShifts = availShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
         const scheduledEmpIdsInWeek = new Set(weekShifts.map(s => s.employeeId));
         const allTeamStaff = availPool;
@@ -4088,8 +4372,15 @@ export default function ManagerDashboard({
         });
 
         let filteredEmployees: Employee[] = [];
+        const showDeptGroupsInAvailTable = !isKitchenMode && activeAvailDept === 'all' && managerAvailSortDay === 'name';
         if (managerAvailSortDay === 'name') {
-          filteredEmployees = sortEmployeesByFirstName(baseFiltered);
+          if (showDeptGroupsInAvailTable) {
+            const zaalSorted = sortEmployeesByFirstName(baseFiltered.filter(e => getEmployeeDepartment(e) === 'zaal'));
+            const keukenSorted = sortEmployeesByFirstName(baseFiltered.filter(e => getEmployeeDepartment(e) === 'keuken'));
+            filteredEmployees = [...zaalSorted, ...keukenSorted];
+          } else {
+            filteredEmployees = sortEmployeesByFirstName(baseFiltered);
+          }
         } else if (managerAvailSortDay === 'scheduled_first') {
           filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, availShifts, true);
         } else if (managerAvailSortDay === 'unscheduled_first') {
@@ -4103,16 +4394,33 @@ export default function ManagerDashboard({
         const totalSubmittedThisWeek = availPool.filter(emp => 
           availabilities.some(a => a.employeeId === emp.id && a.weekNumber === selectedManagerWeek)
         ).length;
+        const zaalSubmittedThisWeek = availZaalPool.filter(emp =>
+          availabilities.some(a => a.employeeId === emp.id && a.weekNumber === selectedManagerWeek)
+        ).length;
+        const keukenSubmittedThisWeek = availKeukenPool.filter(emp =>
+          availabilities.some(a => a.employeeId === emp.id && a.weekNumber === selectedManagerWeek)
+        ).length;
 
         return (
           <div className="space-y-6 font-sans text-left">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
               <div>
-                <h2 className="text-xl font-black text-slate-800 tracking-tight">{t('Beschikbaarheden', 'Availability')}</h2>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-xl font-black text-slate-800 tracking-tight">{t('Beschikbaarheden', 'Availability')}</h2>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                    activeAvailDept === 'keuken'
+                      ? 'bg-amber-100 text-amber-950 border-amber-300'
+                      : activeAvailDept === 'zaal'
+                        ? 'bg-orange-100 text-orange-950 border-orange-300'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}>
+                    {activeAvailDept === 'keuken' ? '🍳 Keuken' : activeAvailDept === 'zaal' ? '🍽️ Zaal' : '🍽️ Zaal & 🍳 Keuken'}
+                  </span>
+                </div>
                 <p className="text-xs text-slate-500">
                   {t(
-                    'Bekijk welke medewerkers hun beschikbaarheden hebben doorgegeven.',
-                    'View which staff members have submitted their availability.'
+                    'Bekijk welke medewerkers hun beschikbaarheden hebben doorgegeven, gescheiden per afdeling.',
+                    'View which staff members have submitted their availability, separated by department.'
                   )}
                 </p>
               </div>
@@ -4497,6 +4805,16 @@ export default function ManagerDashboard({
                   <p className="text-2xl font-black text-slate-800 mt-1">
                     {totalSubmittedThisWeek} <span className="text-xs font-semibold text-slate-550">/ {availPool.length} {t('ingediend', 'submitted')}</span>
                   </p>
+                  {!isKitchenMode && activeAvailDept === 'all' && (
+                    <div className="flex items-center gap-2 mt-1.5 text-[10px] font-black">
+                      <span className="px-2 py-0.5 rounded-lg bg-orange-50 text-orange-900 border border-orange-200">
+                        🍽️ Zaal: {zaalSubmittedThisWeek}/{availZaalPool.length}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-950 border border-amber-200">
+                        🍳 Keuken: {keukenSubmittedThisWeek}/{availKeukenPool.length}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <span className="text-2xl bg-orange-50 p-3 rounded-2xl border-2 border-orange-100">📋</span>
               </div>
@@ -4532,7 +4850,55 @@ export default function ManagerDashboard({
             )}
 
             {/* Control Filters Area */}
-            <div className="bg-white p-4 rounded-3xl border-2 border-orange-100 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-white p-4 rounded-3xl border-2 border-orange-100 shadow-sm space-y-3">
+              {!isKitchenMode && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                  <div className="flex items-center bg-slate-100 p-1 rounded-2xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setManagerAvailDeptFilter('all')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                        activeAvailDept === 'all'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      🌐 {t('Alle', 'All')} ({fullAvailPool.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManagerAvailDeptFilter('zaal')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                        activeAvailDept === 'zaal'
+                          ? 'bg-orange-600 text-white shadow-xs'
+                          : 'text-orange-900 hover:bg-orange-50'
+                      }`}
+                    >
+                      🍽️ {t('Zaal', 'Floor')} ({availZaalPool.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManagerAvailDeptFilter('keuken')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                        activeAvailDept === 'keuken'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-amber-950 hover:bg-amber-50'
+                      }`}
+                    >
+                      🍳 {t('Keuken', 'Kitchen')} ({availKeukenPool.length})
+                    </button>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-500">
+                    {activeAvailDept === 'all'
+                      ? t('Gegroepeerd op afdeling bij A-Z sortering', 'Grouped by department when sorted A-Z')
+                      : activeAvailDept === 'zaal'
+                        ? t('Alleen zaalpersoneel zichtbaar', 'Showing floor staff only')
+                        : t('Alleen keukenpersoneel zichtbaar', 'Showing kitchen staff only')}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5 flex-1">
                 {/* Search */}
                 <div className="w-full sm:w-56 relative">
@@ -4610,6 +4976,7 @@ export default function ManagerDashboard({
 
               <div className="text-xs font-bold text-slate-500">
                 {t('Toont', 'Showing')} <span className="font-black text-slate-800">{filteredEmployees.length}</span> {t('van', 'of')} {allTeamStaff.length} {t('teamleden', 'staff')}
+              </div>
               </div>
             </div>
 
@@ -4710,7 +5077,16 @@ export default function ManagerDashboard({
                                 )}
                               </span>
                               <div className="min-w-0">
-                                <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
+                                  <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase border ${
+                                    getEmployeeDepartment(emp) === 'keuken'
+                                      ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                      : 'bg-orange-100 text-orange-950 border-orange-200'
+                                  }`}>
+                                    {getEmployeeDepartment(emp) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                  </span>
+                                </div>
                                 <div className="text-[11px] font-bold text-orange-600 uppercase">
                                   {emp.statuut} • {emp.experience}
                                 </div>
@@ -4923,7 +5299,13 @@ export default function ManagerDashboard({
                         </td>
                       </tr>
                     ) : (
-                      filteredEmployees.map(emp => {
+                      filteredEmployees.map((emp, empIndex) => {
+                        const empDept = getEmployeeDepartment(emp);
+                        const prevEmpDept = empIndex > 0 ? getEmployeeDepartment(filteredEmployees[empIndex - 1]) : null;
+                        const showGroupBanner = showDeptGroupsInAvailTable && (empIndex === 0 || empDept !== prevEmpDept);
+                        const groupCount = showGroupBanner
+                          ? filteredEmployees.filter(e => getEmployeeDepartment(e) === empDept).length
+                          : 0;
                         const effectiveResult = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                         const employeeAvail = effectiveResult.availability;
                         const isFromRecurring = effectiveResult.source === 'recurring';
@@ -4932,10 +5314,29 @@ export default function ManagerDashboard({
                         const isScheduledThisWeek = empWeekShifts.length > 0;
                         
                         return (
-                          <tr key={emp.id} className="hover:bg-orange-50/30 transition-all group">
+                          <React.Fragment key={emp.id}>
+                          {showGroupBanner && (
+                            <tr className={empDept === 'keuken' ? 'bg-amber-100/80' : 'bg-orange-100/70'}>
+                              <td
+                                colSpan={8}
+                                className={`px-5 py-2 text-[11px] font-black uppercase tracking-wider border-b-2 ${
+                                  empDept === 'keuken'
+                                    ? 'text-amber-950 border-amber-300'
+                                    : 'text-orange-950 border-orange-300'
+                                }`}
+                              >
+                                {empDept === 'keuken'
+                                  ? `🍳 Afdeling Keuken (${groupCount} medewerkers)`
+                                  : `🍽️ Afdeling Zaal (${groupCount} medewerkers)`}
+                              </td>
+                            </tr>
+                          )}
+                          <tr className="hover:bg-orange-50/30 transition-all group">
                             
                             {/* Employee Bio details - Sticky First Column */}
-                            <td className="sticky left-0 z-10 w-56 min-w-[220px] max-w-[220px] px-5 py-3.5 whitespace-nowrap bg-white group-hover:bg-orange-50/90 border-r-2 border-b border-orange-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors">
+                            <td className={`sticky left-0 z-10 w-56 min-w-[220px] max-w-[220px] px-5 py-3.5 whitespace-nowrap bg-white group-hover:bg-orange-50/90 border-r-2 border-b border-orange-200 border-l-4 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors ${
+                              empDept === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
+                            }`}>
                               <div className="flex items-center space-x-3 text-left">
                                 <span 
                                   className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center font-black text-[10px] text-white uppercase shadow-sm border border-white shrink-0"
@@ -4969,9 +5370,18 @@ export default function ManagerDashboard({
                                       </button>
                                     </div>
                                   </div>
-                                  <span className="text-[9px] font-black uppercase text-orange-600 tracking-wider block truncate">
-                                    {emp.statuut} {emp.contractDaysPerWeek === 4 ? '(4d)' : ''} ({emp.experience})
-                                  </span>
+                                  <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                                    <span className={`text-[8.5px] font-black uppercase px-1.5 py-0.2 rounded border ${
+                                      empDept === 'keuken'
+                                        ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                        : 'bg-orange-100 text-orange-950 border-orange-200'
+                                    }`}>
+                                      {empDept === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                    </span>
+                                    <span className="text-[9px] font-black uppercase text-orange-600 tracking-wider truncate">
+                                      {emp.statuut} {emp.contractDaysPerWeek === 4 ? '(4d)' : ''} ({emp.experience})
+                                    </span>
+                                  </div>
                                   {renderKitchenTaskBadges(emp, true)}
                                   <div className="mt-1 flex flex-wrap items-center gap-1">
                                     {isScheduledThisWeek ? (
@@ -5175,6 +5585,7 @@ export default function ManagerDashboard({
                             })}
 
                           </tr>
+                          </React.Fragment>
                         );
                       })
                     )}
@@ -5196,33 +5607,79 @@ export default function ManagerDashboard({
       })()}
 
       {/* 2. RUILVERZOEKEN & OPENSTAANDE SHIFTEN TAB */}
-      {activeSubTab === 'verzoeken' && (
+      {activeSubTab === 'verzoeken' && (() => {
+        const effectiveSwapsDept: 'all' | Department = isKitchenMode ? 'keuken' : managerSwapsDeptFilter;
+        const getSwapDept = (req: SwapRequest): Department => {
+          const sh = shifts.find(s => s.id === req.shiftId);
+          if (sh) return getShiftDepartment(sh, employees);
+          const emp = employees.find(e => e.id === req.requesterId);
+          return emp ? getEmployeeDepartment(emp) : 'zaal';
+        };
+        const zaalPendingSwapsCount = scopedSwapRequests.filter(r => r.status === 'pending' && getSwapDept(r) === 'zaal').length;
+        const keukenPendingSwapsCount = scopedSwapRequests.filter(r => r.status === 'pending' && getSwapDept(r) === 'keuken').length;
+        const deptFilteredSwaps = effectiveSwapsDept === 'all'
+          ? scopedSwapRequests
+          : scopedSwapRequests.filter(r => getSwapDept(r) === effectiveSwapsDept);
+
+        return (
         <div className="space-y-6 font-sans">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-orange-100 pb-4">
             <div>
-              <h2 className="text-xl font-black text-slate-800 font-sans tracking-tight uppercase flex items-center gap-2">
+              <h2 className="text-xl font-black text-slate-800 font-sans tracking-tight uppercase flex items-center gap-2 flex-wrap">
                 <span>
                   {isKitchenMode
                     ? t('Keuken • Ruilverzoeken & Openstaande Shiften', 'Kitchen • Swaps & Open Shifts')
                     : t('Ruilverzoeken & Openstaande Shiften', 'Swaps & Open Shifts')}
                 </span>
-                {scopedSwapRequests.filter(r => r.status === 'pending').length > 0 && (
+                {deptFilteredSwaps.filter(r => r.status === 'pending').length > 0 && (
                   <span className="text-xs bg-orange-500 text-white px-2.5 py-0.5 rounded-full font-black">
-                    {scopedSwapRequests.filter(r => r.status === 'pending').length} open
+                    {deptFilteredSwaps.filter(r => r.status === 'pending').length} open
                   </span>
                 )}
               </h2>
               <p className="text-xs text-slate-500">
                 {isKitchenMode
                   ? t('Beheer openstaande keukendiensten waarop keukenteamleden kunnen intekenen en keur onderlinge ruilverzoeken goed.', 'Manage open kitchen shifts and approve kitchen team swap requests.')
-                  : t('Beheer openstaande shiften waarop teamleden kunnen intekenen en keur onderlinge ruilverzoeken goed.', 'Manage open shifts for staff sign-up and approve peer swap requests.')}
+                  : t('Beheer openstaande shiften en onderlinge ruilverzoeken apart voor Zaal en Keuken.', 'Manage open shifts and peer swap requests separately for Floor and Kitchen.')}
               </p>
             </div>
+
+            {!isKitchenMode && (
+              <div className="flex items-center bg-slate-100 p-1 rounded-2xl gap-1 shrink-0 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setManagerSwapsDeptFilter('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveSwapsDept === 'all' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  🌐 Alle ({zaalPendingSwapsCount + keukenPendingSwapsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerSwapsDeptFilter('zaal')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveSwapsDept === 'zaal' ? 'bg-orange-600 text-white shadow-xs' : 'text-orange-900 hover:bg-orange-50'
+                  }`}
+                >
+                  🍽️ Zaal ({zaalPendingSwapsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerSwapsDeptFilter('keuken')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveSwapsDept === 'keuken' ? 'bg-amber-600 text-white shadow-xs' : 'text-amber-950 hover:bg-amber-50'
+                  }`}
+                >
+                  🍳 Keuken ({keukenPendingSwapsCount})
+                </button>
+              </div>
+            )}
           </div>
 
           {/* SECTION A: OPENSTAANDE SHIFTEN MET INTEKENINGEN */}
           {(() => {
-            const openShifts = scopedSwapRequests.filter(r => r.isOpenShift || r.requesterId === 'beheerder');
+            const openShifts = deptFilteredSwaps.filter(r => r.isOpenShift || r.requesterId === 'beheerder');
             const pendingOpenShifts = openShifts.filter(r => r.status === 'pending');
             return (
               <div className="space-y-3">
@@ -5371,7 +5828,7 @@ export default function ManagerDashboard({
 
           {/* SECTION B: ONDERLINGE RUILVERZOEKEN TUSSEN MEDEWERKERS */}
           {(() => {
-            const peerSwaps = scopedSwapRequests.filter(r => !r.isOpenShift && r.requesterId !== 'beheerder');
+            const peerSwaps = deptFilteredSwaps.filter(r => !r.isOpenShift && r.requesterId !== 'beheerder');
             return (
               <div className="space-y-3 pt-4 border-t-2 border-slate-100">
                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
@@ -5421,7 +5878,16 @@ export default function ManagerDashboard({
                               {(requester.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')}
                             </div>
                             <div>
-                              <h4 className="font-black text-xs text-slate-800 uppercase tracking-tight">{requester.name}</h4>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="font-black text-xs text-slate-800 uppercase tracking-tight">{requester.name}</h4>
+                                <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase border ${
+                                  getShiftDepartment(shift, employees) === 'keuken'
+                                    ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                    : 'bg-orange-100 text-orange-950 border-orange-200'
+                                }`}>
+                                  {getShiftDepartment(shift, employees) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                </span>
+                              </div>
                               <p className="text-[10px] text-slate-400 font-bold uppercase">Aangevraagd: {req.date}</p>
                             </div>
                           </div>
@@ -5485,7 +5951,8 @@ export default function ManagerDashboard({
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {/* 3. BERICHETEN TAB */}
       {activeSubTab === 'berichten' && (
@@ -5580,6 +6047,18 @@ export default function ManagerDashboard({
           </div>
 
           {/* Active Notices list */}
+          {(() => {
+            const effectiveNoticesFilter = isKitchenMode ? 'keuken' : managerNoticesDeptFilter;
+            const zaalNoticesCount = scopedNotices.filter(n => resolveNoticeDepartment(n, shifts, employees) === 'zaal').length;
+            const keukenNoticesCount = scopedNotices.filter(n => resolveNoticeDepartment(n, shifts, employees) === 'keuken').length;
+            const generalNoticesCount = scopedNotices.filter(n => resolveNoticeDepartment(n, shifts, employees) === 'all').length;
+            const visibleNotices = effectiveNoticesFilter === 'all'
+              ? scopedNotices
+              : effectiveNoticesFilter === 'general'
+                ? scopedNotices.filter(n => resolveNoticeDepartment(n, shifts, employees) === 'all')
+                : scopedNotices.filter(n => resolveNoticeDepartment(n, shifts, employees) === effectiveNoticesFilter);
+
+            return (
           <div className="md:col-span-2 space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
@@ -5593,19 +6072,60 @@ export default function ManagerDashboard({
                 </p>
               </div>
               <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-                {scopedNotices.length} {scopedNotices.length === 1 ? t('bericht', 'notice') : t('berichten', 'notices')}
+                {visibleNotices.length} {visibleNotices.length === 1 ? t('bericht', 'notice') : t('berichten', 'notices')}
               </span>
             </div>
+
+            {!isKitchenMode && (
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-2xl w-fit">
+                <button
+                  type="button"
+                  onClick={() => setManagerNoticesDeptFilter('all')}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveNoticesFilter === 'all' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  🌐 Alle ({scopedNotices.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerNoticesDeptFilter('zaal')}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveNoticesFilter === 'zaal' ? 'bg-orange-600 text-white shadow-xs' : 'text-orange-900 hover:bg-orange-50'
+                  }`}
+                >
+                  🍽️ Zaal ({zaalNoticesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerNoticesDeptFilter('keuken')}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveNoticesFilter === 'keuken' ? 'bg-amber-600 text-white shadow-xs' : 'text-amber-950 hover:bg-amber-50'
+                  }`}
+                >
+                  🍳 Keuken ({keukenNoticesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerNoticesDeptFilter('general')}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveNoticesFilter === 'general' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  📢 Algemeen ({generalNoticesCount})
+                </button>
+              </div>
+            )}
             
             <div className="space-y-4">
-              {scopedNotices.length === 0 ? (
+              {visibleNotices.length === 0 ? (
                 <div className="bg-white p-8 text-center rounded-3xl border-2 border-dashed border-orange-200 text-slate-400 text-xs font-bold uppercase">
                   {isKitchenMode
                     ? t('Er zijn momenteel geen keukenspecifieke mededelingen.', 'There are currently no kitchen-specific notices.')
-                    : t('Er zijn momenteel geen actieve mededelingen.', 'There are currently no active notices.')}
+                    : t('Er zijn momenteel geen actieve mededelingen voor dit filter.', 'There are currently no active notices for this filter.')}
                 </div>
               ) : (
-                scopedNotices.map((not) => {
+                visibleNotices.map((not) => {
                   const replyText = managerNoticeReplyText[not.id] || '';
                   const totalComments = not.comments?.length || 0;
                   const reactions = not.reactions || {};
@@ -5806,23 +6326,37 @@ export default function ManagerDashboard({
               )}
             </div>
           </div>
+            );
+          })()}
         </div>
       )}
 
       {/* 4. PERSOONEEL TAB */}
-      {activeSubTab === 'team' && (
+      {activeSubTab === 'team' && (() => {
+        const effectiveTeamDept: 'all' | Department = isKitchenMode ? 'keuken' : managerTeamDeptFilter;
+        const allTeamMembers = deduplicateEmployees(isKitchenMode ? scopedEmployees : employees);
+        const zaalMembers = sortEmployeesByFirstName(allTeamMembers.filter(e => getEmployeeDepartment(e) === 'zaal'));
+        const keukenMembers = sortEmployeesByFirstName(allTeamMembers.filter(e => getEmployeeDepartment(e) === 'keuken'));
+        const displayedTeamMembers = effectiveTeamDept === 'all'
+          ? [...zaalMembers, ...keukenMembers]
+          : effectiveTeamDept === 'zaal'
+            ? zaalMembers
+            : keukenMembers;
+        const showTeamDeptSections = !isKitchenMode && effectiveTeamDept === 'all';
+
+        return (
         <div className="space-y-4 font-sans">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="text-xl font-black text-slate-800 tracking-tight">
                 {isKitchenMode
                   ? t('Keukenteam Overzicht', 'Kitchen Team Overview')
-                  : t('Team Overzicht', 'Team Overview')}
+                  : t('Team Overzicht • Zaal & Keuken', 'Team Overview • Floor & Kitchen')}
               </h2>
               <p className="text-xs text-slate-500 font-medium">
                 {isKitchenMode
                   ? t('Beheer keukenpersoneel, contactgegevens en pincodes.', 'Manage kitchen staff, contact details, and PIN codes.')
-                  : t('Beheer medewerkers, contactgegevens, rechten en pincodes.', 'Manage staff members, contact details, roles, and PIN codes.')}
+                  : t('Beheer zaal- en keukenpersoneel overzichtelijk per afdeling.', 'Manage floor and kitchen staff clearly separated by department.')}
               </p>
             </div>
             
@@ -5842,7 +6376,7 @@ export default function ManagerDashboard({
                 onClick={() => {
                   setNewEmp({
                     name: '',
-                    department: isKitchenMode ? 'keuken' : 'zaal',
+                    department: isKitchenMode ? 'keuken' : (effectiveTeamDept === 'keuken' ? 'keuken' : 'zaal'),
                     statuut: 'Student',
                     experience: 'Beginner',
                     role: 'medewerker',
@@ -5859,10 +6393,57 @@ export default function ManagerDashboard({
                 className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
               >
                 <UserPlus size={15} />
-                <span>{isKitchenMode ? t('Nieuw Keukenlid', 'New Kitchen Staff') : t('Nieuw Teamlid', 'New Team Member')}</span>
+                <span>
+                  {isKitchenMode || effectiveTeamDept === 'keuken'
+                    ? t('Nieuw Keukenlid', 'New Kitchen Staff')
+                    : effectiveTeamDept === 'zaal'
+                      ? t('Nieuw Zaallid', 'New Floor Staff')
+                      : t('Nieuw Teamlid', 'New Team Member')}
+                </span>
               </button>
             </div>
           </div>
+
+          {!isKitchenMode && (
+            <div className="bg-white p-2 rounded-2xl border-2 border-slate-200/80 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setManagerTeamDeptFilter('all')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveTeamDept === 'all' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  🌐 Alle afdelingen ({allTeamMembers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerTeamDeptFilter('zaal')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveTeamDept === 'zaal' ? 'bg-orange-600 text-white shadow-xs' : 'text-orange-900 hover:bg-orange-50'
+                  }`}
+                >
+                  🍽️ Zaalpersoneel ({zaalMembers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManagerTeamDeptFilter('keuken')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer ${
+                    effectiveTeamDept === 'keuken' ? 'bg-amber-600 text-white shadow-xs' : 'text-amber-950 hover:bg-amber-50'
+                  }`}
+                >
+                  🍳 Keukenpersoneel ({keukenMembers.length})
+                </button>
+              </div>
+              <span className="text-[11px] font-bold text-slate-500 px-2">
+                {effectiveTeamDept === 'all'
+                  ? 'Zaal en Keuken apart gegroepeerd weergegeven'
+                  : effectiveTeamDept === 'zaal'
+                    ? 'Enkel medewerkers van de Zaal'
+                    : 'Enkel medewerkers van de Keuken'}
+              </span>
+            </div>
+          )}
 
           {/* Actieve Beheerders Overzicht Banner */}
           <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-200/80 rounded-2xl p-4 shadow-xs">
@@ -5897,7 +6478,10 @@ export default function ManagerDashboard({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {sortEmployeesByFirstName(deduplicateEmployees(isKitchenMode ? scopedEmployees : employees)).map((emp) => {
+            {displayedTeamMembers.map((emp, idx) => {
+              const empDept = getEmployeeDepartment(emp);
+              const prevDept = idx > 0 ? getEmployeeDepartment(displayedTeamMembers[idx - 1]) : null;
+              const showSectionHeader = showTeamDeptSections && (idx === 0 || empDept !== prevDept);
               const empShifts = scopedShifts.filter(s => s.employeeId === emp.id);
               const publishedShifts = empShifts.filter(s => s.status === 'published');
               const publishedCount = publishedShifts.length;
@@ -5910,7 +6494,32 @@ export default function ManagerDashboard({
               const isEditing = editingEmployeeId === emp.id;
 
               return (
-                <div key={emp.id} className="bg-white p-5 rounded-3xl shadow-sm border-2 border-orange-100 flex flex-col justify-between space-y-4 hover:shadow-md transition duration-150 text-left">
+                <React.Fragment key={emp.id}>
+                {showSectionHeader && (
+                  <div className={`col-span-full flex items-center justify-between px-4 py-2.5 rounded-2xl border-2 ${
+                    empDept === 'keuken'
+                      ? 'bg-gradient-to-r from-amber-100/90 to-yellow-50 border-amber-300 text-amber-950 mt-2'
+                      : 'bg-gradient-to-r from-orange-100/80 to-orange-50 border-orange-300 text-orange-950'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg">{empDept === 'keuken' ? '🍳' : '🍽️'}</span>
+                      <span className="text-xs sm:text-sm font-black uppercase tracking-tight">
+                        {empDept === 'keuken' ? 'Afdeling Keuken' : 'Afdeling Zaal'}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                        empDept === 'keuken' ? 'bg-amber-200 border-amber-400 text-amber-950' : 'bg-orange-200 border-orange-400 text-orange-950'
+                      }`}>
+                        {empDept === 'keuken' ? keukenMembers.length : zaalMembers.length} medewerkers
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold opacity-80 hidden sm:inline">
+                      {empDept === 'keuken' ? 'Keukenplanning & keukentaken' : 'Zaalplanning, bar & bediening'}
+                    </span>
+                  </div>
+                )}
+                <div className={`bg-white p-5 rounded-3xl shadow-sm border-2 flex flex-col justify-between space-y-4 hover:shadow-md transition duration-150 text-left ${
+                  empDept === 'keuken' ? 'border-amber-200' : 'border-orange-100'
+                }`}>
                   {isEditing ? (
                     // EDIT MODE
                     <div className="space-y-3 w-full">
@@ -6532,21 +7141,24 @@ export default function ManagerDashboard({
                     </>
                   )}
                 </div>
+                </React.Fragment>
               );
             })}
 
-            {(isKitchenMode ? scopedEmployees : employees.filter(e => e.id !== 'emp1')).length === 0 && (
+            {displayedTeamMembers.length === 0 && (
               <div className="col-span-full bg-white rounded-3xl p-10 text-center border-2 border-dashed border-orange-200 shadow-sm space-y-3">
                 <div className="w-14 h-14 bg-orange-50 text-orange-600 rounded-2xl mx-auto flex items-center justify-center border border-orange-200">
                   <Users size={28} />
                 </div>
                 <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">
-                  {isKitchenMode
+                  {isKitchenMode || effectiveTeamDept === 'keuken'
                     ? t('Geen keukenpersoneel geregistreerd', 'No kitchen staff registered')
-                    : t('Geen personeelsleden geregistreerd', 'No staff members registered')}
+                    : effectiveTeamDept === 'zaal'
+                      ? t('Geen zaalpersoneel geregistreerd', 'No floor staff registered')
+                      : t('Geen personeelsleden geregistreerd', 'No staff members registered')}
                 </h3>
                 <p className="text-xs text-slate-500 font-semibold max-w-md mx-auto">
-                  {isKitchenMode
+                  {isKitchenMode || effectiveTeamDept === 'keuken'
                     ? t('Er staan nog geen keukenmedewerkers in het systeem. Klik hieronder om een keukenmedewerker toe te voegen.', 'There are no kitchen staff members yet. Click below to add kitchen staff.')
                     : t('Er zijn momenteel geen medewerkers in het systeem. Klik hieronder op "Teamlid Toevoegen" of importeer via Excel.', 'There are currently no staff members in the system. Click below to add staff or import via Excel.')}
                 </p>
@@ -6554,12 +7166,15 @@ export default function ManagerDashboard({
                   <button
                     type="button"
                     onClick={() => {
-                      setNewEmp(prev => ({ ...prev, department: isKitchenMode ? 'keuken' : prev.department }));
+                      setNewEmp(prev => ({
+                        ...prev,
+                        department: isKitchenMode ? 'keuken' : (effectiveTeamDept === 'keuken' ? 'keuken' : 'zaal')
+                      }));
                       setShowEmployeeModal(true);
                     }}
                     className="px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition cursor-pointer"
                   >
-                    + {isKitchenMode ? t('Keukenlid Toevoegen', 'Add Kitchen Staff') : t('Teamlid Toevoegen', 'Add Team Member')}
+                    + {isKitchenMode || effectiveTeamDept === 'keuken' ? t('Keukenlid Toevoegen', 'Add Kitchen Staff') : t('Teamlid Toevoegen', 'Add Team Member')}
                   </button>
                   <button
                     type="button"
@@ -6573,7 +7188,8 @@ export default function ManagerDashboard({
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 5. UREN ANALYSE TAB (DAGOVERZICHT EFFECTIEVE UREN + 4 WEKEN GRAFIEK + MIJN APP-TIJD) */}
       {activeSubTab === 'uren_analyse' && (
@@ -7587,21 +8203,57 @@ export default function ManagerDashboard({
                       <option value="open_shift" className="font-black text-amber-900 bg-amber-100">
                         📢 OPEN DIENST (Zelf inplannen door medewerkers)
                       </option>
-                      {sortEmployeesByFirstName(isKitchenMode ? scopedEmployees : employees).map(e => {
-                        const isContinuityCandidate = getDayContinuityCandidates(
-                          currentDayIndex,
-                          modalWeekNumber,
-                          [e],
-                          scopedShifts,
-                          availabilities
-                        ).length > 0;
-
-                        return (
-                          <option key={e.id} value={e.id}>
-                            {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.department === 'keuken' ? t('Keuken', 'Kitchen') : t('Zaal', 'Floor')} - {e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
-                          </option>
-                        );
-                      })}
+                      {isKitchenMode ? (
+                        sortEmployeesByFirstName(scopedEmployees).map(e => {
+                          const isContinuityCandidate = getDayContinuityCandidates(
+                            currentDayIndex,
+                            modalWeekNumber,
+                            [e],
+                            scopedShifts,
+                            availabilities
+                          ).length > 0;
+                          return (
+                            <option key={e.id} value={e.id}>
+                              {isContinuityCandidate ? '🔁 ' : ''}{e.name} (🍳 {t('Keuken', 'Kitchen')} - {e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <>
+                          <optgroup label={`🍽️ ${t('Afdeling Zaal', 'Floor Department')}`}>
+                            {sortEmployeesByFirstName(deduplicateEmployees(employees).filter(e => e.id !== 'open_shift' && getEmployeeDepartment(e) === 'zaal')).map(e => {
+                              const isContinuityCandidate = getDayContinuityCandidates(
+                                currentDayIndex,
+                                modalWeekNumber,
+                                [e],
+                                scopedShifts,
+                                availabilities
+                              ).length > 0;
+                              return (
+                                <option key={e.id} value={e.id}>
+                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                          <optgroup label={`🍳 ${t('Afdeling Keuken', 'Kitchen Department')}`}>
+                            {sortEmployeesByFirstName(deduplicateEmployees(employees).filter(e => e.id !== 'open_shift' && getEmployeeDepartment(e) === 'keuken')).map(e => {
+                              const isContinuityCandidate = getDayContinuityCandidates(
+                                currentDayIndex,
+                                modalWeekNumber,
+                                [e],
+                                scopedShifts,
+                                availabilities
+                              ).length > 0;
+                              return (
+                                <option key={e.id} value={e.id}>
+                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        </>
+                      )}
                     </select>
                   </div>
 
@@ -8933,10 +9585,10 @@ export default function ManagerDashboard({
                 </div>
                 <div>
                   <h3 className="text-lg font-black text-slate-900">
-                    Slimme Planning Genereren
+                    Slimme Planning Genereren {planningActiveDept === 'keuken' ? '(🍳 Keuken)' : planningActiveDept === 'zaal' ? '(🍽️ Zaal)' : ''}
                   </h3>
                   <p className="text-xs text-orange-600 font-bold uppercase tracking-wider">
-                    Week {autoPlanWeek}
+                    Week {autoPlanWeek} • {planningActiveDept === 'keuken' ? 'Alleen Afdeling Keuken' : planningActiveDept === 'zaal' ? 'Alleen Afdeling Zaal' : 'Zaal & Keuken'}
                   </p>
                 </div>
               </div>
@@ -8958,28 +9610,43 @@ export default function ManagerDashboard({
                 <div className="font-black text-orange-900 mb-1 flex items-center gap-1.5">
                   <Check className="w-3.5 h-3.5 text-orange-600" /> Bezettingsregels:
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
-                  <span><strong>Overdag:</strong> 2 personen per dag (11:00 - 18:00)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
-                  <span><strong>Avond Ma & Di:</strong> 4 personen (1 sluit + 1 hulpsluit)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
-                  <span><strong>Avond Wo & Do:</strong> 5 personen (1 sluit + 1 hulpsluit)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
-                  <span><strong>Avond Vr, Za & Zo:</strong> 7 personen (1 sluit + 1 hulpsluit)</span>
-                </div>
+                {planningActiveDept === 'keuken' ? (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                      <span><strong>Keuken:</strong> De hele dag (≈13u), vanaf 12u00, 14u00, 16u00 of 18u00 (gem. tot 23u00)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                      <span><strong>Zaalplanning blijft onaangeroerd:</strong> enkel keuken-shiften worden vernieuwd.</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
+                      <span><strong>Overdag:</strong> 2 personen per dag (11:00 - 18:00)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
+                      <span><strong>Avond Ma & Di:</strong> 4 personen (1 sluit + 1 hulpsluit)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
+                      <span><strong>Avond Wo & Do:</strong> 5 personen (1 sluit + 1 hulpsluit)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-orange-400"></span>
+                      <span><strong>Avond Vr, Za & Zo:</strong> 7 personen (1 sluit + 1 hulpsluit)</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-2xl p-3 text-xs text-amber-800">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  Bestaande diensten voor <strong>Week {autoPlanWeek}</strong> worden overschreven door deze nieuwe ontwerp-planning.
+                  Bestaande {planningActiveDept === 'keuken' ? 'keuken-' : planningActiveDept === 'zaal' ? 'zaal-' : ''}diensten voor <strong>Week {autoPlanWeek}</strong> worden overschreven door deze nieuwe ontwerp-planning.
                 </span>
               </div>
             </div>
@@ -9095,7 +9762,7 @@ export default function ManagerDashboard({
         availabilities={availabilities}
         availableWeeks={AVAILABLE_WEEKS}
         defaultWeekNumber={selectedManagerWeek || autoPlanWeek}
-        defaultDepartment={isKitchenMode ? 'keuken' : 'all'}
+        defaultDepartment={planningActiveDept || 'all'}
         onApplyProposal={handleApplyGeminiProposal}
       />
 
@@ -9116,13 +9783,14 @@ export default function ManagerDashboard({
         weekNumber={selectedManagerWeek}
         shifts={scopedShifts}
         employees={isKitchenMode ? scopedEmployees : employees}
-        initialDepartment={isKitchenMode ? 'keuken' : 'all'}
+        initialDepartment={planningActiveDept || 'all'}
         onPublishWeek={(week) => {
-          onPublishAllDrafts(week);
+          onPublishAllDrafts(week, planningActiveDept || undefined);
+          const deptLabel = planningActiveDept === 'keuken' ? ' (🍳 Keuken)' : planningActiveDept === 'zaal' ? ' (🍽️ Zaal)' : '';
           setSixWeeksSuccessMsg(
             t(
-              `✅ Planning Week ${week} is definitief gepubliceerd! Alle medewerkers kunnen hun rooster nu direct inzien.`,
-              `✅ Schedule Week ${week} is published! All staff can now see their schedule.`
+              `✅ Planning Week ${week}${deptLabel} is definitief gepubliceerd! Medewerkers kunnen hun rooster nu direct inzien.`,
+              `✅ Schedule Week ${week}${deptLabel} is published! Staff can now see their schedule.`
             )
           );
           setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
@@ -9144,7 +9812,7 @@ export default function ManagerDashboard({
                     {clearModalMode === 'drafts_only' ? 'Ontwerp / Concept Shiften Wissen' : 'Weekrooster Wissen'}
                   </h3>
                   <p className="text-xs text-rose-600 font-bold uppercase tracking-wider">
-                    Week {selectedManagerWeek} ({getWeekMeta(selectedManagerWeek).dateRange})
+                    Week {selectedManagerWeek} ({getWeekMeta(selectedManagerWeek).dateRange}){planningActiveDept === 'keuken' ? ' • 🍳 Keuken' : planningActiveDept === 'zaal' ? ' • 🍽️ Zaal' : ''}
                   </p>
                 </div>
               </div>
@@ -9375,7 +10043,7 @@ export default function ManagerDashboard({
                 </div>
                 <div>
                   <h3 className="text-lg font-black text-slate-900">
-                    Planning Terugzetten naar Concept
+                    Planning Terugzetten naar Concept {planningActiveDept === 'keuken' ? '(🍳 Keuken)' : planningActiveDept === 'zaal' ? '(🍽️ Zaal)' : ''}
                   </h3>
                   <p className="text-xs text-amber-700 font-bold uppercase tracking-wider">
                     Week {selectedManagerWeek} ({getWeekMeta(selectedManagerWeek).dateRange})
@@ -9393,7 +10061,7 @@ export default function ManagerDashboard({
 
             <div className="space-y-3 mb-6">
               <p className="text-sm text-slate-600 leading-relaxed">
-                Weet je zeker dat je de planning voor <strong>Week {selectedManagerWeek}</strong> wilt terugzetten naar concept?
+                Weet je zeker dat je de {planningActiveDept === 'keuken' ? 'keukenplanning' : planningActiveDept === 'zaal' ? 'zaalplanning' : 'planning'} voor <strong>Week {selectedManagerWeek}</strong> wilt terugzetten naar concept?
               </p>
               <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 text-xs text-amber-900 space-y-1">
                 <p className="font-bold flex items-center gap-1.5">
@@ -9418,10 +10086,11 @@ export default function ManagerDashboard({
                 type="button"
                 onClick={() => {
                   if (onUnpublishWeek) {
-                    onUnpublishWeek(selectedManagerWeek);
+                    onUnpublishWeek(selectedManagerWeek, planningActiveDept || undefined);
                   }
+                  const deptLabel = planningActiveDept === 'keuken' ? ' (🍳 Keuken)' : planningActiveDept === 'zaal' ? ' (🍽️ Zaal)' : '';
                   setShowUnpublishWeekConfirmModal(false);
-                  setSixWeeksSuccessMsg(`🔒 Planning Week ${selectedManagerWeek} is teruggezet naar concept en nu onzichtbaar voor medewerkers.`);
+                  setSixWeeksSuccessMsg(`🔒 Planning Week ${selectedManagerWeek}${deptLabel} is teruggezet naar concept en nu onzichtbaar voor medewerkers.`);
                   setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
                 }}
                 className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-black uppercase rounded-xl shadow-md transition cursor-pointer flex items-center gap-2"
