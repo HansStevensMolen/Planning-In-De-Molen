@@ -43,6 +43,7 @@ import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability } fr
 import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo } from '../utils/weekUtils';
 import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
 import { sortEmployeesByDayAvailability, deduplicateEmployees } from '../utils/employeeSortUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 export interface ScheduleGanttTimelineProps {
   shifts: Shift[];
@@ -173,12 +174,14 @@ export default function ScheduleGanttTimeline({
 
       const activeEmployeeNames = applicableShifts.map(s => {
         const emp = employees.find(e => e.id === s.employeeId);
+        const dept = s.department || emp?.department || 'zaal';
         return {
           name: emp ? emp.name : 'Onbekend',
-          role: s.role || (s.department === 'keuken' ? 'Keuken' : 'Zaal'),
+          role: s.role || (dept === 'keuken' ? 'Keuken' : 'Zaal'),
           statuut: emp?.statuut || 'Student',
           startTime: s.startTime,
           endTime: s.endTime,
+          timeRange: formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', dept),
           isDraft: s.status === 'draft'
         };
       });
@@ -750,9 +753,11 @@ export default function ScheduleGanttTimeline({
                           const widthPct = Math.max(2.5, (durationHours / TOTAL_HOURS) * 100);
 
                           const isDraft = shift.status === 'draft';
-                          const isKeuken = shift.department === 'keuken';
+                          const isKeuken = (shift.department || emp.department) === 'keuken';
                           const endLower = (shift.endTime || '').toLowerCase();
-                          const isSluit = endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit');
+                          const isSluit = !isKeuken && (endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit'));
+                          const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || emp.department || 'zaal');
+                          const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek) * 10) / 10;
 
                           return (
                             <div
@@ -771,7 +776,7 @@ export default function ScheduleGanttTimeline({
                                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white hover:brightness-105'
                                   : 'bg-gradient-to-r from-orange-500 to-orange-600 text-white hover:brightness-105'
                               }`}
-                              title={`${emp.name}: ${shift.startTime} - ${shift.endTime} (${durationHours}u) • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')}${isDraft ? ' [CONCEPT]' : ''}`}
+                              title={`${emp.name}: ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')}${isDraft ? ' [CONCEPT]' : ''}`}
                             >
                               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                                 {isKeuken ? (
@@ -780,7 +785,7 @@ export default function ScheduleGanttTimeline({
                                   <UtensilsCrossed size={12} className="shrink-0 opacity-80" />
                                 )}
                                 <span className="text-[11px] font-black truncate leading-none">
-                                  {shift.startTime} - {shift.endTime}
+                                  {shiftTimeText}
                                 </span>
                               </div>
 
@@ -795,9 +800,11 @@ export default function ScheduleGanttTimeline({
                                     Concept
                                   </span>
                                 )}
-                                <span className="text-[9.5px] font-black opacity-90 hidden sm:inline">
-                                  {Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek) * 10) / 10}u
-                                </span>
+                                {shiftDurationHrs > 0 && (
+                                  <span className="text-[9.5px] font-black opacity-90 hidden sm:inline">
+                                    {shiftDurationHrs}u
+                                  </span>
+                                )}
                               </div>
                             </div>
                           );
@@ -850,7 +857,7 @@ function CustomHourlyTooltip({ active, payload, label }: any) {
                 {s.name} <span className="text-[9.5px] text-slate-400 font-normal">({s.statuut})</span>
               </span>
               <span className="text-[10px] text-slate-400 font-mono shrink-0 ml-2">
-                {s.startTime}-{s.endTime}
+                {s.timeRange || `${s.startTime}-${s.endTime}`}
               </span>
             </div>
           ))}

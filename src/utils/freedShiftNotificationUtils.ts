@@ -5,6 +5,7 @@ import {
   getDayDateInfo,
   isSpecialDaysWeek
 } from './weekUtils';
+import { formatShiftRangeDisplay } from './i18n';
 
 export const DAYS_OF_WEEK = [
   'Maandag',
@@ -88,12 +89,13 @@ export function generateFreedShiftNotices(
   const dayLabel = isSpecial ? dayInfo.formattedWithDay : `${DAYS_OF_WEEK[shift.day] || `Dag ${shift.day}`} (${dayInfo.shortDate})`;
   const weekLabel = isSpecial ? 'Speciale dagen' : `Week ${shiftWeek}`;
   const deptLabel = shift.department === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+  const timeDisplay = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal');
   const today = new Date().toISOString().split('T')[0];
 
   return availableEmployees.map(emp => ({
     id: `notice_freed_${shift.id}_${emp.id}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    title: `🔔 Shift Vrijgekomen: ${dayLabel} (${shift.startTime} - ${shift.endTime})`,
-    content: `Beste ${emp.name}, er is zojuist een ${deptLabel}-dienst vrijgekomen op ${dayLabel} (${shift.startTime} - ${shift.endTime}) in ${weekLabel}. Volgens jouw beschikbaarheid ben je op deze dag beschikbaar en nog niet ingepland! Je kunt deze dienst direct aannemen via het Ruilbord in je personeelsportaal.`,
+    title: `🔔 Shift Vrijgekomen: ${dayLabel} (${timeDisplay})`,
+    content: `Beste ${emp.name}, er is zojuist een ${deptLabel}-dienst vrijgekomen op ${dayLabel} (${timeDisplay}) in ${weekLabel}. Volgens jouw beschikbaarheid ben je op deze dag beschikbaar en nog niet ingepland! Je kunt deze dienst direct aannemen via het Ruilbord in je personeelsportaal.`,
     date: today,
     category: 'planning',
     department: shift.department || emp.department || 'zaal',

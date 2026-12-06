@@ -20,6 +20,7 @@ import {
   generateAutomatedReminderText,
   PushNotificationStatus 
 } from '../utils/shiftAlarmUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 export interface StaffShiftAlarmModalProps {
   isOpen: boolean;
@@ -205,7 +206,11 @@ export default function StaffShiftAlarmModal({
                     </div>
 
                     <div className="text-xs text-slate-500 font-semibold mt-1">
-                      {formattedDate} • <strong className="text-slate-800">{shift.startTime} tot {shift.endTime}</strong> ({totalHours} uur)
+                      {formattedDate} •{' '}
+                      <strong className="text-slate-800">
+                        {formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || employee.department || 'zaal')}
+                      </strong>
+                      {totalHours > 0 ? ` (${totalHours} uur)` : ''}
                     </div>
 
                     {shift.notes && (

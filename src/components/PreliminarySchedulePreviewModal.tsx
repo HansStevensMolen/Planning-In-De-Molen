@@ -26,6 +26,7 @@ import { Employee, Shift, Department } from '../types';
 import { getWeekMeta, CURRENT_WEEK_NUMBER } from '../utils/weekUtils';
 import { calculateShiftDurationHours } from '../utils/employeeAgeUtils';
 import { sortEmployeesByFirstName, deduplicateEmployees, parseStartTimeToMinutes } from '../utils/employeeSortUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 interface PreliminarySchedulePreviewModalProps {
   isOpen: boolean;
@@ -447,7 +448,7 @@ export default function PreliminarySchedulePreviewModal({
                                 <div className="flex items-center justify-between text-[11px] text-slate-600 font-bold">
                                   <span className="flex items-center gap-1 text-slate-900 font-black">
                                     <Clock size={11} className="text-slate-500" />
-                                    {sh.startTime} - {sh.endTime}
+                                    {formatShiftRangeDisplay(sh.startTime, sh.endTime, 'nl', sh.department || emp?.department || 'zaal')}
                                   </span>
                                   <span className="uppercase text-[9.5px] px-1 rounded bg-white/70 border border-slate-200">
                                     {sh.department === 'keuken' ? 'Keuken' : 'Zaal'}
@@ -590,8 +591,10 @@ export default function PreliminarySchedulePreviewModal({
                                 </div>
                                 <div className="text-sm font-black text-slate-900 flex items-center gap-1.5 mt-0.5">
                                   <Clock size={13} className="text-orange-600" />
-                                  <span>{sh.startTime} – {sh.endTime}</span>
-                                  <span className="text-xs text-slate-400 font-medium font-mono">({hours}u)</span>
+                                  <span>{formatShiftRangeDisplay(sh.startTime, sh.endTime, 'nl', sh.department || selectedEmp?.department || 'zaal')}</span>
+                                  {hours > 0 && (
+                                    <span className="text-xs text-slate-400 font-medium font-mono">({hours}u)</span>
+                                  )}
                                 </div>
                               </div>
 

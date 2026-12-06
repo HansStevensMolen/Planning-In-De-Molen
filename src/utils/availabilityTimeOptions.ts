@@ -8,9 +8,8 @@ import { AppLanguage } from './i18n';
  * - Vrijdag en Zaterdag: Open (11u30) tot Sluit (02u00) — beginuren vanaf 11u00 (Zaal)
  * - Zondag en Feestdagen: Open (10u00) tot Sluit (0u00) — beginuren vanaf 9u30 (Zaal)
  *
- * Keuken (gebaseerd op Google Formulier Week 50 Keuken/Kitchen, aangepast):
- * - Maandag t/m Donderdag (incl. Woensdag): De hele dag, vanaf 16u00, vanaf 18u00 (+ Anders)
- * - Vrijdag, Zaterdag, Zondag en Feestdagen: De hele dag, vanaf 12u00, vanaf 14u00, vanaf 16u00, vanaf 18u00 (+ Anders)
+ * Keuken shiften (elke dag):
+ * - De hele dag, vanaf 12u00, vanaf 14u00, vanaf 16u00 of vanaf 18u00 (+ Anders)
  *
  * Studenten < 18 jaar:
  * - Mogen niet na 23u00 werken (geen Sluit / Hulpsluit)
@@ -61,7 +60,8 @@ export const getOpenOptionLabel = (day: number, isSpecialDays = false): string =
 
 /**
  * Returns structured choices for Kitchen ("Ik ben beschikbaar... / I'm available...")
- * matching the official Keuken/Kitchen Google Form per day of week.
+ * and Manager kitchen shift presets:
+ * De hele dag, vanaf 12u00, vanaf 14u00, vanaf 16u00, vanaf 18u00.
  */
 export const getKitchenAvailabilityFormChoices = (
   day: number,
@@ -74,24 +74,18 @@ export const getKitchenAvailabilityFormChoices = (
       nlLabel: 'De hele dag',
       enLabel: 'The whole day',
       isWholeDay: true
+    },
+    {
+      value: '12u00',
+      nlLabel: 'Vanaf 12u00',
+      enLabel: 'From 12:00'
+    },
+    {
+      value: '14u00',
+      nlLabel: 'Vanaf 14u00',
+      enLabel: 'From 2:00 PM'
     }
   ];
-
-  // Vrijdag (4), Zaterdag (5), Zondag (6) en Feestdagen: vanaf 12u00 en vanaf 14u00
-  if (isSpecialDays || day === 4 || day === 5 || day === 6) {
-    choices.push(
-      {
-        value: '12u00',
-        nlLabel: 'Vanaf 12u00',
-        enLabel: 'From 12:00'
-      },
-      {
-        value: '14u00',
-        nlLabel: 'Vanaf 14u00',
-        enLabel: 'From 2:00 PM'
-      }
-    );
-  }
 
   // Alle reguliere dagen (en feestdagen behalve Kerstavond/Oudejaarsavond die om 17u00 sluiten): vanaf 16u00 en vanaf 18u00
   if (!(isSpecialDays && (day === 2 || day === 4))) {
@@ -127,9 +121,9 @@ export const formatStartTimeOptionLabel = (
       return lang === 'en' ? 'The whole day' : 'De hele dag';
     }
     if (value === '12u00') return lang === 'en' ? 'From 12:00' : 'Vanaf 12u00';
-    if (value === '14u00') return lang === 'en' ? 'From 2:00 PM (14:00)' : 'Vanaf 14u00';
-    if (value === '16u00') return lang === 'en' ? 'From 4:00 PM (16:00)' : 'Vanaf 16u00';
-    if (value === '18u00') return lang === 'en' ? 'From 6:00 PM (18:00)' : 'Vanaf 18u00';
+    if (value === '14u00') return lang === 'en' ? 'From 2:00 PM' : 'Vanaf 14u00';
+    if (value === '16u00') return lang === 'en' ? 'From 4:00 PM' : 'Vanaf 16u00';
+    if (value === '18u00') return lang === 'en' ? 'From 6:00 PM' : 'Vanaf 18u00';
   }
   return value;
 };

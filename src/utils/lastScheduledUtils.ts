@@ -12,6 +12,7 @@ import {
   getDayDateInfo,
   getISOYearForWeek
 } from './weekUtils';
+import { formatShiftRangeDisplay } from './i18n';
 
 export interface LastScheduledInfo {
   employeeId: string;
@@ -138,7 +139,7 @@ function buildLastScheduledRecord(
       department: shift.department || 'zaal',
       dayLabel: sp.dayNameFull,
       shortLabel: `${spDayFull} ${sp.shortDate} (${sp.title})`,
-      fullLabel: `${sp.dayNameFull} • ${shift.startTime} - ${shift.endTime} (${deptLabel})`,
+      fullLabel: `${sp.dayNameFull} • ${formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal')} (${deptLabel})`,
       source: 'shift'
     };
   }
@@ -165,7 +166,7 @@ function buildLastScheduledRecord(
     department: shift.department || 'zaal',
     dayLabel: `${dayInfo.dayNameFull} ${dayInfo.fullDate}`,
     shortLabel: `${dayInfo.dayNameFull} ${dayInfo.shortDate} (W${weekNumber})`,
-    fullLabel: `${dayInfo.dayNameFull} ${dayInfo.fullDate} (Week ${weekNumber}) • ${shift.startTime} - ${shift.endTime} (${deptLabel})`,
+    fullLabel: `${dayInfo.dayNameFull} ${dayInfo.fullDate} (Week ${weekNumber}) • ${formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal')} (${deptLabel})`,
     source: 'shift'
   };
 }

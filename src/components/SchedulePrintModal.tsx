@@ -23,6 +23,7 @@ import { Employee, Shift, Department } from '../types';
 import { AVAILABLE_WEEKS, getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getAutoActiveWeeks, getAutoArchivedWeeks, SPECIAL_DAYS_WEEK_NUMBER } from '../utils/weekUtils';
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { downloadInDeMolenPdf, buildInDeMolenDayGridData } from '../utils/inDeMolenPdfGenerator';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 interface SchedulePrintModalProps {
   isOpen: boolean;
@@ -153,7 +154,7 @@ export default function SchedulePrintModal({
     if (notesLower.includes('hulp') || notesLower.includes('koude')) {
       return { text: 'Hulpkok', style: 'bg-amber-600 text-white border-amber-700' };
     }
-    if (notesLower.includes('sluit') || shift.endTime >= '23:00') {
+    if (notesLower.includes('sluit') || (shift.endTime || '') >= '23:00') {
       return { text: 'Sluitkeuken', style: 'bg-slate-800 text-white border-slate-900' };
     }
     return { text: 'Kok / Keuken', style: 'bg-orange-600 text-white border-orange-700' };
@@ -1051,8 +1052,8 @@ export default function SchedulePrintModal({
                                         <div className={`font-black flex items-center justify-between mt-1 ${isCancelled ? 'text-red-600 line-through' : 'text-slate-850'} ${
                                           fontSize === 'large' ? 'text-[12px]' : 'text-[10.5px]'
                                         }`}>
-                                          <span>{shift.startTime} – {shift.endTime}</span>
-                                          <span className="text-[9px] text-slate-500 font-bold">({hours}u)</span>
+                                          <span>{formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', 'keuken')}</span>
+                                          {hours > 0 && <span className="text-[9px] text-slate-500 font-bold">({hours}u)</span>}
                                         </div>
 
                                         <div className="mt-1 flex items-center justify-between text-[8px] font-black uppercase">

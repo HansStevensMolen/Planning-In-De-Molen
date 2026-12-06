@@ -77,6 +77,7 @@ import {
   getExperienceLabel,
   getNoticeCategoryLabel,
   formatShiftTimeDisplay,
+  formatShiftRangeDisplay,
   getLocalizedDayDateInfo,
   getLocalizedWeekLabel,
   KITCHEN_TASK_OPTIONS,
@@ -155,6 +156,7 @@ import {
   getSpecialDayEndTimes,
   getOpenOptionLabel,
   getSluitOptionLabel,
+  getKitchenAvailabilityFormChoices,
   normalizeAvailabilityTime
 } from '../utils/availabilityTimeOptions';
 
@@ -942,8 +944,8 @@ export default function ManagerDashboard({
       department: defaultDept,
       weekNumber: selectedManagerWeek,
       day,
-      startTime: customTimes?.startTime || '16:00',
-      endTime: customTimes?.endTime || '23:00',
+      startTime: customTimes?.startTime || (defaultDept === 'keuken' ? '16u00' : '16:00'),
+      endTime: defaultDept === 'keuken' ? '' : (customTimes?.endTime || '23:00'),
       notes: customTimes?.notes || '',
       status: getDefaultNewShiftStatus(selectedManagerWeek),
       acknowledged: false
@@ -964,8 +966,8 @@ export default function ManagerDashboard({
       department: defaultDept,
       weekNumber: selectedManagerWeek,
       day: 0,
-      startTime: '16:00',
-      endTime: '23:00',
+      startTime: defaultDept === 'keuken' ? '16u00' : '16:00',
+      endTime: defaultDept === 'keuken' ? '' : '23:00',
       notes: '',
       status: getDefaultNewShiftStatus(selectedManagerWeek),
       acknowledged: false
@@ -994,9 +996,9 @@ export default function ManagerDashboard({
     const wNum = targetShift.weekNumber || selectedManagerWeek;
     const dayInfo = getLocalizedDayDateInfo(wNum, targetShift.day, lang);
     const dayName = getDayName(targetShift.day, lang);
-    const deptLabel = getDeptLabel(targetShift.department || emp.department, lang);
-    const dispStart = formatShiftTimeDisplay(targetShift.startTime, lang);
-    const dispEnd = formatShiftTimeDisplay(targetShift.endTime, lang);
+    const shiftDept: Department = targetShift.department || emp.department || 'zaal';
+    const deptLabel = getDeptLabel(shiftDept, lang);
+    const dispRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, lang, shiftDept);
 
     // 1. Update de shift met timestamp van herinnering
     const updatedShift: Shift = {
@@ -1011,17 +1013,17 @@ export default function ManagerDashboard({
 
     // 2. Plaats een officiële shift-herinnering notificatie / prikbordbericht
     const noticeTitle = isEn
-      ? `🔔 Shift reminder: ${dayName} ${dayInfo.shortDate} (${dispStart} - ${dispEnd})`
-      : `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${dispStart} - ${dispEnd})`;
+      ? `🔔 Shift reminder: ${dayName} ${dayInfo.shortDate} (${dispRange})`
+      : `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${dispRange})`;
     const noticeContent = isEn
-      ? `Hi ${emp.name}, this is a friendly reminder from manager Hans for your scheduled shift in ${deptLabel} on ${dayName} (${dayInfo.shortDate}) from ${dispStart} to ${dispEnd}. Please review your shift and confirm your attendance in the staff portal. Good luck!`
-      : `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) van ${dispStart} tot ${dispEnd}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
+      ? `Hi ${emp.name}, this is a friendly reminder from manager Hans for your scheduled shift in ${deptLabel} on ${dayName} (${dayInfo.shortDate}) — ${dispRange}. Please review your shift and confirm your attendance in the staff portal. Good luck!`
+      : `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) — ${dispRange}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
 
     onAddNotice({
       title: noticeTitle,
       content: noticeContent,
       category: 'planning',
-      department: targetShift.department || emp.department || 'zaal',
+      department: shiftDept,
       author: isEn ? 'Manager Hans' : 'Beheerder Hans',
       targetEmployeeId: emp.id,
       shiftId: targetShift.id
@@ -1034,8 +1036,8 @@ export default function ManagerDashboard({
       const intlPhone = (raw.startsWith('0') && raw.length === 10) ? '32' + raw.substring(1) : raw;
       const waText = encodeURIComponent(
         isEn
-          ? `Hi ${emp.name}! 👋\n\nReminder from In De Molen for your shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispStart} - ${dispEnd} (${deptLabel})\n\nPlease confirm your attendance in the portal. See you soon!`
-          : `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispStart} - ${dispEnd} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
+          ? `Hi ${emp.name}! 👋\n\nReminder from In De Molen for your shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispRange} (${deptLabel})\n\nPlease confirm your attendance in the portal. See you soon!`
+          : `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispRange} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
       );
       waUrl = `https://wa.me/${intlPhone}?text=${waText}`;
     }
@@ -1046,7 +1048,7 @@ export default function ManagerDashboard({
       employeeName: emp.name,
       dayName,
       dateStr: dayInfo.shortDate,
-      timeStr: `${dispStart} - ${dispEnd}`,
+      timeStr: dispRange,
       department: deptLabel,
       phone: emp.phone,
       whatsAppUrl: waUrl
@@ -1073,16 +1075,21 @@ export default function ManagerDashboard({
 
   // Helper om beschikbaarheidsdata in te laden voor het bewerkingsvenster van de beheerder
   const loadAvailForEmployee = (emp: Employee, weekNum: number, isRecurring: boolean) => {
+    const isKitchenEmp = isKitchenMode || emp.department === 'keuken';
     if (isRecurring) {
       if (emp.recurringAvailability?.days && emp.recurringAvailability.days.length === 7) {
-        setManagerAvailDays(emp.recurringAvailability.days);
+        setManagerAvailDays(
+          isKitchenEmp
+            ? emp.recurringAvailability.days.map(d => ({ ...d, endTime: '' }))
+            : emp.recurringAvailability.days
+        );
       } else {
         // Standaard 'unavailable' zodat enkel de vaste werkdagen worden aangeduid
         setManagerAvailDays(Array.from({ length: 7 }, (_, i) => ({
           day: i,
           status: 'unavailable' as const,
           startTime: 'Open',
-          endTime: 'Sluit',
+          endTime: isKitchenEmp ? '' : 'Sluit',
           notes: ''
         })));
       }
@@ -1092,13 +1099,17 @@ export default function ManagerDashboard({
       // Gebruik getEffectiveEmployeeAvailability zodat enkel vaste dagen op beschikbaar staan
       const eff = getEffectiveEmployeeAvailability(emp, weekNum, availabilities);
       if (eff.availability?.days && eff.availability.days.length === 7) {
-        setManagerAvailDays(eff.availability.days);
+        setManagerAvailDays(
+          isKitchenEmp
+            ? eff.availability.days.map(d => ({ ...d, endTime: '' }))
+            : eff.availability.days
+        );
       } else {
         setManagerAvailDays(Array.from({ length: 7 }, (_, i) => ({
           day: i,
           status: 'unavailable' as const,
           startTime: 'Open',
-          endTime: 'Sluit',
+          endTime: isKitchenEmp ? '' : 'Sluit',
           notes: ''
         })));
       }
@@ -1124,6 +1135,10 @@ export default function ManagerDashboard({
   const handleSaveManagerAvailability = () => {
     const target = employees.find(e => e.id === managerAvailTargetEmpId);
     if (!target) return;
+    const isKitchenTarget = isKitchenMode || target.department === 'keuken';
+    const sanitizedManagerAvailDays = isKitchenTarget
+      ? managerAvailDays.map(d => ({ ...d, endTime: '' }))
+      : managerAvailDays;
 
     if (managerAvailIsRecurring) {
       const updatedEmp: Employee = {
@@ -1131,7 +1146,7 @@ export default function ManagerDashboard({
         recurringAvailability: {
           active: true,
           frequency: managerAvailFrequency,
-          days: managerAvailDays,
+          days: sanitizedManagerAvailDays,
           notes: managerAvailNotes.trim() || undefined,
           updatedAt: Date.now()
         }
@@ -1146,7 +1161,7 @@ export default function ManagerDashboard({
 
           const weekDays: DayAvailability[] = Array.from({ length: 7 }, (_, dIdx) => {
             const defOpen = getOpenOptionLabel(dIdx);
-            const defSluit = getSluitOptionLabel(dIdx);
+            const defSluit = isKitchenTarget ? '' : getSluitOptionLabel(dIdx);
             if (!isApp) {
               return {
                 day: dIdx,
@@ -1156,7 +1171,7 @@ export default function ManagerDashboard({
                 notes: 'Niet inzetbaar in deze week (vaste cyclus)'
               };
             }
-            const rd = managerAvailDays.find(x => x.day === dIdx);
+            const rd = sanitizedManagerAvailDays.find(x => x.day === dIdx);
             const isFixed = Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
             const existingDay = existingForWk?.days?.find(x => x.day === dIdx);
 
@@ -1174,7 +1189,7 @@ export default function ManagerDashboard({
                 day: dIdx,
                 status: rd!.status,
                 startTime: normalizeAvailabilityTime(rd!.startTime, dIdx) || defOpen,
-                endTime: normalizeAvailabilityTime(rd!.endTime, dIdx) || defSluit,
+                endTime: isKitchenTarget ? '' : (normalizeAvailabilityTime(rd!.endTime, dIdx) || defSluit),
                 notes: rd!.notes || ''
               };
             }
@@ -1210,7 +1225,7 @@ export default function ManagerDashboard({
         id: existing?.id || `av_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         employeeId: target.id,
         weekNumber: managerAvailTargetWeek,
-        days: managerAvailDays
+        days: sanitizedManagerAvailDays
       };
       if (onUpdateAvailability) {
         onUpdateAvailability(newAvail, managerAvailNotes.trim() || undefined);
@@ -1231,12 +1246,14 @@ export default function ManagerDashboard({
     e.preventDefault();
     const isOpen = Boolean(selectedShift.isOpenShift || selectedShift.employeeId === 'open_shift');
     const effectiveEmpId = selectedShift.employeeId || (isOpen ? 'open_shift' : '');
-    
-    if (!effectiveEmpId || selectedShift.day === undefined || !selectedShift.startTime || !selectedShift.endTime) return;
-
     const shiftDept: Department = isKitchenMode
       ? 'keuken'
-      : selectedShift.department || (employees.find(e => e.id === effectiveEmpId)?.department) || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
+      : selectedShift.department || (employees.find(emp => emp.id === effectiveEmpId)?.department) || (activeSubTab === 'keuken' ? 'keuken' : 'zaal');
+
+    if (!effectiveEmpId || selectedShift.day === undefined || !selectedShift.startTime) return;
+    if (shiftDept !== 'keuken' && !selectedShift.endTime) return;
+
+    const finalEndTime = shiftDept === 'keuken' ? '' : (selectedShift.endTime || '');
     const targetWeekNumber = selectedShift.weekNumber !== undefined ? selectedShift.weekNumber : selectedManagerWeek;
     const assignedEmp = employees.find(e => e.id === effectiveEmpId);
 
@@ -1244,7 +1261,7 @@ export default function ManagerDashboard({
     if (assignedEmp) {
       const minorValidation = validateMinorShift(
         assignedEmp,
-        { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day, weekNumber: targetWeekNumber },
+        { startTime: selectedShift.startTime, endTime: finalEndTime, day: selectedShift.day, weekNumber: targetWeekNumber },
         shifts.filter(s => s.weekNumber === targetWeekNumber),
         selectedShift.id,
         lang
@@ -1269,7 +1286,7 @@ export default function ManagerDashboard({
         weekNumber: targetWeekNumber,
         day: selectedShift.day,
         startTime: selectedShift.startTime,
-        endTime: selectedShift.endTime,
+        endTime: finalEndTime,
         notes: selectedShift.notes || '',
         status: (selectedShift.status as 'draft' | 'published') || 'published',
         acknowledged: false,
@@ -1284,7 +1301,7 @@ export default function ManagerDashboard({
         weekNumber: targetWeekNumber,
         day: selectedShift.day,
         startTime: selectedShift.startTime,
-        endTime: selectedShift.endTime,
+        endTime: finalEndTime,
         notes: selectedShift.notes || '',
         status: (selectedShift.status as 'draft' | 'published') || (isOpen ? 'published' : 'draft'),
         acknowledged: false,
@@ -1302,7 +1319,7 @@ export default function ManagerDashboard({
         weekNumber: targetWeekNumber,
         day: selectedShift.day,
         startTime: selectedShift.startTime,
-        endTime: selectedShift.endTime,
+        endTime: finalEndTime,
         notes: selectedShift.notes || '',
         acknowledged: selectedShift.acknowledged || false,
         status: (selectedShift.status as 'draft' | 'published') || 'draft',
@@ -3093,11 +3110,11 @@ export default function ManagerDashboard({
                               <div className="text-[11px] font-bold">
                                 {isPref ? (
                                   <span className="text-amber-800">
-                                    ⭐ {t('Voorkeur', 'Preferred')} ({formatShiftTimeDisplay(dayAvail?.startTime || 'Open', lang)} - {formatShiftTimeDisplay(dayAvail?.endTime || 'Sluit', lang)})
+                                    ⭐ {t('Voorkeur', 'Preferred')} ({formatShiftRangeDisplay(dayAvail?.startTime || 'Open', dayAvail?.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))})
                                   </span>
                                 ) : isAvail ? (
                                   <span className="text-emerald-700">
-                                    ✓ {t('Beschikbaar', 'Available')} ({formatShiftTimeDisplay(dayAvail?.startTime || 'Open', lang)} - {formatShiftTimeDisplay(dayAvail?.endTime || 'Sluit', lang)})
+                                    ✓ {t('Beschikbaar', 'Available')} ({formatShiftRangeDisplay(dayAvail?.startTime || 'Open', dayAvail?.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))})
                                   </span>
                                 ) : isUnavail ? (
                                   <span className="text-rose-700">✕ {t('Niet beschikbaar', 'Unavailable')}</span>
@@ -3216,7 +3233,7 @@ export default function ManagerDashboard({
                             {dayContinuityCandidates.length > 0 && (
                               <span 
                                 className="inline-flex items-center gap-1 text-[8.5px] font-black px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-950 border border-indigo-300 shadow-2xs cursor-help"
-                                title={`${t('Continuïteits-kandidaten voor', 'Continuity candidates for')} ${day}:\n${dayContinuityCandidates.map(c => `• ${employees.find(e => e.id === c.employeeId)?.name}: W${c.previousWeekNumber} (${formatShiftTimeDisplay(c.previousShift.startTime, lang)} - ${formatShiftTimeDisplay(c.previousShift.endTime, lang)})`).join('\n')}`}
+                                title={`${t('Continuïteits-kandidaten voor', 'Continuity candidates for')} ${day}:\n${dayContinuityCandidates.map(c => `• ${employees.find(e => e.id === c.employeeId)?.name}: W${c.previousWeekNumber} (${formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || activeDept)})`).join('\n')}`}
                               >
                                 <Repeat size={8} className="text-indigo-700" />
                                 <span>{dayContinuityCandidates.length} {t('continuïteit', 'continuity')}</span>
@@ -3276,7 +3293,7 @@ export default function ManagerDashboard({
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="text-xs font-black text-amber-950 flex items-center gap-1">
                                       <Clock size={11} className="text-amber-700 shrink-0" />
-                                      {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
+                                      {formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || activeDept)}
                                     </span>
                                     <span className="text-[9px] px-1.5 py-0.2 font-black uppercase rounded bg-amber-500 text-white shadow-2xs">
                                       Open
@@ -3307,6 +3324,7 @@ export default function ManagerDashboard({
                               type="button"
                               onClick={() => {
                                 setShiftValidationError(null);
+                                const isKitch = isKitchenMode || activeDept === 'keuken';
                                 setSelectedShift({
                                   isNew: true,
                                   weekNumber: selectedManagerWeek,
@@ -3315,8 +3333,8 @@ export default function ManagerDashboard({
                                   isOpenShift: true,
                                   employeeId: 'open_shift',
                                   status: 'published',
-                                  startTime: '17:00',
-                                  endTime: '01:00',
+                                  startTime: isKitch ? '16u00' : '17:00',
+                                  endTime: isKitch ? '' : '01:00',
                                   notes: t('Openstaande shift: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Sign up now!')
                                 });
                                 setShowShiftModal(true);
@@ -3531,7 +3549,7 @@ export default function ManagerDashboard({
                                   <div className="flex items-center justify-between gap-1">
                                     <span className={`text-xs font-black flex items-center gap-1 ${isCancelled ? 'text-red-600 line-through' : 'text-slate-900'}`}>
                                       <Clock size={11} className={`inline opacity-70 ${isCancelled ? 'text-red-500' : 'text-slate-600'}`} />
-                                      {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
+                                      {formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || emp.department || activeDept)}
                                     </span>
                                     <div className="flex items-center gap-1 shrink-0">
                                       {!sh.isOpenShift && (
@@ -3747,13 +3765,14 @@ export default function ManagerDashboard({
                               {dayShifts.length === 0 && continuity && continuity.isAvailableNow && !continuity.isAlreadyScheduledThisWeek && (
                                 <div 
                                   onClick={() => {
+                                    const contDept = isKitchenMode ? 'keuken' : (continuity.previousShift.department || activeDept);
                                     setSelectedShift({
                                       isNew: true,
                                       employeeId: emp.id,
                                       day: dayIdx,
                                       startTime: continuity.previousShift.startTime,
-                                      endTime: continuity.previousShift.endTime,
-                                      department: isKitchenMode ? 'keuken' : (continuity.previousShift.department || activeDept),
+                                      endTime: contDept === 'keuken' ? '' : continuity.previousShift.endTime,
+                                      department: contDept,
                                       role: continuity.previousShift.role,
                                       weekNumber: selectedManagerWeek,
                                       status: getDefaultNewShiftStatus(selectedManagerWeek),
@@ -3778,7 +3797,7 @@ export default function ManagerDashboard({
                                     </span>
                                   </div>
                                   <div className="text-[10px] font-extrabold text-slate-800 truncate">
-                                    {t('Vorige week:', 'Last week:')} {formatShiftTimeDisplay(continuity.previousShift.startTime, lang)} - {formatShiftTimeDisplay(continuity.previousShift.endTime, lang)}
+                                    {t('Vorige week:', 'Last week:')} {formatShiftRangeDisplay(continuity.previousShift.startTime, continuity.previousShift.endTime, lang, continuity.previousShift.department || activeDept)}
                                   </div>
                                   <div className="text-[9px] font-bold text-emerald-850 flex items-center gap-1 mt-0.5">
                                     <span>✓ {t('Nu beschikbaar:', 'Available:')} {continuity.currentAvailabilityHours || t('Gehele dag', 'All day')}</span>
@@ -3797,7 +3816,7 @@ export default function ManagerDashboard({
                                         ? 'bg-emerald-50/80 border-emerald-250 text-emerald-950 hover:bg-emerald-100'
                                         : 'bg-rose-50/80 border-rose-250 text-rose-800 hover:bg-rose-100'
                                   }`}
-                                  title={`${t('Opgegeven beschikbaarheid:', 'Submitted availability:')} ${empDayAvail.status === 'preferred' ? t('Voorkeur', 'Preferred') : empDayAvail.status === 'available' ? t('Beschikbaar', 'Available') : t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.status !== 'unavailable' ? ` (${formatShiftTimeDisplay(empDayAvail.startTime || 'Open', lang)} - ${formatShiftTimeDisplay(empDayAvail.endTime || 'Sluit', lang)})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. ${t('Klik om dienst in te plannen.', 'Click to schedule shift.')}`}
+                                  title={`${t('Opgegeven beschikbaarheid:', 'Submitted availability:')} ${empDayAvail.status === 'preferred' ? t('Voorkeur', 'Preferred') : empDayAvail.status === 'available' ? t('Beschikbaar', 'Available') : t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.status !== 'unavailable' ? ` (${formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. ${t('Klik om dienst in te plannen.', 'Click to schedule shift.')}`}
                                 >
                                   <div className="flex items-center justify-center gap-1 font-black text-[10px] leading-tight">
                                     <span>
@@ -3810,7 +3829,7 @@ export default function ManagerDashboard({
                                   </div>
                                   {empDayAvail.status !== 'unavailable' && (
                                     <div className="text-[9px] font-black text-slate-700 tracking-tight mt-0.5">
-                                      {formatShiftTimeDisplay(empDayAvail.startTime || 'Open', lang)} - {formatShiftTimeDisplay(empDayAvail.endTime || 'Sluit', lang)}
+                                      {formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))}
                                     </div>
                                   )}
                                   {empDayAvail.notes && (
@@ -3981,23 +4000,24 @@ export default function ManagerDashboard({
                     department: dept,
                     weekNumber: targetWeek,
                     day: shiftData.day,
-                    startTime: shiftData.startTime || '16:00',
-                    endTime: shiftData.endTime || '23:00',
+                    startTime: shiftData.startTime || (dept === 'keuken' ? '16u00' : '16:00'),
+                    endTime: dept === 'keuken' ? '' : (shiftData.endTime || '23:00'),
                     notes: shiftData.notes || '',
                     status: defaultStatus,
                     acknowledged: false,
                     role: shiftData.role || (dept === 'keuken' ? 'Keuken' : 'Zaal')
                   };
                   onAddShift(newShift);
+                  const newShiftRange = formatShiftRangeDisplay(newShift.startTime, newShift.endTime, lang, dept);
                   setSixWeeksSuccessMsg(
                     defaultStatus === 'published'
                       ? t(
-                          `✅ Dienst (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) direct gepubliceerd & ingepland voor ${emp?.name}!`,
-                          `✅ Shift (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) published & scheduled for ${emp?.name}!`
+                          `✅ Dienst (${newShiftRange}) direct gepubliceerd & ingepland voor ${emp?.name}!`,
+                          `✅ Shift (${newShiftRange}) published & scheduled for ${emp?.name}!`
                         )
                       : t(
-                          `✅ Concept-dienst (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) ingepland voor ${emp?.name}!`,
-                          `✅ Draft shift (${formatShiftTimeDisplay(newShift.startTime, lang)} - ${formatShiftTimeDisplay(newShift.endTime, lang)}) scheduled for ${emp?.name}!`
+                          `✅ Concept-dienst (${newShiftRange}) ingepland voor ${emp?.name}!`,
+                          `✅ Draft shift (${newShiftRange}) scheduled for ${emp?.name}!`
                         )
                   );
                   setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
@@ -4733,7 +4753,7 @@ export default function ManagerDashboard({
                           {dAvail && dAvail.status !== 'unavailable' && (
                             <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                               <Clock size={12} className="text-orange-600" />
-                              <span>Tijd: {dAvail.startTime || 'Open'} – {dAvail.endTime || 'Sluit'}</span>
+                              <span>Tijd: {formatShiftRangeDisplay(dAvail.startTime || 'Open', dAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))}</span>
                             </div>
                           )}
 
@@ -4752,7 +4772,7 @@ export default function ManagerDashboard({
                                   onClick={() => handleOpenEditShift(sh)}
                                   className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs font-black flex items-center justify-between cursor-pointer"
                                 >
-                                  <span>Ingepland: {sh.startTime} - {sh.endTime}</span>
+                                  <span>Ingepland: {formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || emp.department || 'zaal')}</span>
                                   <span className="underline">Bewerk</span>
                                 </button>
                               ))}
@@ -4764,14 +4784,15 @@ export default function ManagerDashboard({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const targetDept = isKitchenMode ? 'keuken' : (emp.department || 'zaal');
                                   setSelectedShift({
                                     isNew: true,
                                     employeeId: emp.id,
-                                    department: emp.department || 'zaal',
+                                    department: targetDept,
                                     weekNumber: selectedManagerWeek,
                                     day: mobileAvailDayIdx,
-                                    startTime: dAvail?.startTime || '17:00',
-                                    endTime: dAvail?.endTime || '01:00',
+                                    startTime: dAvail?.startTime || (targetDept === 'keuken' ? '16u00' : '17:00'),
+                                    endTime: targetDept === 'keuken' ? '' : (dAvail?.endTime || '01:00'),
                                     notes: dAvail?.notes || '',
                                     status: 'published',
                                     acknowledged: false
@@ -5064,7 +5085,7 @@ export default function ManagerDashboard({
                                             <div className="flex items-center justify-between gap-1">
                                               <span className="flex items-center gap-1 text-[10.5px] font-extrabold text-emerald-950">
                                                 <span>📋</span>
-                                                <span>{sh.startTime} - {sh.endTime}</span>
+                                                <span>{formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || emp.department || 'zaal')}</span>
                                               </span>
                                               <span className={`text-[8px] font-black uppercase px-1 rounded border ${sh.department === 'keuken' ? 'bg-amber-200 text-amber-950 border-amber-300' : 'bg-orange-200 text-orange-950 border-orange-300'}`}>
                                                 {sh.department === 'keuken' ? 'Keuk' : 'Zaal'}
@@ -5108,7 +5129,7 @@ export default function ManagerDashboard({
                                     {dayAvail && dayAvail.status !== 'unavailable' && (dayAvail.startTime || dayAvail.endTime) && (
                                       <div className="inline-flex items-center gap-1 text-[9.5px] font-black text-slate-900 bg-white/95 border border-slate-300 px-1.5 py-0.5 rounded-md shadow-2xs">
                                         <Clock size={9} className="text-orange-600 shrink-0" />
-                                        <span>{dayAvail.startTime || 'Open'} - {dayAvail.endTime || 'Sluit'}</span>
+                                        <span>{formatShiftRangeDisplay(dayAvail.startTime || 'Open', dayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))}</span>
                                       </div>
                                     )}
 
@@ -5125,14 +5146,15 @@ export default function ManagerDashboard({
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
+                                          const targetDept = isKitchenMode ? 'keuken' : (emp.department || 'zaal');
                                           setSelectedShift({
                                             isNew: true,
                                             employeeId: emp.id,
-                                            department: isKitchenMode ? 'keuken' : (emp.department || 'zaal'),
+                                            department: targetDept,
                                             weekNumber: selectedManagerWeek,
                                             day: dayIdx,
-                                            startTime: dayAvail?.startTime || '17:00',
-                                            endTime: dayAvail?.endTime || '01:00',
+                                            startTime: dayAvail?.startTime || (targetDept === 'keuken' ? '16u00' : '17:00'),
+                                            endTime: targetDept === 'keuken' ? '' : (dayAvail?.endTime || '01:00'),
                                             notes: dayAvail?.notes || '',
                                             status: 'published',
                                             acknowledged: false
@@ -5246,7 +5268,7 @@ export default function ManagerDashboard({
                                 {dayDateInfo.dayNameFull} {dayDateInfo.shortDate}
                               </h4>
                               <p className="text-xs font-bold text-orange-600">
-                                {shift.startTime} - {shift.endTime} • {shift.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                {formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shift.department || originalEmp?.department || (isKitchenMode ? 'keuken' : 'zaal'))} • {shift.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
                               </p>
                             </div>
 
@@ -5410,7 +5432,7 @@ export default function ManagerDashboard({
                             </div>
                             <div className="flex justify-between">
                               <span>Tijdstip:</span>
-                              <span className="font-bold text-slate-700">{shift.startTime} - {shift.endTime}</span>
+                              <span className="font-bold text-slate-700">{formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shift.department || requester?.department || (isKitchenMode ? 'keuken' : 'zaal'))}</span>
                             </div>
                             <div className="flex justify-between items-center">
                               <span className="font-bold text-slate-750">Ruilen met / Overname door:</span>
@@ -6628,6 +6650,7 @@ export default function ManagerDashboard({
         const targetEmp = employees.find(e => e.id === managerAvailTargetEmpId) || employees[0];
         const targetWk = managerAvailTargetWeek;
         const meta = getWeekMeta(targetWk);
+        const targetDept: Department = isKitchenMode || targetEmp?.department === 'keuken' ? 'keuken' : 'zaal';
 
         const setAllDaysStatus = (status: DayAvailability['status'], startTime?: string, endTime?: string) => {
           const isSpecial = targetWk === SPECIAL_DAYS_WEEK_NUMBER && !managerAvailIsRecurring;
@@ -6635,7 +6658,7 @@ export default function ManagerDashboard({
             day: i,
             status,
             startTime: status !== 'unavailable' ? (startTime || getOpenOptionLabel(i, isSpecial)) : undefined,
-            endTime: status !== 'unavailable' ? (endTime || getSluitOptionLabel(i, isSpecial)) : undefined,
+            endTime: status !== 'unavailable' ? (targetDept === 'keuken' ? '' : (endTime || getSluitOptionLabel(i, isSpecial))) : undefined,
             notes: ''
           })));
         };
@@ -6645,7 +6668,12 @@ export default function ManagerDashboard({
           setManagerAvailDays(prev => prev.map(d => {
             // 4 = Vrijdag, 5 = Zaterdag, 6 = Zondag
             if (d.day >= 4) {
-              return { ...d, status: 'available', startTime: '16:00', endTime: getSluitOptionLabel(d.day, isSpecial) };
+              return {
+                ...d,
+                status: 'available',
+                startTime: targetDept === 'keuken' ? '16u00' : '16:00',
+                endTime: targetDept === 'keuken' ? '' : getSluitOptionLabel(d.day, isSpecial)
+              };
             }
             return { ...d, status: 'unavailable', startTime: undefined, endTime: undefined };
           }));
@@ -6800,7 +6828,7 @@ export default function ManagerDashboard({
                 {/* Quick Preset Buttons */}
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[10px] font-black uppercase text-slate-500">Snel-knoppen:</span>
-                  <button
+                    <button
                     type="button"
                     onClick={() => {
                       const isSpecial = targetWk === SPECIAL_DAYS_WEEK_NUMBER && !managerAvailIsRecurring;
@@ -6809,8 +6837,8 @@ export default function ManagerDashboard({
                         return {
                           ...d,
                           status: isFriSat ? 'available' : 'unavailable',
-                          startTime: isFriSat ? '18:00' : undefined,
-                          endTime: isFriSat ? getSluitOptionLabel(d.day, isSpecial) : undefined
+                          startTime: isFriSat ? (targetDept === 'keuken' ? '18u00' : '18:00') : undefined,
+                          endTime: isFriSat ? (targetDept === 'keuken' ? '' : getSluitOptionLabel(d.day, isSpecial)) : undefined
                         };
                       }));
                     }}
@@ -6830,14 +6858,14 @@ export default function ManagerDashboard({
                     onClick={() => setAllDaysStatus('available')}
                     className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10.5px] font-black uppercase transition cursor-pointer"
                   >
-                    ✓ Alles Beschikbaar (Open-Sluit)
+                    {targetDept === 'keuken' ? '✓ Alles Beschikbaar (De hele dag)' : '✓ Alles Beschikbaar (Open-Sluit)'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAllDaysStatus('available', '16:00', '23:00')}
+                    onClick={() => setAllDaysStatus('available', targetDept === 'keuken' ? '16u00' : '16:00', targetDept === 'keuken' ? '' : '23:00')}
                     className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 text-[10.5px] font-black uppercase transition cursor-pointer"
                   >
-                    🕒 Avonddienst (16u - 23u)
+                    {targetDept === 'keuken' ? '🕒 Vanaf 16u00 (Alle dagen)' : '🕒 Avonddienst (16u - 23u)'}
                   </button>
                   <button
                     type="button"
@@ -6859,10 +6887,9 @@ export default function ManagerDashboard({
                       day: dIdx,
                       status: 'available' as const,
                       startTime: getOpenOptionLabel(dIdx, isSpecial),
-                      endTime: getSluitOptionLabel(dIdx, isSpecial),
+                      endTime: targetDept === 'keuken' ? '' : getSluitOptionLabel(dIdx, isSpecial),
                       notes: ''
                     };
-                    const targetDept: Department = isKitchenMode || targetEmp?.department === 'keuken' ? 'keuken' : 'zaal';
                     const dayBeginOpts = isSpecial ? getSpecialDayBeginTimes(dIdx, targetDept) : getBeginTimes(dIdx, targetDept);
                     const dayEndOpts = isSpecial ? getSpecialDayEndTimes(dIdx, dayData.startTime) : getEndTimes(dIdx, dayData.startTime);
 
@@ -6898,7 +6925,7 @@ export default function ManagerDashboard({
                               onClick={() => updateDayField(dIdx, { 
                                 status: 'available', 
                                 startTime: dayData.startTime || getOpenOptionLabel(dIdx, isSpecial), 
-                                endTime: dayData.endTime || getSluitOptionLabel(dIdx, isSpecial) 
+                                endTime: targetDept === 'keuken' ? '' : (dayData.endTime || getSluitOptionLabel(dIdx, isSpecial))
                               })}
                               className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer border ${
                                 dayData.status === 'available'
@@ -6913,7 +6940,7 @@ export default function ManagerDashboard({
                               onClick={() => updateDayField(dIdx, { 
                                 status: 'preferred', 
                                 startTime: dayData.startTime || getOpenOptionLabel(dIdx, isSpecial), 
-                                endTime: dayData.endTime || getSluitOptionLabel(dIdx, isSpecial) 
+                                endTime: targetDept === 'keuken' ? '' : (dayData.endTime || getSluitOptionLabel(dIdx, isSpecial))
                               })}
                               className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer border ${
                                 dayData.status === 'preferred'
@@ -6943,59 +6970,74 @@ export default function ManagerDashboard({
                           {/* Time fields (only for available/preferred) */}
                           {dayData.status !== 'unavailable' ? (
                             <div className="space-y-1.5">
-                              {targetDept === 'keuken' && (
-                                <div className="flex items-center gap-1 flex-wrap justify-end">
-                                  {dayBeginOpts.map(opt => {
-                                    const active = (dayData.startTime || '') === opt;
-                                    const lbl = opt.toLowerCase().startsWith('open')
-                                      ? t('Hele dag', 'Whole day')
-                                      : formatShiftTimeDisplay(opt, lang);
-                                    return (
-                                      <button
-                                        key={opt}
-                                        type="button"
-                                        onClick={() => updateDayField(dIdx, { startTime: opt })}
-                                        className={`px-2 py-0.5 rounded-md text-[10px] font-black border transition cursor-pointer ${
-                                          active
-                                            ? 'bg-amber-500 text-white border-amber-600'
-                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
-                                        }`}
-                                      >
-                                        {lbl}
-                                      </button>
-                                    );
-                                  })}
+                              {targetDept === 'keuken' ? (
+                                <>
+                                  <div className="flex items-center gap-1 flex-wrap justify-end">
+                                    {getKitchenAvailabilityFormChoices(dIdx, isSpecial).map(choice => {
+                                      const active = normalizeAvailabilityTime(dayData.startTime, dIdx, isSpecial) === choice.value;
+                                      return (
+                                        <button
+                                          key={choice.value}
+                                          type="button"
+                                          onClick={() => updateDayField(dIdx, { startTime: choice.value, endTime: '' })}
+                                          className={`px-2 py-0.5 rounded-md text-[10px] font-black border transition cursor-pointer ${
+                                            active
+                                              ? 'bg-amber-500 text-white border-amber-600'
+                                              : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                                          }`}
+                                        >
+                                          {isEn ? choice.enLabel : choice.nlLabel}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <input
+                                      type="text"
+                                      list={`mgr_avail_start_${dIdx}`}
+                                      value={dayData.startTime || ''}
+                                      onChange={(e) => updateDayField(dIdx, { startTime: e.target.value, endTime: '' })}
+                                      placeholder={`Start (${getOpenOptionLabel(dIdx, isSpecial)})`}
+                                      className="w-36 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
+                                    />
+                                    <datalist id={`mgr_avail_start_${dIdx}`}>
+                                      {dayBeginOpts.map(opt => (
+                                        <option key={opt} value={opt} />
+                                      ))}
+                                    </datalist>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    list={`mgr_avail_start_${dIdx}`}
+                                    value={dayData.startTime || ''}
+                                    onChange={(e) => updateDayField(dIdx, { startTime: e.target.value })}
+                                    placeholder={`Van (${getOpenOptionLabel(dIdx, isSpecial)})`}
+                                    className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
+                                  />
+                                  <datalist id={`mgr_avail_start_${dIdx}`}>
+                                    {dayBeginOpts.map(opt => (
+                                      <option key={opt} value={opt} />
+                                    ))}
+                                  </datalist>
+                                  <span className="text-slate-400 font-bold">-</span>
+                                  <input
+                                    type="text"
+                                    list={`mgr_avail_end_${dIdx}`}
+                                    value={dayData.endTime || ''}
+                                    onChange={(e) => updateDayField(dIdx, { endTime: e.target.value })}
+                                    placeholder={`Tot (${getSluitOptionLabel(dIdx, isSpecial)})`}
+                                    className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
+                                  />
+                                  <datalist id={`mgr_avail_end_${dIdx}`}>
+                                    {dayEndOpts.map(opt => (
+                                      <option key={opt} value={opt} />
+                                    ))}
+                                  </datalist>
                                 </div>
                               )}
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  list={`mgr_avail_start_${dIdx}`}
-                                  value={dayData.startTime || ''}
-                                  onChange={(e) => updateDayField(dIdx, { startTime: e.target.value })}
-                                  placeholder={`Van (${getOpenOptionLabel(dIdx, isSpecial)})`}
-                                  className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
-                                />
-                                <datalist id={`mgr_avail_start_${dIdx}`}>
-                                  {dayBeginOpts.map(opt => (
-                                    <option key={opt} value={opt} />
-                                  ))}
-                                </datalist>
-                                <span className="text-slate-400 font-bold">-</span>
-                                <input
-                                  type="text"
-                                  list={`mgr_avail_end_${dIdx}`}
-                                  value={dayData.endTime || ''}
-                                  onChange={(e) => updateDayField(dIdx, { endTime: e.target.value })}
-                                  placeholder={`Tot (${getSluitOptionLabel(dIdx, isSpecial)})`}
-                                  className="w-28 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 text-center"
-                                />
-                                <datalist id={`mgr_avail_end_${dIdx}`}>
-                                  {dayEndOpts.map(opt => (
-                                    <option key={opt} value={opt} />
-                                  ))}
-                                </datalist>
-                              </div>
                             </div>
                           ) : (
                             <div className="text-xs text-rose-600 font-bold italic px-2">
@@ -7185,13 +7227,17 @@ export default function ManagerDashboard({
                             {(isPref || isAv) && (
                               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-slate-200 shadow-2xs text-xs font-black text-slate-800">
                                 <Clock size={12} className="text-orange-600" />
-                                <span>Van: <strong>{dAvail?.startTime || 'Open'}</strong> tot <strong>{dAvail?.endTime || 'Sluit'}</strong></span>
+                                {targetEmp.department === 'keuken' ? (
+                                  <span>Beschikbaar: <strong>{formatShiftRangeDisplay(dAvail?.startTime || 'Open', '', lang, 'keuken')}</strong></span>
+                                ) : (
+                                  <span>Van: <strong>{dAvail?.startTime || 'Open'}</strong> tot <strong>{dAvail?.endTime || 'Sluit'}</strong></span>
+                                )}
                               </div>
                             )}
 
                             {dShifts.length > 0 ? (
                               <span className="text-[11px] font-black px-2.5 py-1 rounded-xl bg-purple-100 text-purple-900 border border-purple-200">
-                                📅 Shift ingepland: {dShifts.map(s => `${s.startTime}-${s.endTime}`).join(', ')}
+                                📅 Shift ingepland: {dShifts.map(s => formatShiftRangeDisplay(s.startTime, s.endTime, lang, s.department || targetEmp.department || 'zaal')).join(', ')}
                               </span>
                             ) : (
                               <button
@@ -7262,10 +7308,12 @@ export default function ManagerDashboard({
         const isSelectedEmpMinor = currentAssignedEmp ? isMinorStudent(currentAssignedEmp) : false;
         const isSelectedEmpMissingDob = currentAssignedEmp ? isStudentMissingBirthDate(currentAssignedEmp) : false;
 
-        const currentShiftValidation = selectedShift.employeeId && selectedShift.startTime && selectedShift.endTime && selectedShift.day !== undefined
+        const isKitchenShiftModal = isKitchenMode || selectedShift.department === 'keuken' || currentAssignedEmp?.department === 'keuken';
+
+        const currentShiftValidation = selectedShift.employeeId && selectedShift.startTime && (isKitchenShiftModal || selectedShift.endTime) && selectedShift.day !== undefined
           ? validateMinorShift(
               currentAssignedEmp,
-              { startTime: selectedShift.startTime, endTime: selectedShift.endTime, day: selectedShift.day, weekNumber: modalWeekNumber },
+              { startTime: selectedShift.startTime, endTime: isKitchenShiftModal ? '' : (selectedShift.endTime || ''), day: selectedShift.day, weekNumber: modalWeekNumber },
               scopedShifts.filter(s => s.weekNumber === modalWeekNumber),
               selectedShift.id
             )
@@ -7283,16 +7331,17 @@ export default function ManagerDashboard({
         const existingWeekHours = Math.round(
           otherShiftsInWeek.reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? modalWeekNumber), 0) * 10
         ) / 10;
+        const effectiveModalEnd = isKitchenShiftModal ? '' : (selectedShift.endTime || '01:00');
         const currentShiftDuration = calculateShiftDurationHours(
-          selectedShift.startTime || '17:00',
-          selectedShift.endTime || '01:00',
+          selectedShift.startTime || (isKitchenShiftModal ? '16u00' : '17:00'),
+          effectiveModalEnd,
           selectedShift.day !== undefined ? selectedShift.day : 0,
           selectedShift.notes,
           modalWeekNumber
         );
         const shiftTiming = getShiftTimingDetails({
-          startTime: selectedShift.startTime || '17:00',
-          endTime: selectedShift.endTime || '01:00',
+          startTime: selectedShift.startTime || (isKitchenShiftModal ? '16u00' : '17:00'),
+          endTime: effectiveModalEnd,
           day: selectedShift.day !== undefined ? selectedShift.day : 0,
           notes: selectedShift.notes,
           weekNumber: modalWeekNumber
@@ -7471,12 +7520,13 @@ export default function ManagerDashboard({
                               key={c.employeeId}
                               type="button"
                               onClick={() => {
+                                const nextDept = c.previousShift.department || (cEmp.department === 'keuken' ? 'keuken' : 'zaal');
                                 setSelectedShift({
                                   ...selectedShift,
                                   employeeId: c.employeeId,
-                                  department: c.previousShift.department || (cEmp.department === 'keuken' ? 'keuken' : 'zaal'),
+                                  department: nextDept,
                                   startTime: c.previousShift.startTime,
-                                  endTime: c.previousShift.endTime,
+                                  endTime: nextDept === 'keuken' ? '' : c.previousShift.endTime,
                                   role: c.previousShift.role || selectedShift.role,
                                   notes: c.previousShift.notes ? `${c.previousShift.notes} (Continuïteit W${c.previousWeekNumber})` : `Continuïteit uit Week ${c.previousWeekNumber}`
                                 });
@@ -7486,11 +7536,11 @@ export default function ManagerDashboard({
                                   ? 'bg-indigo-600 text-white border-indigo-700 ring-2 ring-indigo-300' 
                                   : 'bg-white hover:bg-indigo-100 text-indigo-950 border-indigo-200'
                               }`}
-                              title={`Vorige week (W${c.previousWeekNumber}): ${c.previousShift.startTime} - ${c.previousShift.endTime}. Klik om direct ${cEmp.name} te selecteren!`}
+                              title={`Vorige week (W${c.previousWeekNumber}): ${formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))}. Klik om direct ${cEmp.name} te selecteren!`}
                             >
                               <Repeat size={11} className={isSelected ? 'text-white' : 'text-indigo-600'} />
                               <span>{cEmp.name}</span>
-                              <span className="text-[9.5px] font-bold opacity-80">({c.previousShift.startTime}-{c.previousShift.endTime})</span>
+                              <span className="text-[9.5px] font-bold opacity-80">({formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))})</span>
                             </button>
                           );
                         })}
@@ -7517,10 +7567,12 @@ export default function ManagerDashboard({
                           });
                         } else {
                           const emp = employees.find(x => x.id === empId);
+                          const nextDept = isKitchenMode ? 'keuken' : (emp?.department || selectedShift.department || 'zaal');
                           setSelectedShift({ 
                             ...selectedShift, 
                             employeeId: empId,
-                            department: emp?.department || selectedShift.department || 'zaal'
+                            department: nextDept,
+                            endTime: nextDept === 'keuken' ? '' : (selectedShift.endTime || '23:00')
                           });
                         }
                       }}
@@ -7558,7 +7610,14 @@ export default function ManagerDashboard({
                       <select
                         required
                         value={selectedShift.department || 'zaal'}
-                        onChange={(e) => setSelectedShift({ ...selectedShift, department: e.target.value as Department })}
+                        onChange={(e) => {
+                          const nextDept = e.target.value as Department;
+                          setSelectedShift({
+                            ...selectedShift,
+                            department: nextDept,
+                            endTime: nextDept === 'keuken' ? '' : (selectedShift.endTime || '23:00')
+                          });
+                        }}
                         className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
                       >
                         <option value="zaal">🍽️ Zaal (IDM Zaal)</option>
@@ -7646,8 +7705,8 @@ export default function ManagerDashboard({
                     employeeId: selectedShift.employeeId || 'open_shift',
                     day: currentDayIndex,
                     weekNumber: modalWeekNumber,
-                    startTime: selectedShift.startTime || '12:00',
-                    endTime: selectedShift.endTime || '20:00',
+                    startTime: selectedShift.startTime || (isKitchenShiftModal ? '16u00' : '12:00'),
+                    endTime: isKitchenShiftModal ? '' : (selectedShift.endTime || '20:00'),
                     department: isKitchenMode ? 'keuken' : (selectedShift.department || 'zaal'),
                     acknowledged: false,
                     status: 'published'
@@ -7790,14 +7849,14 @@ export default function ManagerDashboard({
                               setSelectedShift({
                                 ...selectedShift,
                                 startTime: dayAvailInfo.startTime || 'Open',
-                                endTime: dayAvailInfo.endTime || 'Sluit'
+                                endTime: isKitchenShiftModal ? '' : (dayAvailInfo.endTime || 'Sluit')
                               });
                             }}
                             className="text-[10px] font-black uppercase bg-white hover:bg-orange-50 text-orange-700 border border-orange-300 px-2 py-1 rounded-lg shadow-2xs transition cursor-pointer flex items-center gap-1 active:scale-95"
                             title="Klik om de opgegeven uren direct in te vullen"
                           >
                             <Zap size={11} className="fill-orange-500 text-orange-500" />
-                            <span>Neem uren over ({dayAvailInfo.startTime || 'Open'} - {dayAvailInfo.endTime || 'Sluit'})</span>
+                            <span>Neem uren over ({formatShiftRangeDisplay(dayAvailInfo.startTime || 'Open', dayAvailInfo.endTime || 'Sluit', lang, isKitchenShiftModal ? 'keuken' : 'zaal')})</span>
                           </button>
                         )}
                       </div>
@@ -7805,7 +7864,7 @@ export default function ManagerDashboard({
                       {(isPreferred || isAvail) && (
                         <div className="flex items-center gap-2 text-[11px] font-bold text-slate-800">
                           <Clock size={12} className="text-orange-600 shrink-0" />
-                          <span>Opgegeven uren: <strong className="text-orange-950 bg-white/90 px-1.5 py-0.5 rounded border border-orange-200">{dayAvailInfo.startTime || 'Open'} tot {dayAvailInfo.endTime || 'Sluit'}</strong></span>
+                          <span>Opgegeven uren: <strong className="text-orange-950 bg-white/90 px-1.5 py-0.5 rounded border border-orange-200">{formatShiftRangeDisplay(dayAvailInfo.startTime || 'Open', dayAvailInfo.endTime || 'Sluit', lang, isKitchenShiftModal ? 'keuken' : 'zaal')}</strong></span>
                         </div>
                       )}
 
@@ -7824,11 +7883,15 @@ export default function ManagerDashboard({
                   );
                 })()}
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className={isKitchenShiftModal ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-4'}>
                   {(() => {
                     const isSpecialModalWeek = modalWeekNumber === SPECIAL_DAYS_WEEK_NUMBER;
                     const isHolidayOrSundayModal = currentDayIndex === 6 || (isSpecialModalWeek && currentDayIndex !== 6);
                     const modalSluitLabel = getSluitOptionLabel(currentDayIndex, isSpecialModalWeek);
+                    const kitchenStartChoices = isKitchenShiftModal
+                      ? getKitchenAvailabilityFormChoices(currentDayIndex, isSpecialModalWeek)
+                      : [];
+                    const normalizedModalStart = normalizeAvailabilityTime(selectedShift.startTime, currentDayIndex, isSpecialModalWeek);
                     const quickStartTimes = isHolidayOrSundayModal
                       ? ['Open (10u00)', '9u30', '10u00', '15u30', '16u00', '16u30', '17u00']
                       : ['Open (11u30)', '11u00', '11u30', '15u30', '16u00', '16u30', '17u00'];
@@ -7841,115 +7904,171 @@ export default function ManagerDashboard({
                     return (
                       <>
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-600">Begintijd</label>
-                          <input
-                            type="text"
-                            required
-                            placeholder={`Bijv. ${quickStartTimes[0]}, ${quickStartTimes[1]}, 16u00`}
-                            value={selectedShift.startTime || ''}
-                            onChange={(e) => {
-                              setShiftValidationError(null);
-                              setSelectedShift({ ...selectedShift, startTime: e.target.value });
-                            }}
-                            className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-                          />
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {quickStartTimes.map((time) => (
-                              <button
-                                type="button"
-                                key={time}
-                                onClick={() => {
-                                  setShiftValidationError(null);
-                                  setSelectedShift({ ...selectedShift, startTime: time });
-                                }}
-                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
-                                  selectedShift.startTime === time ||
-                                  (time.startsWith('Open') && selectedShift.startTime === 'Open')
-                                    ? 'bg-orange-500 text-white border-orange-600'
-                                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                                }`}
-                              >
-                                {time}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-600 flex items-center justify-between">
-                            <span>Eindtijd</span>
-                            {isSelectedEmpMinor && (
-                              <span className="text-[9px] font-black text-rose-600">Max. 23u00</span>
-                            )}
+                          <label className="text-xs font-bold text-slate-600">
+                            {isKitchenShiftModal ? 'Keukenshift (Begintijd)' : 'Begintijd'}
                           </label>
                           <input
                             type="text"
                             required
-                            placeholder={isSelectedEmpMinor ? "Bijv. 18u00, 22u00, 23u00" : `Bijv. 18u00, ${modalSluitLabel}, Hulpsluit`}
-                            value={selectedShift.endTime || ''}
+                            placeholder={isKitchenShiftModal ? 'Bijv. Open (11u30), 12u00, 14u00, 16u00, 18u00' : `Bijv. ${quickStartTimes[0]}, ${quickStartTimes[1]}, 16u00`}
+                            value={selectedShift.startTime || ''}
                             onChange={(e) => {
                               setShiftValidationError(null);
-                              setSelectedShift({ ...selectedShift, endTime: e.target.value });
+                              setSelectedShift({
+                                ...selectedShift,
+                                startTime: e.target.value,
+                                ...(isKitchenShiftModal ? { endTime: '' } : {})
+                              });
                             }}
                             className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
                           />
                           <div className="flex flex-wrap gap-1 pt-1">
-                            {quickEndTimes.map((time) => (
-                              <button
-                                type="button"
-                                key={time}
-                                onClick={() => {
-                                  setShiftValidationError(null);
-                                  setSelectedShift({ ...selectedShift, endTime: time });
-                                }}
-                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
-                                  selectedShift.endTime === time ||
-                                  (time.startsWith('Sluit') && selectedShift.endTime === 'Sluit')
-                                    ? 'bg-indigo-600 text-white border-indigo-700'
-                                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                                }`}
-                              >
-                                {time}
-                              </button>
-                            ))}
+                            {isKitchenShiftModal ? (
+                              kitchenStartChoices.map((choice) => {
+                                const isActiveChoice =
+                                  selectedShift.startTime === choice.value ||
+                                  normalizedModalStart === choice.value ||
+                                  (choice.isWholeDay && (selectedShift.startTime || '').toLowerCase().startsWith('open'));
+                                return (
+                                  <button
+                                    type="button"
+                                    key={choice.value}
+                                    onClick={() => {
+                                      setShiftValidationError(null);
+                                      setSelectedShift({ ...selectedShift, startTime: choice.value, endTime: '' });
+                                    }}
+                                    className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                                      isActiveChoice
+                                        ? 'bg-orange-500 text-white border-orange-600'
+                                        : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                    }`}
+                                  >
+                                    {isEn ? choice.enLabel : choice.nlLabel}
+                                  </button>
+                                );
+                              })
+                            ) : (
+                              quickStartTimes.map((time) => (
+                                <button
+                                  type="button"
+                                  key={time}
+                                  onClick={() => {
+                                    setShiftValidationError(null);
+                                    setSelectedShift({ ...selectedShift, startTime: time });
+                                  }}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                                    selectedShift.startTime === time ||
+                                    (time.startsWith('Open') && selectedShift.startTime === 'Open')
+                                      ? 'bg-orange-500 text-white border-orange-600'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {time}
+                                </button>
+                              ))
+                            )}
                           </div>
+                          {isKitchenShiftModal && (
+                            <p className="text-[10.5px] font-semibold text-amber-800 pt-0.5">
+                              {t('Einduur is voor het keukenpersoneel niet van toepassing.', 'End time is not applicable for kitchen staff.')}
+                            </p>
+                          )}
                         </div>
+
+                        {!isKitchenShiftModal && (
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-slate-600 flex items-center justify-between">
+                              <span>Eindtijd</span>
+                              {isSelectedEmpMinor && (
+                                <span className="text-[9px] font-black text-rose-600">Max. 23u00</span>
+                              )}
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              placeholder={isSelectedEmpMinor ? "Bijv. 18u00, 22u00, 23u00" : `Bijv. 18u00, ${modalSluitLabel}, Hulpsluit`}
+                              value={selectedShift.endTime || ''}
+                              onChange={(e) => {
+                                setShiftValidationError(null);
+                                setSelectedShift({ ...selectedShift, endTime: e.target.value });
+                              }}
+                              className="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                            />
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              {quickEndTimes.map((time) => (
+                                <button
+                                  type="button"
+                                  key={time}
+                                  onClick={() => {
+                                    setShiftValidationError(null);
+                                    setSelectedShift({ ...selectedShift, endTime: time });
+                                  }}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition cursor-pointer ${
+                                    selectedShift.endTime === time ||
+                                    (time.startsWith('Sluit') && selectedShift.endTime === 'Sluit')
+                                      ? 'bg-indigo-600 text-white border-indigo-700'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {time}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </>
                     );
                   })()}
                 </div>
 
                 {/* Urenberekening en Sluit/Hulpsluit toelichting */}
-                <div className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
-                  shiftTiming.isSluit 
-                    ? 'bg-purple-50/90 border-purple-200 text-purple-950'
-                    : shiftTiming.isHulpsluit
-                    ? 'bg-amber-50/90 border-amber-200 text-amber-950'
-                    : 'bg-slate-50 border-slate-200 text-slate-800'
-                }`}>
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 font-bold">
-                      {shiftTiming.isSluit && <span className="text-purple-600">🌙</span>}
-                      {shiftTiming.isHulpsluit && <span className="text-amber-600">⚡</span>}
-                      <span>Berekende dienstduur:</span>
-                      <span className="font-black text-orange-600 font-mono text-sm">{currentShiftDuration} uur</span>
+                {isKitchenShiftModal ? (
+                  <div className="p-3 rounded-2xl border bg-amber-50/80 border-amber-200 text-amber-950 flex items-center justify-between gap-3 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <span>🍳</span>
+                        <span>Keukenshift:</span>
+                        <span className="font-black text-orange-700 text-sm">
+                          {formatShiftRangeDisplay(selectedShift.startTime || '16u00', '', lang, 'keuken')}
+                        </span>
+                      </div>
+                      <p className="text-[11px] opacity-85 font-medium">
+                        {t('Einduur is voor het keukenpersoneel niet van toepassing.', 'End time is not applicable for kitchen staff.')}
+                      </p>
                     </div>
-                    {shiftTiming.explanation ? (
-                      <p className="text-[11px] opacity-80 font-medium">
-                        {shiftTiming.explanation}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-slate-500 font-medium">
-                        Standaard dienstduur ({selectedShift.startTime || 'Open'} tot {selectedShift.endTime || 'Sluit'})
-                      </p>
+                  </div>
+                ) : (
+                  <div className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
+                    shiftTiming.isSluit 
+                      ? 'bg-purple-50/90 border-purple-200 text-purple-950'
+                      : shiftTiming.isHulpsluit
+                      ? 'bg-amber-50/90 border-amber-200 text-amber-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
+                  }`}>
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        {shiftTiming.isSluit && <span className="text-purple-600">🌙</span>}
+                        {shiftTiming.isHulpsluit && <span className="text-amber-600">⚡</span>}
+                        <span>Berekende dienstduur:</span>
+                        <span className="font-black text-orange-600 font-mono text-sm">{currentShiftDuration} uur</span>
+                      </div>
+                      {shiftTiming.explanation ? (
+                        <p className="text-[11px] opacity-80 font-medium">
+                          {shiftTiming.explanation}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 font-medium">
+                          Standaard dienstduur ({selectedShift.startTime || 'Open'} tot {selectedShift.endTime || 'Sluit'})
+                        </p>
+                      )}
+                    </div>
+                    {shiftTiming.badgeLabel && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tight bg-white border border-current shadow-2xs shrink-0">
+                        {shiftTiming.badgeLabel}
+                      </span>
                     )}
                   </div>
-                  {shiftTiming.badgeLabel && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tight bg-white border border-current shadow-2xs shrink-0">
-                      {shiftTiming.badgeLabel}
-                    </span>
-                  )}
-                </div>
+                )}
 
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-600">Speciale instructies of opmerkingen</label>
@@ -8029,11 +8148,13 @@ export default function ManagerDashboard({
                             const dayIdx = selectedShift.day !== undefined ? selectedShift.day : 0;
                             const dayInfo = getDayDateInfo(wNum, dayIdx);
                             const dayName = DAYS_FULL_NL[dayIdx];
-                            const deptLabel = (selectedShift.department || currentAssignedEmp.department) === 'keuken' ? 'Keuken' : 'Zaal';
+                            const modalDept: Department = (selectedShift.department || currentAssignedEmp.department) === 'keuken' ? 'keuken' : 'zaal';
+                            const deptLabel = modalDept === 'keuken' ? 'Keuken' : 'Zaal';
                             const raw = currentAssignedEmp.phone.replace(/[^0-9]/g, '');
                             const intlP = (raw.startsWith('0') && raw.length === 10) ? '32' + raw.substring(1) : raw;
+                            const waRange = formatShiftRangeDisplay(selectedShift.startTime || '', selectedShift.endTime || '', lang, modalDept);
                             const waMsg = encodeURIComponent(
-                              `Hallo ${currentAssignedEmp.name}! 👋\n\nHerinnering voor je shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${selectedShift.startTime} - ${selectedShift.endTime} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het personeelsportaal. Tot dan!\n\nGroeten,\nHans`
+                              `Hallo ${currentAssignedEmp.name}! 👋\n\nHerinnering voor je shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${waRange} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het personeelsportaal. Tot dan!\n\nGroeten,\nHans`
                             );
                             window.open(`https://wa.me/${intlP}?text=${waMsg}`, '_blank');
                           }}

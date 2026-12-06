@@ -17,6 +17,7 @@ import {
 } from '../services/firebase';
 import { signInWithPopup, signOut, User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 import { 
   Database, 
   CloudCheck, 
@@ -517,7 +518,12 @@ export default function BackupManagerModal({
                                     </span>
                                     {isAvail && (d.startTime || d.endTime) && (
                                       <span className="text-[10px] font-mono block mt-1 bg-white/70 px-1 rounded">
-                                        {d.startTime || 'Open'} - {d.endTime || 'Sluit'}
+                                        {formatShiftRangeDisplay(
+                                          d.startTime || 'Open',
+                                          d.endTime || (record.department === 'keuken' ? '' : 'Sluit'),
+                                          'nl',
+                                          record.department || 'zaal'
+                                        )}
                                       </span>
                                     )}
                                     {'notes' in d && d.notes && (
@@ -704,7 +710,7 @@ export default function BackupManagerModal({
                                       <span className="text-orange-600 font-mono text-[10px]">{DAYS_NAMES[sh.day]}</span>
                                     </div>
                                     <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                                      {sh.startTime} - {sh.endTime} ({sh.department || 'zaal'})
+                                      {formatShiftRangeDisplay(sh.startTime, sh.endTime, 'nl', sh.department || emp?.department || 'zaal')} ({sh.department || 'zaal'})
                                     </div>
                                   </div>
                                 );

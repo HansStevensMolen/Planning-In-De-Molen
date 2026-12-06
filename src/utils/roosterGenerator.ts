@@ -57,7 +57,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         roleType: 'dag',
         department: 'keuken',
         defaultStart: 'Open (10u00)',
-        defaultEnd: '18u00',
+        defaultEnd: '',
         notes: 'Overdag Keuken (Brunch & lunch)'
       }
     );
@@ -77,7 +77,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         roleType: 'dag',
         department: 'keuken',
         defaultStart: 'Open (11u30)',
-        defaultEnd: '18u00',
+        defaultEnd: '',
         notes: 'Overdag Keuken (Dagdienst)'
       }
     );
@@ -125,7 +125,7 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         roleType: 'avond',
         department: 'keuken',
         defaultStart: '16u00',
-        defaultEnd: '23u00',
+        defaultEnd: '',
         notes: 'Avonddienst Keuken'
       },
       {
@@ -145,15 +145,15 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         roleType: 'avond',
         department: 'keuken',
         defaultStart: '16u00',
-        defaultEnd: '23u00',
+        defaultEnd: '',
         notes: 'Avonddienst Keuken (Chef/warme kant)'
       },
       {
         period: 'avond',
         roleType: 'avond',
         department: 'keuken',
-        defaultStart: '17u00',
-        defaultEnd: '23u00',
+        defaultStart: '18u00',
+        defaultEnd: '',
         notes: 'Avonddienst Keuken'
       },
       {
@@ -173,8 +173,8 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         period: 'avond',
         roleType: 'avond',
         department: 'keuken',
-        defaultStart: isSunday ? '15u00' : '15u30',
-        defaultEnd: defaultEndHour,
+        defaultStart: '14u00',
+        defaultEnd: '',
         notes: 'Avonddienst Keukenchef'
       },
       {
@@ -182,15 +182,15 @@ export function getDailyShiftRequirements(day: number): DayShiftRequirements {
         roleType: 'avond',
         department: 'keuken',
         defaultStart: '16u00',
-        defaultEnd: defaultEndHour,
+        defaultEnd: '',
         notes: 'Avonddienst Keuken warme kant'
       },
       {
         period: 'avond',
         roleType: 'avond',
         department: 'keuken',
-        defaultStart: '16u30',
-        defaultEnd: defaultEndHour,
+        defaultStart: '18u00',
+        defaultEnd: '',
         notes: 'Avonddienst Keuken prep & desserts'
       },
       {
@@ -414,8 +414,10 @@ export function generateSmartAutoPlan(
           highestScore = score;
           bestCandidate = emp;
           matchedStartTime = candidateStart;
-          // Keep canonical role end times for Sluit and Hulpsluit
-          if (slot.roleType === 'sluit') {
+          // Keep canonical role end times for Sluit and Hulpsluit; omit endTime for kitchen
+          if (slot.department === 'keuken') {
+            matchedEndTime = '';
+          } else if (slot.roleType === 'sluit') {
             matchedEndTime = getSluitOptionLabel(day, weekNumber === SPECIAL_DAYS_WEEK_NUMBER);
           } else if (slot.roleType === 'hulpsluit') {
             matchedEndTime = 'Hulpsluit';
@@ -442,7 +444,7 @@ export function generateSmartAutoPlan(
 
       if (bestCandidate) {
         // Double-check: If candidate is minor student, never end past 23:00
-        if (isMinorStudent(bestCandidate)) {
+        if (slot.department !== 'keuken' && isMinorStudent(bestCandidate)) {
           if (isShiftEndingAfter23(matchedEndTime, day, slot.notes, weekNumber)) {
             matchedEndTime = '23u00';
           }

@@ -14,6 +14,7 @@ import {
 import { Employee, DayAvailability } from '../types';
 import { getDayDateInfo, getWeekMeta, isSpecialDaysWeek } from '../utils/weekUtils';
 import { formatDutchDateTime } from '../services/firebase';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 const DAYS_OF_WEEK = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
 
@@ -201,7 +202,12 @@ export default function StaffAvailabilityConfirmationModal({
                             }`}>
                               <span>{isPreferred ? '⭐ Voorkeur:' : '🟢 Beschikbaar:'}</span>
                               <strong className="font-extrabold">
-                                {dayItem.startTime || 'Open'} – {dayItem.endTime || 'Sluit'}
+                                {formatShiftRangeDisplay(
+                                  dayItem.startTime || 'Open',
+                                  dayItem.endTime || (employee.department === 'keuken' ? '' : 'Sluit'),
+                                  'nl',
+                                  employee.department || 'zaal'
+                                )}
                               </strong>
                             </span>
                           )}

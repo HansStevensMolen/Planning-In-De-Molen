@@ -6,6 +6,7 @@ import { sortEmployeesByFirstName, deduplicateEmployees } from '../utils/employe
 import { safeStorage } from '../utils/safeStorage';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getDeptLabel, getStatuutLabel, AppMode } from '../utils/i18n';
+import { canAppearInStaffLoginForMode } from '../utils/accessControl';
 
 interface StaffLoginProps {
   employees: Employee[];
@@ -26,13 +27,7 @@ export default function StaffLogin({
 
   const sortedEmployees = sortEmployeesByFirstName(
     deduplicateEmployees(
-      employees.filter(e => {
-        if (e.active === false) return false;
-        if (effectiveAppMode === 'keuken') {
-          return e.department === 'keuken';
-        }
-        return true;
-      })
+      employees.filter(e => canAppearInStaffLoginForMode(e, effectiveAppMode))
     )
   );
 

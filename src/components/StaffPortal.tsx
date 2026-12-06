@@ -52,6 +52,14 @@ import { Employee, Shift, Notice, SwapRequest, EmployeeAvailability, DayAvailabi
 import { fetchScheduleBackupsFromCloud } from '../services/firebase';
 import { computeLastScheduledMap, formatLastScheduledLabels } from '../utils/lastScheduledUtils';
 import { isKitchenRelatedNotice, doesNoticeMatchDepartmentFilter, resolveNoticeDepartment } from '../utils/noticeUtils';
+import {
+  canInteractWithKitchenSection,
+  canViewKitchenPlanning,
+  getEmployeeDepartment,
+  getShiftDepartment,
+  isManagerRole,
+  isPermanentZaalEmployee
+} from '../utils/accessControl';
 import StaffProfileModal from './StaffProfileModal';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import StaffLogin from './StaffLogin';
@@ -115,6 +123,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import {
   AppLanguage,
   AppMode,
+  formatShiftRangeDisplay,
   formatShiftTimeDisplay,
   getDayName,
   getDeptLabel,
@@ -366,11 +375,11 @@ export default function StaffPortal({
     }
   }, [loggedInStaffId, onAuthChange]);
 
-  // Keep loggedInStaffId in sync if the list of employees changes or mode switches to kitchen
+  // Keep loggedInStaffId in sync if the list of employees changes or a non-authorized Zaal staff member is in kitchen mode
   React.useEffect(() => {
     if (!loggedInStaffId) return;
     const emp = employees.find(e => e.id === loggedInStaffId);
-    const invalidForKitchen = isKitchenMode && emp && emp.department !== 'keuken' && emp.role !== 'beheerder';
+    const invalidForKitchen = isKitchenMode && emp && !canViewKitchenPlanning(emp);
     if (!emp || invalidForKitchen) {
       setLoggedInStaffId(null);
       try {
@@ -434,7 +443,19 @@ export default function StaffPortal({
   };
 
   const handleMarkAllNoticesAsViewed = () => {
-    const allIds = notices.map(n => n.id);
+    const allIds = notices
+      .filter(n => {
+        if (n.targetEmployeeId && n.targetEmployeeId !== activeEmployeeId) return false;
+        const emp = employees.find(e => e.id === activeEmployeeId);
+        if (emp && !isManagerRole(emp)) {
+          if (getEmployeeDepartment(emp) === 'keuken') {
+            return isKitchenRelatedNotice(n, shifts, employees);
+          }
+          return resolveNoticeDepartment(n, shifts, employees) !== 'keuken';
+        }
+        return isKitchenMode ? isKitchenRelatedNotice(n, shifts, employees) : true;
+      })
+      .map(n => n.id);
     setViewedNoticeIds(prev => {
       const updated = new Set([...prev, ...allIds]);
       try {
@@ -525,9 +546,13 @@ export default function StaffPortal({
 
   const handleAddNewEmployeeProfile = (newEmpData: Omit<Employee, 'id'>) => {
     if (onAddEmployee) {
+      const activeEmp = employees.find(e => e.id === loggedInStaffId);
+      const targetDept: Department = isKitchenMode || (activeEmp && getEmployeeDepartment(activeEmp) === 'keuken' && !isManagerRole(activeEmp))
+        ? 'keuken'
+        : 'zaal';
       const created = onAddEmployee({
         ...newEmpData,
-        department: isKitchenMode ? 'keuken' : newEmpData.department
+        department: targetDept
       });
       setShowProfileModal(false);
       if (created) {
@@ -612,10 +637,37 @@ export default function StaffPortal({
   // Open shifts pop-up modal state
   const [showOpenShiftsModal, setShowOpenShiftsModal] = useState<boolean>(false);
 
-  // Active Employee object
+  // Active Employee object & Strict Zaal / Keuken Access Control
   const currentEmployee = employees.find(e => e.id === activeEmployeeId);
-  const availDepartment: Department = isKitchenMode || currentEmployee?.department === 'keuken' ? 'keuken' : 'zaal';
+  const isEmployeeManager = isManagerRole(currentEmployee);
+  const isKitchenStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'keuken' && !isEmployeeManager);
+  const isPermanentZaalStaff = isPermanentZaalEmployee(currentEmployee);
+  const isZaalOnlyStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'zaal' && !isPermanentZaalStaff && !isEmployeeManager);
+  const canViewKitchen = canViewKitchenPlanning(currentEmployee);
+  const canInteractKitchen = canInteractWithKitchenSection(currentEmployee);
+  const isEffectiveKitchenPortal = isKitchenStaff || (isEmployeeManager && isKitchenMode);
+  const isReadOnlyKitchenView = isKitchenMode && isPermanentZaalStaff;
+
+  const availDepartment: Department = isEmployeeManager
+    ? (isKitchenMode ? 'keuken' : 'zaal')
+    : getEmployeeDepartment(currentEmployee);
   const isKitchenAvailMode = availDepartment === 'keuken';
+
+  // Enforce allowed activeSubTab per employee department & statuut
+  React.useEffect(() => {
+    if (!currentEmployee) return;
+    if (activeSubTab === 'keuken' && !canViewKitchen) {
+      setActiveSubTab('rooster');
+    } else if (isReadOnlyKitchenView && activeSubTab !== 'keuken') {
+      setActiveSubTab('keuken');
+    }
+  }, [currentEmployee?.id, activeSubTab, canViewKitchen, isReadOnlyKitchenView]);
+
+  React.useEffect(() => {
+    if (isPermanentZaalStaff && !isKitchenMode && activeSubTab === 'keuken') {
+      setActiveSubTab('rooster');
+    }
+  }, [isKitchenMode, isPermanentZaalStaff]);
 
   const [scheduleBackups, setScheduleBackups] = useState<ScheduleBackup[]>(() => {
     try {
@@ -643,49 +695,66 @@ export default function StaffPortal({
     [employees, shifts, scheduleBackups]
   );
 
-  // Filter open shifts that are available to be claimed by staff (scoped to kitchen in kitchen mode)
-  const availableOpenShifts = shifts.filter(s => 
-    (s.isOpenShift || s.employeeId === 'open_shift') && 
+  // Shifts strictly scoped to the employee's own working department (never crossing Zaal <-> Keuken)
+  const scopedPortalShifts = React.useMemo(() => {
+    if (isEmployeeManager) {
+      return isKitchenMode
+        ? shifts.filter(s => getShiftDepartment(s, employees) === 'keuken')
+        : shifts;
+    }
+    const allowedDept: Department = isKitchenStaff ? 'keuken' : 'zaal';
+    return shifts.filter(s => getShiftDepartment(s, employees) === allowedDept);
+  }, [shifts, employees, isEmployeeManager, isKitchenMode, isKitchenStaff]);
+
+  // Filter open shifts that can be claimed by staff (strictly own department)
+  const availableOpenShifts = scopedPortalShifts.filter(s =>
+    (s.isOpenShift || s.employeeId === 'open_shift') &&
     s.status === 'published' &&
-    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER) &&
-    (!isKitchenMode || (s.department || 'zaal') === 'keuken')
+    isWeekCurrentOrUpcoming(s.weekNumber, CURRENT_WEEK_NUMBER)
   );
 
-  const scopedPortalShifts = React.useMemo(
-    () => (isKitchenMode ? shifts.filter(s => (s.department || 'zaal') === 'keuken') : shifts),
-    [shifts, isKitchenMode]
-  );
-
-  const scopedColleagues = React.useMemo(
-    () => (isKitchenMode ? employees.filter(e => e.department === 'keuken') : employees),
-    [employees, isKitchenMode]
-  );
+  const scopedColleagues = React.useMemo(() => {
+    if (isEmployeeManager) {
+      return isKitchenMode ? employees.filter(e => getEmployeeDepartment(e) === 'keuken') : employees;
+    }
+    const allowedDept: Department = isKitchenStaff ? 'keuken' : 'zaal';
+    return employees.filter(e => getEmployeeDepartment(e) === allowedDept);
+  }, [employees, isEmployeeManager, isKitchenMode, isKitchenStaff]);
 
   // Sync default department filters when mode or logged-in employee changes
   React.useEffect(() => {
-    if (isKitchenMode || currentEmployee?.department === 'keuken') {
+    if (isEffectiveKitchenPortal) {
       setRosterDeptFilter('keuken');
       setNoticesDeptFilter('keuken');
+      setColleagueDeptFilter('keuken');
+    } else if (isPermanentZaalStaff) {
+      setRosterDeptFilter(isKitchenMode ? 'keuken' : 'zaal');
+      setNoticesDeptFilter('all');
+      setColleagueDeptFilter('zaal');
+    } else if (isZaalOnlyStaff) {
+      setRosterDeptFilter('zaal');
+      setNoticesDeptFilter('all');
+      setColleagueDeptFilter('zaal');
     } else {
       setRosterDeptFilter('all');
       setNoticesDeptFilter('all');
+      setColleagueDeptFilter('all');
     }
-  }, [isKitchenMode, currentEmployee?.id, currentEmployee?.department]);
+  }, [isKitchenMode, currentEmployee?.id, isEffectiveKitchenPortal, isPermanentZaalStaff, isZaalOnlyStaff]);
 
-  // Scoped notices for the logged-in portal (strictly kitchen in kitchen mode, never leaking zaal-only notices to kitchen staff)
+  // Scoped notices for the logged-in portal (kitchen sees only kitchen notices; zaal excludes kitchen-only notices)
   const scopedPortalNotices = React.useMemo(() => {
     return notices.filter(n => {
       if (n.targetEmployeeId && n.targetEmployeeId !== activeEmployeeId) return false;
-      if (isKitchenMode) {
+      if (isEmployeeManager) {
+        return isKitchenMode ? isKitchenRelatedNotice(n, shifts, employees) : true;
+      }
+      if (isKitchenStaff) {
         return isKitchenRelatedNotice(n, shifts, employees);
       }
-      if (currentEmployee?.department === 'keuken') {
-        const resolved = resolveNoticeDepartment(n, shifts, employees);
-        if (resolved === 'zaal') return false;
-      }
-      return true;
+      return resolveNoticeDepartment(n, shifts, employees) !== 'keuken';
     });
-  }, [notices, activeEmployeeId, isKitchenMode, currentEmployee?.department, shifts, employees]);
+  }, [notices, activeEmployeeId, isEmployeeManager, isKitchenMode, isKitchenStaff, shifts, employees]);
 
   // Dedicated Kitchen ('keuken') derived data for the Kitchen portal tab
   const kitchenStaff = React.useMemo(
@@ -773,7 +842,7 @@ export default function StaffPortal({
         setRecurringDays(currentEmployee.recurringAvailability.days.map(rd => ({
           ...rd,
           startTime: normalizeAvailabilityTime(rd.startTime, rd.day) || getOpenOptionLabel(rd.day),
-          endTime: normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day)
+          endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day))
         })));
       }
     } else {
@@ -785,22 +854,27 @@ export default function StaffPortal({
         day: i,
         status: 'unavailable' as const,
         startTime: getOpenOptionLabel(i),
-        endTime: getSluitOptionLabel(i),
+        endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(i),
         notes: ''
       })));
     }
-  }, [currentEmployee?.id, currentEmployee?.recurringAvailability]);
+  }, [currentEmployee?.id, currentEmployee?.recurringAvailability, isKitchenAvailMode]);
 
   const handleSaveRecurringAvailability = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!currentEmployee) return;
+
+    const sanitizedRecurringDays = recurringDays.map(rd => ({
+      ...rd,
+      endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day))
+    }));
 
     const updatedEmp: Employee = {
       ...currentEmployee,
       recurringAvailability: {
         frequency: recurringFrequency,
         active: recurringActive,
-        days: recurringDays,
+        days: sanitizedRecurringDays,
         notes: recurringNotes.trim() || undefined,
         updatedAt: Date.now()
       }
@@ -824,11 +898,11 @@ export default function StaffPortal({
               day: dIdx,
               status: 'unavailable',
               startTime: getOpenOptionLabel(dIdx),
-              endTime: getSluitOptionLabel(dIdx),
+              endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(dIdx),
               notes: t('Niet inzetbaar in deze week (vaste cyclus)', 'Not available this week (fixed cycle)')
             };
           }
-          const rd = recurringDays.find(x => x.day === dIdx);
+          const rd = sanitizedRecurringDays.find(x => x.day === dIdx);
           const isFixed = Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
           const existingDay = existingForWeek?.days?.find(x => x.day === dIdx);
 
@@ -839,7 +913,7 @@ export default function StaffPortal({
                 day: dIdx,
                 status: 'unavailable',
                 startTime: getOpenOptionLabel(dIdx),
-                endTime: getSluitOptionLabel(dIdx),
+                endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(dIdx),
                 notes: existingDay.notes || t('Afgemeld voor deze vaste dag', 'Cancelled for this fixed day')
               };
             }
@@ -847,7 +921,7 @@ export default function StaffPortal({
               day: dIdx,
               status: rd!.status,
               startTime: normalizeAvailabilityTime(rd!.startTime, dIdx) || getOpenOptionLabel(dIdx),
-              endTime: normalizeAvailabilityTime(rd!.endTime, dIdx) || getSluitOptionLabel(dIdx),
+              endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(rd!.endTime, dIdx) || getSluitOptionLabel(dIdx)),
               notes: rd!.notes || ''
             };
           }
@@ -857,7 +931,7 @@ export default function StaffPortal({
             day: dIdx,
             status: 'unavailable',
             startTime: getOpenOptionLabel(dIdx),
-            endTime: getSluitOptionLabel(dIdx),
+            endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(dIdx),
             notes: ''
           };
         });
@@ -867,11 +941,11 @@ export default function StaffPortal({
     }
 
     // Bevestigingsoverzicht tonen voor vaste beschikbaarheid
-    const recDaysArray: DayAvailability[] = (recurringDays || []).map(rd => ({
+    const recDaysArray: DayAvailability[] = (sanitizedRecurringDays || []).map(rd => ({
       day: rd.day,
       status: rd.status,
       startTime: normalizeAvailabilityTime(rd.startTime, rd.day) || getOpenOptionLabel(rd.day),
-      endTime: normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day),
+      endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(rd.endTime, rd.day) || getSluitOptionLabel(rd.day)),
       notes: rd.notes || ''
     }));
 
@@ -910,14 +984,14 @@ export default function StaffPortal({
             status: rd.status,
             notes: rd.notes || '',
             startTime: normalizeAvailabilityTime(rd.startTime, d, isSpecialDays) || getOpenOptionLabel(d, isSpecialDays),
-            endTime: normalizeAvailabilityTime(rd.endTime, d, isSpecialDays) || getSluitOptionLabel(d, isSpecialDays)
+            endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(rd.endTime, d, isSpecialDays) || getSluitOptionLabel(d, isSpecialDays))
           };
         } else {
           newTemp[d] = {
             status: 'unavailable',
             notes: '',
             startTime: getOpenOptionLabel(d, isSpecialDays),
-            endTime: getSluitOptionLabel(d, isSpecialDays)
+            endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(d, isSpecialDays)
           };
         }
       } else {
@@ -925,7 +999,7 @@ export default function StaffPortal({
           status: 'unavailable',
           notes: t('Niet inzetbaar in deze week (vaste cyclus)', 'Not available this week (fixed cycle)'),
           startTime: getOpenOptionLabel(d, isSpecialDays),
-          endTime: getSluitOptionLabel(d, isSpecialDays)
+          endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(d, isSpecialDays)
         };
       }
     }
@@ -988,7 +1062,7 @@ export default function StaffPortal({
     // Alle overige dagen zijn standaard 'unavailable' (Niet-beschikbaar).
     for (let d = 0; d < 7; d++) {
       const defOpen = getOpenOptionLabel(d, isSpecialDays);
-      const defSluit = getSluitOptionLabel(d, isSpecialDays);
+      const defSluit = isKitchenAvailMode ? '' : getSluitOptionLabel(d, isSpecialDays);
       if (hasRecurring) {
         if (isApplicableWeek) {
           const recDay = rec!.days.find(rd => rd.day === d);
@@ -997,7 +1071,7 @@ export default function StaffPortal({
               status: recDay.status,
               notes: recDay.notes || '',
               startTime: normalizeAvailabilityTime(recDay.startTime, d, isSpecialDays) || defOpen,
-              endTime: normalizeAvailabilityTime(recDay.endTime, d, isSpecialDays) || defSluit
+              endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(recDay.endTime, d, isSpecialDays) || defSluit)
             };
           } else {
             initialTemp[d] = {
@@ -1030,7 +1104,7 @@ export default function StaffPortal({
     if (existing && existing.days) {
       existing.days.forEach(dayAvail => {
         const defOpen = getOpenOptionLabel(dayAvail.day, isSpecialDays);
-        const defSluit = getSluitOptionLabel(dayAvail.day, isSpecialDays);
+        const defSluit = isKitchenAvailMode ? '' : getSluitOptionLabel(dayAvail.day, isSpecialDays);
         if (hasRecurring) {
           const recDay = rec!.days.find(rd => rd.day === dayAvail.day);
           const isFixed = Boolean(recDay && (recDay.status === 'available' || recDay.status === 'preferred'));
@@ -1048,7 +1122,7 @@ export default function StaffPortal({
                 status: dayAvail.status,
                 notes: dayAvail.notes || '',
                 startTime: normalizeAvailabilityTime(dayAvail.startTime, dayAvail.day, isSpecialDays) || normalizeAvailabilityTime(recDay?.startTime, dayAvail.day, isSpecialDays) || defOpen,
-                endTime: normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || normalizeAvailabilityTime(recDay?.endTime, dayAvail.day, isSpecialDays) || defSluit
+                endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || normalizeAvailabilityTime(recDay?.endTime, dayAvail.day, isSpecialDays) || defSluit)
               };
             }
           }
@@ -1058,14 +1132,14 @@ export default function StaffPortal({
             status: dayAvail.status,
             notes: dayAvail.notes || '',
             startTime: normalizeAvailabilityTime(dayAvail.startTime, dayAvail.day, isSpecialDays) || defOpen,
-            endTime: normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || defSluit
+            endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(dayAvail.endTime, dayAvail.day, isSpecialDays) || defSluit)
           };
         }
       });
     }
 
     setTempAvailability(initialTemp);
-  }, [activeEmployeeId, selectedWeek, availabilities, currentEmployee?.recurringAvailability]);
+  }, [activeEmployeeId, selectedWeek, availabilities, currentEmployee?.recurringAvailability, isKitchenAvailMode]);
 
   // Active weeks vs automatically archived previous weeks
   const staffActiveWeeks = getAutoActiveWeeks(CURRENT_WEEK_NUMBER, [], shifts);
@@ -1311,11 +1385,18 @@ export default function StaffPortal({
     } catch {}
   }, [upcomingShifts24h.length, currentEmployee?.id, availableOpenShifts.length]);
 
-  // All published shifts for the team view (filter by Zaal / Keuken / Alle for the selected week)
-  const publishedTeamShifts = rosterWeekShifts.filter(s => {
+  // All published shifts for the team view (strictly gated by department & permanent Zaal exception)
+  const teamRosterWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek);
+  const publishedTeamShifts = teamRosterWeekShifts.filter(s => {
     if (s.status !== 'published') return false;
-    const dept = s.department || 'zaal';
-    if (isKitchenMode) return dept === 'keuken';
+    const dept = getShiftDepartment(s, employees);
+    if (isEffectiveKitchenPortal) return dept === 'keuken';
+    if (isPermanentZaalStaff) {
+      return dept === (rosterDeptFilter === 'keuken' ? 'keuken' : 'zaal');
+    }
+    if (isZaalOnlyStaff) {
+      return dept === 'zaal';
+    }
     if (rosterDeptFilter === 'all') return true;
     return dept === rosterDeptFilter;
   });
@@ -1358,7 +1439,7 @@ export default function StaffPortal({
         ? (normalizeAvailabilityTime(typedInfo.startTime, dNum, isSpec) || getOpenOptionLabel(dNum, isSpec))
         : undefined;
       const normEnd = typedInfo.status !== 'unavailable'
-        ? (normalizeAvailabilityTime(typedInfo.endTime, dNum, isSpec) || getSluitOptionLabel(dNum, isSpec))
+        ? (isKitchenAvailMode ? '' : (normalizeAvailabilityTime(typedInfo.endTime, dNum, isSpec) || getSluitOptionLabel(dNum, isSpec)))
         : undefined;
       return {
         day: dNum,
@@ -1730,13 +1811,17 @@ export default function StaffPortal({
 
                     <div className="text-sm font-black text-slate-900 flex items-center gap-1.5 mt-0.5">
                       <Clock size={14} className="text-orange-500" />
-                      <span>{formatShiftTimeDisplay(shift.startTime, lang)} – {formatShiftTimeDisplay(shift.endTime, lang)}</span>
-                      <span className="text-xs font-bold text-slate-500">({durationHours}{hoursUnit})</span>
+                      <span>{formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shiftDeptKey)}</span>
+                      {durationHours > 0 && (
+                        <span className="text-xs font-bold text-slate-500">({durationHours}{hoursUnit})</span>
+                      )}
                     </div>
 
                     {isOngoing ? (
                       <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-600 text-white animate-pulse">
-                        {t(`Nu bezig (tot ${formatShiftTimeDisplay(shift.endTime, lang)})`, `Active now (until ${formatShiftTimeDisplay(shift.endTime, lang)})`)}
+                        {shiftDeptKey === 'keuken' || !shift.endTime
+                          ? t('Nu bezig', 'Active now')
+                          : t(`Nu bezig (tot ${formatShiftTimeDisplay(shift.endTime, lang)})`, `Active now (until ${formatShiftTimeDisplay(shift.endTime, lang)})`)}
                       </span>
                     ) : alert24?.timeRemainingText ? (
                       <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-orange-100 text-orange-900 border border-orange-300">
@@ -1819,22 +1904,24 @@ export default function StaffPortal({
           <span>{t('Planning', 'Schedule')}</span>
         </button>
 
-        <button
-          type="button"
-          id="staff-btn-keuken"
-          onClick={() => { setActiveSubTab('keuken'); setSuccessMsg(null); }}
-          className={`flex-1 min-w-[95px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-            activeSubTab === 'keuken' ? 'bg-white text-amber-800 shadow-xs ring-1 ring-amber-300' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ChefHat size={15} className="text-amber-600" />
-          <span>{t('Keuken', 'Kitchen')}</span>
-          {(kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white">
-              {kitchenOpenShifts.length + unreadKitchenNoticesCount}
-            </span>
-          )}
-        </button>
+        {canViewKitchen && (
+          <button
+            type="button"
+            id="staff-btn-keuken"
+            onClick={() => { setActiveSubTab('keuken'); setSuccessMsg(null); }}
+            className={`flex-1 min-w-[95px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'keuken' ? 'bg-white text-amber-800 shadow-xs ring-1 ring-amber-300' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ChefHat size={15} className="text-amber-600" />
+            <span>{t('Keuken', 'Kitchen')}</span>
+            {canInteractKitchen && (kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white">
+                {kitchenOpenShifts.length + unreadKitchenNoticesCount}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"
@@ -2089,7 +2176,7 @@ export default function StaffPortal({
                   className="text-xs font-black text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-2.5 py-1 rounded-xl border border-orange-200 transition cursor-pointer flex items-center gap-1"
                   title={t('Bekijk de volledige uren-tracker voor deze week', 'View full hours tracker for this week')}
                 >
-                  <span>⏱️ {personalWeekHours}{hoursUnit}</span>
+                  <span>⏱️ {personalWeekHours > 0 ? `${personalWeekHours}${hoursUnit}` : t('Uren', 'Hours')}</span>
                   <ChevronRight size={12} />
                 </button>
               )}
@@ -2188,8 +2275,7 @@ export default function StaffPortal({
                         ? dayDateInfo.formattedWithDay
                         : `${getDayName(sh.day, lang)} (${dayDateInfo.shortDate})`;
                       const isOwnShift = sh.employeeId === activeEmployeeId;
-                      const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                      const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                      const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || 'zaal');
 
                       return (
                         <div
@@ -2210,7 +2296,7 @@ export default function StaffPortal({
 
                             <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
                               <Clock size={12} className="text-amber-600" />
-                              <span>{sTime} - {eTime}</span>
+                              <span>{shiftTimeText}</span>
                             </div>
 
                             {sh.notes && (
@@ -2228,8 +2314,8 @@ export default function StaffPortal({
                                 onSelfAssignOpenShift(sh.id, activeEmployeeId);
                                 setSuccessMsg(
                                   t(
-                                    `🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${sTime} - ${eTime}) direct aangenomen en bent ingepland.`,
-                                    `🎉 Awesome! You claimed the open shift on ${dayDateLabel} (${sTime} - ${eTime}) and have been scheduled.`
+                                    `🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${shiftTimeText}) direct aangenomen en bent ingepland.`,
+                                    `🎉 Awesome! You claimed the open shift on ${dayDateLabel} (${shiftTimeText}) and have been scheduled.`
                                   )
                                 );
                                 setTimeout(() => setSuccessMsg(null), 5000);
@@ -2372,8 +2458,9 @@ export default function StaffPortal({
                   const isUrgentUnconfirmed = isUrgent && !sh.acknowledged;
                     const isConfirmed = sh.acknowledged;
                     const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
-                    const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                    const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                    const shiftDeptKey = (sh.department || currentEmployee.department || 'zaal') as Department;
+                    const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, shiftDeptKey);
+                    const shiftHrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek);
                     const dayInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
                     
                     let cardBgClass = '';
@@ -2428,8 +2515,10 @@ export default function StaffPortal({
                               isCancelled ? 'bg-rose-100 border-rose-300 text-red-600 font-bold' : 'bg-white border-orange-200 text-orange-950'
                             }`}>
                               <Clock size={12} className={isCancelled ? 'text-red-600' : 'text-orange-500'} />
-                              <span>{sTime} - {eTime}</span>
-                              <span className="font-extrabold ml-1">({calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek)}{hoursUnit})</span>
+                              <span>{shiftTimeText}</span>
+                              {shiftHrs > 0 && (
+                                <span className="font-extrabold ml-1">({shiftHrs}{hoursUnit})</span>
+                              )}
                             </div>
                             {(() => {
                               const timing = getShiftTimingDetails({ ...sh, weekNumber: sh.weekNumber ?? selectedRosterWeek }, lang);
@@ -2507,22 +2596,27 @@ export default function StaffPortal({
             <div className="flex flex-wrap justify-between items-center gap-2 bg-orange-50/40 p-2.5 rounded-2xl border border-orange-100">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
-                  {isKitchenMode || rosterDeptFilter === 'keuken'
+                  {isEffectiveKitchenPortal || ((isEmployeeManager || isPermanentZaalStaff) && rosterDeptFilter === 'keuken')
                     ? t('Keuken Planning', 'Kitchen Schedule')
-                    : rosterDeptFilter === 'zaal'
+                    : isZaalOnlyStaff || rosterDeptFilter === 'zaal'
                       ? t('Zaal Planning', 'Floor Schedule')
                       : t('Algemene Planning', 'Team Schedule')}
                 </h3>
 
                 {/* Department Filter Toggle */}
-                {isKitchenMode ? (
+                {isEffectiveKitchenPortal ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black uppercase">
                     <span>🍳</span>
                     <span>{t('Keuken', 'Kitchen')}</span>
                   </span>
+                ) : isZaalOnlyStaff ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-orange-100 text-orange-900 border border-orange-300 text-[11px] font-black uppercase">
+                    <span>🍽️</span>
+                    <span>{t('Zaal', 'Floor')}</span>
+                  </span>
                 ) : (
                   <div className="inline-flex items-center bg-white p-0.5 rounded-xl border border-orange-200 shadow-2xs" role="group" aria-label={t('Afdeling filter', 'Department filter')}>
-                    {(['all', 'zaal', 'keuken'] as const).map((deptOpt) => {
+                    {(isEmployeeManager ? (['all', 'zaal', 'keuken'] as const) : (['zaal', 'keuken'] as const)).map((deptOpt) => {
                       const active = rosterDeptFilter === deptOpt;
                       const label =
                         deptOpt === 'all'
@@ -2582,9 +2676,11 @@ export default function StaffPortal({
                 <button
                   type="button"
                   onClick={() => {
-                    const targetEmps = isKitchenMode || rosterDeptFilter === 'keuken'
-                      ? employees.filter(e => e.department === 'keuken')
-                      : employees;
+                    const targetEmps = (isEffectiveKitchenPortal || ((isEmployeeManager || isPermanentZaalStaff) && rosterDeptFilter === 'keuken'))
+                      ? employees.filter(e => getEmployeeDepartment(e) === 'keuken')
+                      : (isEmployeeManager && rosterDeptFilter === 'all')
+                        ? employees
+                        : employees.filter(e => getEmployeeDepartment(e) === 'zaal');
                     downloadInDeMolenPdf(selectedRosterWeek, targetEmps, publishedTeamShifts, undefined, lang);
                   }}
                   className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
@@ -2715,8 +2811,7 @@ export default function StaffPortal({
                               const isUrgent = !!alertDetails?.isWithin24Hours;
                               const isConfirmed = sh.acknowledged;
                               const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
-                              const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                              const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                              const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || emp.department || 'zaal');
 
                               let cardStyle = 'bg-amber-50/70 border-amber-300 text-amber-950';
                               if (isCancelled) {
@@ -2755,7 +2850,7 @@ export default function StaffPortal({
                                         </span>
                                       </div>
                                       <div className={`text-xs font-black mt-0.5 ${isCancelled ? 'line-through text-red-600' : 'text-slate-700'}`}>
-                                        {sTime} - {eTime}
+                                        {shiftTimeText}
                                       </div>
                                     </div>
                                   </div>
@@ -2842,8 +2937,7 @@ export default function StaffPortal({
                             const isUrgent = !!alertDetails?.isWithin24Hours;
                             const isConfirmed = sh.acknowledged;
                             const isCancelled = (sh as any).isCancelled || sh.status === 'draft';
-                            const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                            const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                            const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || emp.department || 'zaal');
 
                             let bgAndBorder = '';
                             if (isCancelled) {
@@ -2880,7 +2974,7 @@ export default function StaffPortal({
                                     </span>
                                   </div>
                                   <span className={`text-[9.5px] font-black block tracking-tight ${isCancelled ? 'text-red-600 line-through font-bold' : isConfirmed ? 'text-emerald-950' : 'text-amber-950'}`}>
-                                    {sTime} - {eTime}
+                                    {shiftTimeText}
                                   </span>
                                   {isCancelled ? (
                                     <span className="inline-block mt-1 px-1.5 py-0.2 bg-red-600 text-white rounded text-[7.5px] font-black uppercase">
@@ -2931,8 +3025,8 @@ export default function StaffPortal({
       </div>
       )}
 
-      {/* 1b. DEDICATED KEUKEN (KITCHEN) TAB */}
-      {activeSubTab === 'keuken' && (
+      {/* 1b. DEDICATED KEUKEN (KITCHEN) TAB (Only Kitchen Staff, Permanent Zaal Staff & Managers) */}
+      {activeSubTab === 'keuken' && canViewKitchen && (
         <div className="space-y-5 font-sans text-left">
           {/* Kitchen Header & Week Selector */}
           <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-white p-4 sm:p-5 rounded-3xl border-2 border-amber-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -2948,12 +3042,22 @@ export default function StaffPortal({
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-200 text-amber-950 border border-amber-300">
                     {t('Alleen Keuken', 'Kitchen Only')}
                   </span>
+                  {!canInteractKitchen && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-900 border border-indigo-200">
+                      👁️ {t('Alleen bekijken (Vaste Zaal)', 'View-only (Permanent Floor)')}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-600 font-medium mt-0.5">
-                  {t(
-                    'Gefilterd overzicht met enkel keukendiensten, open keukenshiften en keukenberichten.',
-                    'Filtered view showing strictly kitchen shifts, open kitchen shifts, and kitchen notices.'
-                  )}
+                  {canInteractKitchen
+                    ? t(
+                        'Gefilterd overzicht met enkel keukendiensten, open keukenshiften en keukenberichten.',
+                        'Filtered view showing strictly kitchen shifts, open kitchen shifts, and kitchen notices.'
+                      )
+                    : t(
+                        'Inzage in de keukenplanning voor vaste medewerkers van de zaal.',
+                        'Kitchen schedule view for permanent front-of-house staff.'
+                      )}
                 </p>
               </div>
             </div>
@@ -3091,8 +3195,7 @@ export default function StaffPortal({
                   const di = getLocalizedDayDateInfo(sw, sh.day, lang);
                   const isSpecial = isSpecialDaysWeek(sw);
                   const dayLabel = isSpecial ? di.formattedWithDay : `${getDayName(sh.day, lang)} (${di.shortDate})`;
-                  const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                  const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                  const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, 'keuken');
                   return (
                     <div key={sh.id} className="bg-white p-3.5 rounded-2xl border border-amber-200 shadow-xs flex flex-col justify-between space-y-2.5">
                       <div className="space-y-1">
@@ -3106,21 +3209,21 @@ export default function StaffPortal({
                         </div>
                         <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
                           <Clock size={12} className="text-amber-600" />
-                          <span>{sTime} - {eTime}</span>
+                          <span>{shiftTimeText}</span>
                         </div>
                         {sh.notes && (
                           <p className="text-[11px] text-slate-600 italic bg-slate-50 p-2 rounded-lg">"{sh.notes}"</p>
                         )}
                       </div>
-                      {onSelfAssignOpenShift && (
+                      {canInteractKitchen && onSelfAssignOpenShift && (
                         <button
                           type="button"
                           onClick={() => {
                             onSelfAssignOpenShift(sh.id, activeEmployeeId);
                             setSuccessMsg(
                               t(
-                                `🎉 Je hebt de keukendienst op ${dayLabel} (${sTime} - ${eTime}) direct aangenomen!`,
-                                `🎉 You claimed the kitchen shift on ${dayLabel} (${sTime} - ${eTime})!`
+                                `🎉 Je hebt de keukendienst op ${dayLabel} (${shiftTimeText}) direct aangenomen!`,
+                                `🎉 You claimed the kitchen shift on ${dayLabel} (${shiftTimeText})!`
                               )
                             );
                             setTimeout(() => setSuccessMsg(null), 5000);
@@ -3158,8 +3261,7 @@ export default function StaffPortal({
                 <div className="space-y-3">
                   {myKitchenWeekShifts.map(sh => {
                     const dInfo = getLocalizedDayDateInfo(selectedRosterWeek, sh.day, lang);
-                    const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                    const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                    const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, 'keuken');
                     const hrs = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek);
                     return (
                       <div
@@ -3180,8 +3282,8 @@ export default function StaffPortal({
                         </div>
                         <div className="text-sm font-black text-slate-900 flex items-center gap-1.5">
                           <Clock size={14} className="text-amber-600" />
-                          <span>{sTime} - {eTime}</span>
-                          <span className="text-xs font-bold text-slate-500">({hrs}{hoursUnit})</span>
+                          <span>{shiftTimeText}</span>
+                          {hrs > 0 && <span className="text-xs font-bold text-slate-500">({hrs}{hoursUnit})</span>}
                         </div>
                         {sh.notes && (
                           <p className="text-[11px] text-slate-600 italic bg-white/80 p-2 rounded-lg border border-amber-100">
@@ -3298,8 +3400,7 @@ export default function StaffPortal({
                               const emp = employees.find(e => e.id === sh.employeeId);
                               const isSelf = emp?.id === activeEmployeeId;
                               const isOpen = sh.isOpenShift || sh.employeeId === 'open_shift';
-                              const sTime = formatShiftTimeDisplay(sh.startTime, lang);
-                              const eTime = formatShiftTimeDisplay(sh.endTime, lang);
+                              const shiftTimeText = formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, 'keuken');
 
                               return (
                                 <div
@@ -3327,7 +3428,7 @@ export default function StaffPortal({
                                       {isOpen ? t('Open Shift', 'Open Shift') : `${emp?.name.split(' ')[0] || ''}${isSelf ? ` ${t('(jij)', '(you)')}` : ''}`}
                                     </span>
                                   </div>
-                                  <div className="text-[9.5px] font-black">{sTime} - {eTime}</div>
+                                  <div className="text-[9.5px] font-black">{shiftTimeText}</div>
                                   <div className="flex items-center justify-between pt-0.5 border-t border-black/10 text-[8px] font-black">
                                     <span>🍳</span>
                                     <span>{sh.acknowledged ? t('✓ Gezien', '✓ Seen') : t('Wacht', 'Pending')}</span>
@@ -3350,7 +3451,8 @@ export default function StaffPortal({
             </div>
           </div>
 
-          {/* Kitchen Notices Section */}
+          {/* Kitchen Notices Section (only for kitchen staff and managers) */}
+          {canInteractKitchen && (
           <div className="bg-white rounded-3xl border-2 border-amber-100 p-5 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-100 pb-3">
               <div>
@@ -3469,6 +3571,7 @@ export default function StaffPortal({
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -3574,7 +3677,7 @@ export default function StaffPortal({
                                 </h4>
                               </div>
                               <span className="text-xs font-black text-slate-800 bg-orange-100/70 border border-orange-200 px-2.5 py-1 rounded-lg font-mono">
-                                {formatShiftTimeDisplay(shift.startTime, lang)} - {formatShiftTimeDisplay(shift.endTime, lang)}
+                                {formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shift.department || 'zaal')}
                               </span>
                             </div>
 
@@ -3699,7 +3802,7 @@ export default function StaffPortal({
                           : `${getDayName(sh.day, lang)} (${dInfo.shortDate})`;
                         return (
                           <option key={sh.id} value={sh.id}>
-                            {label} • {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
+                            {label} • {formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || currentEmployee.department || 'zaal')}
                           </option>
                         );
                       })}
@@ -3748,7 +3851,6 @@ export default function StaffPortal({
             {(() => {
               const filteredColleagueSwaps = swapRequests.filter(r => {
                 if (r.isOpenShift) return false;
-                if (!isKitchenMode) return true;
                 const sh = scopedPortalShifts.find(s => s.id === r.shiftId);
                 return Boolean(sh);
               });
@@ -3815,7 +3917,7 @@ export default function StaffPortal({
                             </div>
                             <div className="flex justify-between">
                               <span>{t('Tijdstip:', 'Time:')}</span>
-                              <span className="font-bold text-slate-700">{formatShiftTimeDisplay(shift.startTime, lang)} - {formatShiftTimeDisplay(shift.endTime, lang)}</span>
+                              <span className="font-bold text-slate-700">{formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shift.department || 'zaal')}</span>
                             </div>
                             <div className="flex justify-between">
                               <span>{t('Bestemd voor:', 'Assigned to:')}</span>
@@ -3845,7 +3947,12 @@ export default function StaffPortal({
 
       {/* 3. GROUP NOTICE BOARD */}
       {activeSubTab === 'berichten' && (() => {
-        const effectiveNoticeFilter: 'all' | Department = isKitchenMode ? 'keuken' : noticesDeptFilter;
+        const effectiveNoticeFilter: 'all' | Department =
+          isEffectiveKitchenPortal
+            ? 'keuken'
+            : (!isEmployeeManager && noticesDeptFilter === 'keuken')
+              ? 'all'
+              : noticesDeptFilter;
         const filteredPortalNotices = scopedPortalNotices.filter(not =>
           doesNoticeMatchDepartmentFilter(not, effectiveNoticeFilter, shifts, employees)
         );
@@ -3865,14 +3972,14 @@ export default function StaffPortal({
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {isKitchenMode ? (
+              {isEffectiveKitchenPortal ? (
                 <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-black uppercase">
                   🍳 {t('Keuken Berichten', 'Kitchen Notices')}
                 </span>
               ) : (
                 <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-orange-200" role="group" aria-label={t('Filter berichten op afdeling', 'Filter notices by department')}>
-                  {(['all', 'zaal', 'keuken'] as const).map((deptOpt) => {
-                    const active = noticesDeptFilter === deptOpt;
+                  {(isEmployeeManager ? (['all', 'zaal', 'keuken'] as const) : (['all', 'zaal'] as const)).map((deptOpt) => {
+                    const active = effectiveNoticeFilter === deptOpt;
                     const label =
                       deptOpt === 'all'
                         ? t('Alle', 'All')
@@ -4345,7 +4452,7 @@ export default function StaffPortal({
                             ...d,
                             status: isFriSat ? 'available' : 'unavailable',
                             startTime: isFriSat ? '18u00' : 'Open',
-                            endTime: isFriSat ? '23u00' : 'Sluit'
+                            endTime: isKitchenAvailMode ? '' : (isFriSat ? '23u00' : 'Sluit')
                           };
                         }));
                       }}
@@ -4360,7 +4467,7 @@ export default function StaffPortal({
                           ...d,
                           status: (d.day === 4 || d.day === 5 || d.day === 6) ? 'available' : 'unavailable',
                           startTime: 'Open',
-                          endTime: 'Sluit'
+                          endTime: isKitchenAvailMode ? '' : 'Sluit'
                         })));
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-orange-50 border border-slate-200 hover:border-orange-300 rounded-lg text-[10px] font-black text-slate-700 transition cursor-pointer"
@@ -4374,7 +4481,7 @@ export default function StaffPortal({
                           ...d,
                           status: 'available',
                           startTime: 'Open',
-                          endTime: 'Sluit'
+                          endTime: isKitchenAvailMode ? '' : 'Sluit'
                         })));
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 rounded-lg text-[10px] font-black text-slate-700 transition cursor-pointer"
@@ -4388,7 +4495,7 @@ export default function StaffPortal({
                           ...d,
                           status: 'unavailable',
                           startTime: 'Open',
-                          endTime: 'Sluit'
+                          endTime: isKitchenAvailMode ? '' : 'Sluit'
                         })));
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 rounded-lg text-[10px] font-black text-rose-700 transition cursor-pointer"
@@ -4405,7 +4512,7 @@ export default function StaffPortal({
                       day: dayIdx,
                       status: 'available',
                       startTime: 'Open',
-                      endTime: 'Sluit',
+                      endTime: isKitchenAvailMode ? '' : 'Sluit',
                       notes: ''
                     };
 
@@ -4516,7 +4623,7 @@ export default function StaffPortal({
                                               setCustomKitchenRecurringDays(prev => ({ ...prev, [dayIdx]: false }));
                                               setRecurringDays(prev => {
                                                 const next = [...prev];
-                                                next[dayIdx] = { ...next[dayIdx], startTime: choice.value, endTime: normRecEnd || recSluit };
+                                                next[dayIdx] = { ...next[dayIdx], startTime: choice.value, endTime: '' };
                                                 return next;
                                               });
                                             }}
@@ -4553,7 +4660,7 @@ export default function StaffPortal({
                                             const val = e.target.value;
                                             setRecurringDays(prev => {
                                               const next = [...prev];
-                                              next[dayIdx] = { ...next[dayIdx], startTime: val };
+                                              next[dayIdx] = { ...next[dayIdx], startTime: val, endTime: '' };
                                               return next;
                                             });
                                           }}
@@ -4561,25 +4668,6 @@ export default function StaffPortal({
                                           className="w-full bg-white border border-amber-300 rounded px-2 py-1 text-[9px] font-bold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-400"
                                         />
                                       )}
-                                    </div>
-                                    <div className="pt-1">
-                                      <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot (optioneel)', 'To (optional)')}</span>
-                                      <select
-                                        value={normRecEnd}
-                                        onChange={(e) => {
-                                          const newEnd = e.target.value;
-                                          setRecurringDays(prev => {
-                                            const next = [...prev];
-                                            next[dayIdx] = { ...next[dayIdx], endTime: newEnd };
-                                            return next;
-                                          });
-                                        }}
-                                        className="w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9px] font-bold text-slate-700 cursor-pointer"
-                                      >
-                                        {safeRecEndOpts.map(time => (
-                                          <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
-                                        ))}
-                                      </select>
                                     </div>
                                   </div>
                                 ) : (
@@ -5294,7 +5382,7 @@ export default function StaffPortal({
                                                   ...prev[dayIdx],
                                                   status: recDay.status,
                                                   startTime: normalizeAvailabilityTime(recDay.startTime, dayIdx, isSpecialDays) || getOpenOptionLabel(dayIdx, isSpecialDays),
-                                                  endTime: normalizeAvailabilityTime(recDay.endTime, dayIdx, isSpecialDays) || getSluitOptionLabel(dayIdx, isSpecialDays),
+                                                  endTime: isKitchenAvailMode ? '' : (normalizeAvailabilityTime(recDay.endTime, dayIdx, isSpecialDays) || getSluitOptionLabel(dayIdx, isSpecialDays)),
                                                   notes: ''
                                                 }
                                               }));
@@ -5324,7 +5412,7 @@ export default function StaffPortal({
                                                   ...prev[dayIdx],
                                                   status: 'available',
                                                   startTime: getOpenOptionLabel(dayIdx, isSpecialDays),
-                                                  endTime: getSluitOptionLabel(dayIdx, isSpecialDays)
+                                                  endTime: isKitchenAvailMode ? '' : getSluitOptionLabel(dayIdx, isSpecialDays)
                                                 }
                                               }));
                                             }}
@@ -5431,33 +5519,12 @@ export default function StaffPortal({
                                   </label>
                                   <span className="text-[8.5px] font-black text-orange-950 bg-orange-100/90 border border-orange-200 px-1.5 py-0.5 rounded truncate">
                                     {isKitchenAvailMode
-                                      ? `${startDisplayBadge}${resolvedEnd && !resolvedEnd.toLowerCase().startsWith('sluit') ? ` → ${formatShiftTimeDisplay(resolvedEnd, lang)}` : ''}`
+                                      ? startDisplayBadge
                                       : `${formatShiftTimeDisplay(resolvedStart, lang)} - ${formatShiftTimeDisplay(resolvedEnd, lang)}`}
                                   </span>
                                 </div>
 
-                                {isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? (
-                                  <div className="grid grid-cols-1 gap-1 text-[8.5px]">
-                                    <button
-                                      type="button"
-                                      disabled={isSelectedLocked}
-                                      onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
-                                        ...prev,
-                                        [dayIdx]: { ...prev[dayIdx], startTime: 'Open (10u00)', endTime: '17u00' }
-                                      }))}
-                                      className={`px-1 py-1 rounded-md font-black transition border text-center ${
-                                        isSelectedLocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-                                      } ${
-                                        resolvedEnd === '17u00'
-                                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                          : 'bg-white hover:bg-rose-50 text-rose-800 border-rose-200'
-                                      }`}
-                                      title={t('Zaak sluit stipt om 17u00', 'Venue closes promptly at 17:00')}
-                                    >
-                                      {t('⚡ Open - 17u00 (Dicht om 17u)', '⚡ Open - 17:00 (Closes at 17:00)')}
-                                    </button>
-                                  </div>
-                                ) : isKitchenAvailMode ? (
+                                {isKitchenAvailMode ? (
                                   <div className="space-y-1.5">
                                     <div className="text-[9px] font-bold text-amber-900">
                                       {t('Ik ben beschikbaar...', "I'm available...")}
@@ -5473,19 +5540,12 @@ export default function StaffPortal({
                                             onClick={() => {
                                               if (isSelectedLocked) return;
                                               setCustomKitchenStartDays(prev => ({ ...prev, [dayIdx]: false }));
-                                              const validEnds = isSpecialDays
-                                                ? getSpecialDayEndTimes(dayIdx, choice.value)
-                                                : getEndTimes(dayIdx, choice.value);
-                                              let newEnd = resolvedEnd || defaultSluitLabel;
-                                              if (!validEnds.includes(newEnd)) {
-                                                newEnd = validEnds[0] || defaultSluitLabel;
-                                              }
                                               setTempAvailability(prev => ({
                                                 ...prev,
                                                 [dayIdx]: {
                                                   ...prev[dayIdx],
                                                   startTime: choice.value,
-                                                  endTime: newEnd
+                                                  endTime: ''
                                                 }
                                               }));
                                             }}
@@ -5533,7 +5593,7 @@ export default function StaffPortal({
                                             const val = e.target.value;
                                             setTempAvailability(prev => ({
                                               ...prev,
-                                              [dayIdx]: { ...prev[dayIdx], startTime: val }
+                                              [dayIdx]: { ...prev[dayIdx], startTime: val, endTime: '' }
                                             }));
                                           }}
                                           placeholder={t('bv. vanaf 15u00, 17u30...', 'e.g. from 15:00, 17:30...')}
@@ -5541,29 +5601,27 @@ export default function StaffPortal({
                                         />
                                       )}
                                     </div>
-
-                                    {/* Optional End time selector */}
-                                    <div className="bg-orange-50/20 p-1.5 rounded-lg border border-orange-100">
-                                      <span className="text-[7.5px] font-black text-slate-400 block uppercase mb-0.5">{t('Tot (Eind - optioneel)', 'To (End - optional)')}</span>
-                                      <select
-                                        disabled={isSelectedLocked}
-                                        value={resolvedEnd}
-                                        onChange={(e) => {
-                                          if (isSelectedLocked) return;
-                                          setTempAvailability(prev => ({
-                                            ...prev,
-                                            [dayIdx]: { ...prev[dayIdx], endTime: e.target.value }
-                                          }));
-                                        }}
-                                        className={`w-full bg-white border border-slate-200 rounded px-1 py-1 text-[9.5px] font-bold text-slate-700 focus:outline-none ${
-                                          isSelectedLocked ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'cursor-pointer'
-                                        }`}
-                                      >
-                                        {safeEndOpts.map(time => (
-                                          <option key={time} value={time}>{formatShiftTimeDisplay(time, lang)}</option>
-                                        ))}
-                                      </select>
-                                    </div>
+                                  </div>
+                                ) : isSpecialDays && (dayIdx === 2 || dayIdx === 4) ? (
+                                  <div className="grid grid-cols-1 gap-1 text-[8.5px]">
+                                    <button
+                                      type="button"
+                                      disabled={isSelectedLocked}
+                                      onClick={() => !isSelectedLocked && setTempAvailability(prev => ({
+                                        ...prev,
+                                        [dayIdx]: { ...prev[dayIdx], startTime: 'Open (10u00)', endTime: '17u00' }
+                                      }))}
+                                      className={`px-1 py-1 rounded-md font-black transition border text-center ${
+                                        isSelectedLocked ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                                      } ${
+                                        resolvedEnd === '17u00'
+                                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                          : 'bg-white hover:bg-rose-50 text-rose-800 border-rose-200'
+                                      }`}
+                                      title={t('Zaak sluit stipt om 17u00', 'Venue closes promptly at 17:00')}
+                                    >
+                                      {t('⚡ Open - 17u00 (Dicht om 17u)', '⚡ Open - 17:00 (Closes at 17:00)')}
+                                    </button>
                                   </div>
                                 ) : (
                                   <>
@@ -5763,7 +5821,7 @@ export default function StaffPortal({
             <div>
               <h3 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                 <Users size={16} className="text-orange-500 shrink-0" />
-                <span>{isKitchenMode ? t('Keukencollega\'s', 'Kitchen Colleagues') : t('Collega\'s', 'Colleagues')}</span>
+                <span>{isEffectiveKitchenPortal ? t("Keukencollega's", 'Kitchen Colleagues') : t("Collega's", 'Colleagues')}</span>
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 {t('Klik op een collega voor contactgegevens (telefoon en Facebook).', 'Click on a colleague for contact details (phone and Facebook).')}
@@ -6182,7 +6240,7 @@ export default function StaffPortal({
               {calendarTargetShift ? (
                 <div className="mt-2.5 bg-white/15 backdrop-blur-xs rounded-xl px-3 py-2 text-xs flex items-center justify-between border border-white/20">
                   <span className="font-bold">
-                    {getDayName(calendarTargetShift.day, lang)}: {formatShiftTimeDisplay(calendarTargetShift.startTime, lang)} - {formatShiftTimeDisplay(calendarTargetShift.endTime, lang)}
+                    {getDayName(calendarTargetShift.day, lang)}: {formatShiftRangeDisplay(calendarTargetShift.startTime, calendarTargetShift.endTime, lang, calendarTargetShift.department || currentEmployee.department || 'zaal')}
                   </span>
                   <span className="text-[10px] font-black uppercase tracking-tight bg-white/30 px-2 py-0.5 rounded-md">
                     {getDeptLabel(calendarTargetShift.department || currentEmployee.department, lang, false)}
@@ -6296,7 +6354,7 @@ export default function StaffPortal({
                             {personalShifts.map((sh) => (
                               <div key={sh.id} className="bg-white p-2 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
                                 <span className="font-bold text-slate-800">
-                                  {getDayName(sh.day, lang)}: {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)}
+                                  {getDayName(sh.day, lang)}: {formatShiftRangeDisplay(sh.startTime, sh.endTime, lang, sh.department || currentEmployee.department || 'zaal')}
                                 </span>
                                 <a
                                   href={generateGoogleCalendarUrl(currentEmployee, sh, selectedWeek, lang)}
@@ -6470,7 +6528,7 @@ export default function StaffPortal({
         onAddEmployee={handleAddNewEmployeeProfile}
         onSelectEmployeeId={(id) => setLoggedInStaffId(id)}
         allEmployeesCount={employees.length}
-        defaultDepartment={isKitchenMode ? 'keuken' : 'zaal'}
+        defaultDepartment={isEffectiveKitchenPortal ? 'keuken' : 'zaal'}
       />
 
       {/* Automatisch Herinneringsbericht & Visueel Alarm Modal (shifts < 24u) */}
@@ -6650,32 +6708,38 @@ export default function StaffPortal({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveSubTab('keuken');
-                  setShowStaffMobileMoreSheet(false);
-                  setSuccessMsg(null);
-                }}
-                className={`col-span-2 p-3.5 rounded-2xl border-2 text-left flex items-center justify-between gap-2.5 cursor-pointer ${
-                  activeSubTab === 'keuken'
-                    ? 'bg-amber-50 border-amber-400 text-amber-950'
-                    : 'bg-amber-50/40 border-amber-200 text-slate-800'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <ChefHat size={18} className="text-amber-600 shrink-0" />
-                  <div>
-                    <div className="text-xs font-black uppercase">🍳 {t('Keuken Planning & Updates', 'Kitchen Schedule & Updates')}</div>
-                    <div className="text-[10px] text-slate-500">{t('Enkel keukendiensten, open shifts & berichten', 'Kitchen shifts, open shifts & notices only')}</div>
+              {canViewKitchen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubTab('keuken');
+                    setShowStaffMobileMoreSheet(false);
+                    setSuccessMsg(null);
+                  }}
+                  className={`col-span-2 p-3.5 rounded-2xl border-2 text-left flex items-center justify-between gap-2.5 cursor-pointer ${
+                    activeSubTab === 'keuken'
+                      ? 'bg-amber-50 border-amber-400 text-amber-950'
+                      : 'bg-amber-50/40 border-amber-200 text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ChefHat size={18} className="text-amber-600 shrink-0" />
+                    <div>
+                      <div className="text-xs font-black uppercase">🍳 {t('Keuken Planning & Updates', 'Kitchen Schedule & Updates')}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {canInteractKitchen
+                          ? t('Enkel keukendiensten, open shifts & berichten', 'Kitchen shifts, open shifts & notices only')
+                          : t('Keukenplanning bekijken (Vaste Zaal)', 'View kitchen schedule (Permanent Floor)')}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                {(kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white shrink-0">
-                    {kitchenOpenShifts.length + unreadKitchenNoticesCount}
-                  </span>
-                )}
-              </button>
+                  {canInteractKitchen && (kitchenOpenShifts.length + unreadKitchenNoticesCount) > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white shrink-0">
+                      {kitchenOpenShifts.length + unreadKitchenNoticesCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"

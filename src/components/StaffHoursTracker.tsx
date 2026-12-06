@@ -36,6 +36,7 @@ import {
   getEffectiveDayWorkedHours,
   resolveShiftClockTimes
 } from '../utils/workedHoursUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 interface StaffHoursTrackerProps {
   currentEmployee: Employee;
@@ -345,7 +346,8 @@ export default function StaffHoursTracker({
         lines.push(`• ${dayInfo.dayNameFull} ${dayInfo.shortDate}: ${entry.actualStartTime} - ${entry.actualEndTime}${pauzeTxt} = ${dayRes.hours}u [Opgegeven]`);
       } else if (dayRes.source === 'scheduled') {
         const s = dayRes.scheduledShifts[0];
-        lines.push(`• ${dayInfo.dayNameFull} ${dayInfo.shortDate}: ${s.startTime} - ${s.endTime} = ${dayRes.hours}u [Volgens planning]`);
+        const schedLabel = formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', s.department || currentEmployee.department || 'zaal');
+        lines.push(`• ${dayInfo.dayNameFull} ${dayInfo.shortDate}: ${schedLabel}${dayRes.hours > 0 ? ` = ${dayRes.hours}u` : ''} [Volgens planning]`);
       }
     });
 
@@ -735,7 +737,7 @@ export default function StaffHoursTracker({
                           return (
                             <div key={shift.id} className="space-y-1">
                               <div className="flex items-center justify-between text-[11px] font-bold text-slate-800">
-                                <span>{shift.startTime} - {shift.endTime}</span>
+                                <span>{formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || currentEmployee.department || 'zaal')}</span>
                                 <span className="text-[9px] uppercase text-slate-500">
                                   {shift.department === 'keuken' ? 'Keuken' : 'Zaal'}
                                 </span>

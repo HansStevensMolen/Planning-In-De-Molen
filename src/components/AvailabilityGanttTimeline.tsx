@@ -50,6 +50,7 @@ import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeA
 import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
 import { getSluitOptionLabel } from '../utils/availabilityTimeOptions';
 import { sortEmployeesByDayAvailability, deduplicateEmployees, canEmployeeWorkSluitOrHulpsluit } from '../utils/employeeSortUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 export interface AvailabilityGanttTimelineProps {
   shifts: Shift[];
@@ -150,14 +151,17 @@ export default function AvailabilityGanttTimeline({
       else startStr = '16:00';
     }
 
-    // End time resolution
-    let endStr = dayAvail?.endTime || getSluitOptionLabel(dayIdx, selectedWeek === 99);
-    if (isMinorStudent(emp)) {
+    // End time resolution (kitchen has no endTime stored/shown, use 23:00 visually for Gantt timeline bar)
+    const isKitchenEmp = emp.department === 'keuken';
+    let endStr = isKitchenEmp ? '' : (dayAvail?.endTime || getSluitOptionLabel(dayIdx, selectedWeek === 99));
+    if (!isKitchenEmp && isMinorStudent(emp)) {
       endStr = '23:00'; // Belgian law: no minor work past 23:00
     }
 
     const startDec = timeStringToDecimalHours(startStr, false, dayIdx, dayAvail?.notes, selectedWeek);
-    let endDec = timeStringToDecimalHours(endStr, true, dayIdx, dayAvail?.notes, selectedWeek);
+    let endDec = isKitchenEmp
+      ? 23.0
+      : timeStringToDecimalHours(endStr, true, dayIdx, dayAvail?.notes, selectedWeek);
     if (isMinorStudent(emp) && endDec > 23.0) {
       endDec = 23.0;
     }
@@ -241,7 +245,7 @@ export default function AvailabilityGanttTimeline({
             statuut: e.statuut,
             department: e.department,
             isScheduled: isSched,
-            shiftTimes: s ? `${s.startTime}-${s.endTime}` : null
+            shiftTimes: s ? formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', s.department || e.department || 'zaal') : null
           };
         })
       };
@@ -313,6 +317,7 @@ export default function AvailabilityGanttTimeline({
 
   // Handler: Direct quick 1-click draft shift creation
   const handleQuickAdd = (emp: Employee, dayIdx: number, defaultStart: string, defaultEnd: string) => {
+    const resolvedEnd = emp.department === 'keuken' ? '' : defaultEnd;
     if (onQuickCreateShift) {
       onQuickCreateShift({
         employeeId: emp.id,
@@ -320,7 +325,7 @@ export default function AvailabilityGanttTimeline({
         weekNumber: selectedWeek,
         department: emp.department || 'zaal',
         startTime: defaultStart,
-        endTime: defaultEnd,
+        endTime: resolvedEnd,
         status: 'draft',
         acknowledged: false,
         role: emp.department === 'keuken' ? 'Keuken' : 'Zaal'
@@ -332,7 +337,7 @@ export default function AvailabilityGanttTimeline({
         weekNumber: selectedWeek,
         department: emp.department || 'zaal',
         startTime: defaultStart,
-        endTime: defaultEnd,
+        endTime: resolvedEnd,
         status: 'draft',
         acknowledged: false,
         role: emp.department === 'keuken' ? 'Keuken' : 'Zaal'
@@ -842,7 +847,7 @@ export default function AvailabilityGanttTimeline({
                                     weekNumber: selectedWeek,
                                     department: emp.department || 'zaal',
                                     startTime: windowInfo.startStr,
-                                    endTime: windowInfo.endStr,
+                                    endTime: emp.department === 'keuken' ? '' : windowInfo.endStr,
                                     status: 'draft',
                                     acknowledged: false,
                                     role: emp.department === 'keuken' ? 'Keuken' : 'Zaal'
@@ -850,7 +855,7 @@ export default function AvailabilityGanttTimeline({
                                 }
                               }}
                               className="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 active:scale-95 text-white font-black text-[10.5px] uppercase tracking-tight rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer shrink-0"
-                              title={`Plan direct een dienst in voor ${emp.name} (${windowInfo.startStr} - ${windowInfo.endStr})`}
+                              title={`Plan direct een dienst in voor ${emp.name} (${formatShiftRangeDisplay(windowInfo.startStr, windowInfo.endStr, 'nl', emp.department || 'zaal')})`}
                             >
                               <Plus size={13} className="stroke-[3]" />
                               <span>Plan In</span>
@@ -869,7 +874,7 @@ export default function AvailabilityGanttTimeline({
                           </p>
                         ) : (
                           <p className="text-[10px] text-slate-500 font-medium truncate">
-                            Vrij: {windowInfo.startStr} - {windowInfo.endStr}
+                            Vrij: {formatShiftRangeDisplay(windowInfo.startStr, windowInfo.endStr, 'nl', emp.department || 'zaal')}
                           </p>
                         )}
                       </div>
@@ -899,7 +904,7 @@ export default function AvailabilityGanttTimeline({
                                   weekNumber: selectedWeek,
                                   department: emp.department || 'zaal',
                                   startTime: windowInfo.startStr,
-                                  endTime: windowInfo.endStr,
+                                  endTime: emp.department === 'keuken' ? '' : windowInfo.endStr,
                                   status: 'draft',
                                   acknowledged: false,
                                   role: emp.department === 'keuken' ? 'Keuken' : 'Zaal'
@@ -915,12 +920,12 @@ export default function AvailabilityGanttTimeline({
                                 ? 'bg-amber-50/50 border-amber-200/60 opacity-60'
                                 : 'bg-gradient-to-r from-amber-100/90 to-orange-100/90 border-2 border-dashed border-amber-400 hover:border-orange-500 hover:bg-amber-100 hover:shadow-sm'
                             }`}
-                            title={`Beschikbaar: ${windowInfo.startStr} tot ${windowInfo.endStr} • Klik om direct een shift in te plannen voor ${emp.name}`}
+                            title={`Beschikbaar: ${formatShiftRangeDisplay(windowInfo.startStr, windowInfo.endStr, 'nl', emp.department || 'zaal')} • Klik om direct een shift in te plannen voor ${emp.name}`}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
                               <Sparkles size={12} className="text-amber-700 shrink-0" />
                               <span className="text-[10px] font-black text-amber-950 truncate">
-                                Beschikbaar: {windowInfo.startStr} - {windowInfo.endStr}
+                                Beschikbaar: {formatShiftRangeDisplay(windowInfo.startStr, windowInfo.endStr, 'nl', emp.department || 'zaal')}
                               </span>
                             </div>
 
@@ -935,19 +940,23 @@ export default function AvailabilityGanttTimeline({
                         {/* 2. Scheduled Shift Bars on top (Foreground) */}
                         {windowInfo.empDayShifts.map((shift) => {
                           const sStart = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
-                          const sEnd = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                          const isKeuken = (shift.department || emp.department) === 'keuken';
+                          const sEnd = isKeuken && !shift.endTime
+                            ? 23.0
+                            : timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
 
                           const clampedStart = Math.max(TIMELINE_START, sStart);
                           const clampedEnd = Math.min(TIMELINE_END, sEnd);
                           const durationHours = Math.max(0.5, clampedEnd - clampedStart);
+                          const actualDuration = calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
 
                           const leftPct = ((clampedStart - TIMELINE_START) / TOTAL_HOURS) * 100;
                           const widthPct = Math.max(2.5, (durationHours / TOTAL_HOURS) * 100);
 
                           const isDraft = shift.status === 'draft';
-                          const isKeuken = shift.department === 'keuken';
                           const endLower = (shift.endTime || '').toLowerCase();
-                          const isSluit = endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit');
+                          const isSluit = !isKeuken && (endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit'));
+                          const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || emp.department || 'zaal');
 
                           return (
                             <div
@@ -967,7 +976,7 @@ export default function AvailabilityGanttTimeline({
                                   ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-white hover:brightness-105'
                                   : 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:brightness-105'
                               }`}
-                              title={`Ingeplande Dienst: ${shift.startTime} - ${shift.endTime} (${durationHours}u) • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')}${isDraft ? ' [CONCEPT]' : ''} • Klik om te bewerken`}
+                              title={`Ingeplande Dienst: ${shiftTimeText}${actualDuration > 0 ? ` (${actualDuration}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')}${isDraft ? ' [CONCEPT]' : ''} • Klik om te bewerken`}
                             >
                               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                                 {isKeuken ? (
@@ -976,7 +985,7 @@ export default function AvailabilityGanttTimeline({
                                   <UtensilsCrossed size={12} className="shrink-0 opacity-80" />
                                 )}
                                 <span className="text-[11px] font-black truncate leading-none">
-                                  {shift.startTime} - {shift.endTime}
+                                  {shiftTimeText}
                                 </span>
                               </div>
 

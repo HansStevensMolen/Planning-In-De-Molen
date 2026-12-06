@@ -1,6 +1,7 @@
 import { Notice, Shift, Employee, Department } from '../types';
 import { getShareableAppUrl, cleanBelgianPhoneNumber } from './notificationUtils';
 import { getWeekMeta, getDayDateInfo, isSpecialDaysWeek } from './weekUtils';
+import { formatShiftRangeDisplay } from './i18n';
 
 const SETTINGS_KEY_GROUP_LINK = 'in_de_molen_whatsapp_group_link';
 const SETTINGS_KEY_MESSENGER_LINK = 'in_de_molen_messenger_link';
@@ -147,8 +148,10 @@ export function generateScheduleUpdateWhatsAppText(params: {
             const emp = employees.find(e => e.id === s.employeeId);
             const name = emp ? emp.name : 'Staff member';
             const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
-            const deptLabel = (s.department || emp?.department) === 'keuken' ? '🍳 Kitchen' : '🍽️ Floor';
-            msg += `  • ${name}${roleBadge}: ${s.startTime} - ${s.endTime} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
+            const deptKey = (s.department || emp?.department || 'zaal') as Department;
+            const deptLabel = deptKey === 'keuken' ? '🍳 Kitchen' : '🍽️ Floor';
+            const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, 'en', deptKey);
+            msg += `  • ${name}${roleBadge}: ${timeRange} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
           });
           msg += `\n`;
         }
@@ -207,8 +210,10 @@ export function generateScheduleUpdateWhatsAppText(params: {
           const emp = employees.find(e => e.id === s.employeeId);
           const name = emp ? emp.name : 'Medewerker';
           const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
-          const deptLabel = (s.department || emp?.department) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal';
-          msg += `  • ${name}${roleBadge}: ${s.startTime} - ${s.endTime} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
+          const deptKey = (s.department || emp?.department || 'zaal') as Department;
+          const deptLabel = deptKey === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal';
+          const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', deptKey);
+          msg += `  • ${name}${roleBadge}: ${timeRange} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
         });
         msg += `\n`;
       }
@@ -338,6 +343,9 @@ export function generateShiftModificationWhatsAppText(params: {
     ? `${dayName} ${dateStr}`
     : dayName;
 
+  const isKitchenMod = department.toLowerCase().includes('keuken') || department.toLowerCase().includes('kitchen') || !endTime;
+  const formattedHours = formatShiftRangeDisplay(startTime, endTime, lang, isKitchenMod ? 'keuken' : 'zaal');
+
   if (lang === 'en') {
     const weekHeading = isSpecial ? 'SPECIAL DAYS' : `WEEK ${weekNumber}`;
     const weekLabel = isSpecial ? 'Special Days' : `Week ${weekNumber}`;
@@ -347,14 +355,14 @@ export function generateShiftModificationWhatsAppText(params: {
     msg += `══════════════════════════\n\n`;
     msg += `Hi ${employeeName},\n\n`;
     if (changeType === 'verwijderd') {
-      msg += `Your confirmed shift on *${dateDisplay}* (${startTime} - ${endTime}, ${department}) for *${weekLabel}* has been *${reasonNote || 'cancelled / removed'}* by the manager.\n\n`;
+      msg += `Your confirmed shift on *${dateDisplay}* (${formattedHours}, ${department}) for *${weekLabel}* has been *${reasonNote || 'cancelled / removed'}* by the manager.\n\n`;
     } else {
       msg += `Your confirmed shift for *${weekLabel}* has been *${changeEn.toLowerCase()}* by the manager:\n`;
       if (previousSummary) {
         msg += `• *Previously:* ${previousSummary}\n`;
       }
       msg += `• *New day:* ${dateDisplay}\n`;
-      msg += `• *New hours:* ${startTime} to ${endTime}\n`;
+      msg += `• *New hours:* ${formattedHours}\n`;
       msg += `• *Department:* ${department}\n\n`;
       msg += `⚠️ _Please review this updated shift and confirm it as 'Seen' in the portal._\n\n`;
     }
@@ -373,14 +381,14 @@ export function generateShiftModificationWhatsAppText(params: {
   msg += `Beste ${employeeName},\n\n`;
 
   if (changeType === 'verwijderd') {
-    msg += `Je bevestigde dienst op *${dateDisplay}* (${startTime} - ${endTime}, ${department}) voor *${weekLabel}* is *${reasonNote || 'geannuleerd / verwijderd'}* door de beheerder.\n\n`;
+    msg += `Je bevestigde dienst op *${dateDisplay}* (${formattedHours}, ${department}) voor *${weekLabel}* is *${reasonNote || 'geannuleerd / verwijderd'}* door de beheerder.\n\n`;
   } else {
     msg += `Je bevestigde dienst voor *${weekLabel}* is *${changeType}* door de beheerder:\n`;
     if (previousSummary) {
       msg += `• *Voorheen:* ${previousSummary}\n`;
     }
     msg += `• *Nieuwe dag:* ${dateDisplay}\n`;
-    msg += `• *Nieuwe uren:* ${startTime} tot ${endTime}\n`;
+    msg += `• *Nieuwe uren:* ${formattedHours}\n`;
     msg += `• *Afdeling:* ${department}\n\n`;
     msg += `⚠️ _Gelieve deze gewijzigde dienst opnieuw te bekijken en als 'Gezien' te bevestigen in het portaal._\n\n`;
   }

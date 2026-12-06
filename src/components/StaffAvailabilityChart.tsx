@@ -39,6 +39,7 @@ import {
   getEffectiveEmployeeAvailability,
   getDayDateInfo
 } from '../utils/weekUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 const DAYS_SHORT = ['Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za', 'Zo'];
 const DAYS_FULL = [
@@ -125,7 +126,9 @@ export default function StaffAvailabilityChart({
             emp,
             status: 'available',
             notes: dayAvail.notes,
-            time: dayAvail.startTime && dayAvail.endTime ? `${dayAvail.startTime} - ${dayAvail.endTime}` : undefined,
+            time: dayAvail.startTime
+              ? formatShiftRangeDisplay(dayAvail.startTime, dayAvail.endTime || (emp.department === 'keuken' ? '' : 'Sluit'), 'nl', emp.department || 'zaal')
+              : undefined,
             source: effective.source === 'recurring' ? 'recurring' : 'weekly'
           });
         } else if (dayAvail.status === 'preferred') {
@@ -133,7 +136,9 @@ export default function StaffAvailabilityChart({
             emp,
             status: 'preferred',
             notes: dayAvail.notes,
-            time: dayAvail.startTime && dayAvail.endTime ? `${dayAvail.startTime} - ${dayAvail.endTime}` : undefined,
+            time: dayAvail.startTime
+              ? formatShiftRangeDisplay(dayAvail.startTime, dayAvail.endTime || (emp.department === 'keuken' ? '' : 'Sluit'), 'nl', emp.department || 'zaal')
+              : undefined,
             source: effective.source === 'recurring' ? 'recurring' : 'weekly'
           });
         } else if (dayAvail.status === 'unavailable') {
@@ -867,7 +872,7 @@ export default function StaffAvailabilityChart({
                               </span>
                             </div>
                             <span className="text-[10px] font-bold text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                              {s.startTime} - {s.endTime}
+                              {formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', s.department || assignedEmp?.department || 'zaal')}
                             </span>
                           </div>
                         );

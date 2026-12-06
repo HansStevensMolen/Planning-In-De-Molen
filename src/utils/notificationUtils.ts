@@ -9,7 +9,7 @@ import {
 } from './weekUtils';
 import { getShiftTimingDetails, timeStringToDecimalHours } from './employeeAgeUtils';
 import { parseStartTimeToMinutes } from './employeeSortUtils';
-import { AppLanguage, formatShiftTimeDisplay, getDayName, getDeptLabel, getLocalizedDayDateInfo } from './i18n';
+import { AppLanguage, formatShiftRangeDisplay, getDayName, getDeptLabel, getLocalizedDayDateInfo } from './i18n';
 
 const DAYS_OF_WEEK = ['Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag'];
 
@@ -141,15 +141,12 @@ export function generateIcsCalendarContent(
     const timing = getShiftTimingDetails({ ...shift, weekNumber: shift.weekNumber ?? weekNumber }, lang);
     const deptKey = (shift.department || employee.department || 'zaal') as Department;
     const dept = getDeptLabel(deptKey, lang, false);
-    const sTime = formatShiftTimeDisplay(shift.startTime, lang);
-    const eTime = formatShiftTimeDisplay(shift.endTime, lang);
-    const summary = isEn
-      ? `Shift In De Molen (${dept}) - ${sTime} to ${eTime}`
-      : `Shift In De Molen (${dept}) - ${sTime} tot ${eTime}`;
+    const timeRange = formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, deptKey);
+    const summary = `Shift In De Molen (${dept}) - ${timeRange}`;
     const timingNote = timing.badgeLabel ? ` [${timing.badgeLabel}]` : '';
     const description = isEn
-      ? `Work shift at Eet-staminée In De Molen\\nDepartment: ${dept}\\nHours: ${sTime} - ${eTime}${timingNote}\\nNotes: ${shift.notes || 'None'}\\nPlease arrive 10 minutes early.`
-      : `Werkdienst bij Eet-staminée In De Molen\\nAfdeling: ${dept}\\nUren: ${sTime} - ${eTime}${timingNote}\\nOpmerkingen: ${shift.notes || 'Geen'}\\nGelieve 10 minuten vooraf aanwezig te zijn.`;
+      ? `Work shift at Eet-staminée In De Molen\\nDepartment: ${dept}\\nHours: ${timeRange}${timingNote}\\nNotes: ${shift.notes || 'None'}\\nPlease arrive 10 minutes early.`
+      : `Werkdienst bij Eet-staminée In De Molen\\nAfdeling: ${dept}\\nUren: ${timeRange}${timingNote}\\nOpmerkingen: ${shift.notes || 'Geen'}\\nGelieve 10 minuten vooraf aanwezig te zijn.`;
 
     ics.push(
       'BEGIN:VEVENT',
@@ -261,15 +258,15 @@ export function generateGoogleCalendarUrl(employee: Employee, shift: Shift, week
   const isEn = lang === 'en';
 
   const timing = getShiftTimingDetails({ ...shift, weekNumber: shift.weekNumber ?? weekNumber }, lang);
-  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, false);
-  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
-  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
-  const text = encodeURIComponent(`${isEn ? 'Shift' : 'Werkdienst'} In De Molen (${dept}) ${sTime}-${eTime}`);
+  const deptKey = (shift.department || employee.department || 'zaal') as Department;
+  const dept = getDeptLabel(deptKey, lang, false);
+  const timeRange = formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, deptKey);
+  const text = encodeURIComponent(`${isEn ? 'Shift' : 'Werkdienst'} In De Molen (${dept}) ${timeRange}`);
   const timingNote = timing.badgeLabel ? `\n• Details: ${timing.badgeLabel}` : '';
   const details = encodeURIComponent(
     isEn
-      ? `Hi ${employee.name},\n\nYou are scheduled for a shift at Eet-staminée In De Molen:\n• Department: ${dept}\n• Hours: ${sTime} to ${eTime}${timingNote}\n${shift.notes ? `• Notes: ${shift.notes}\n` : ''}\nPlease arrive 10 minutes early.`
-      : `Beste ${employee.name},\n\nJe bent ingepland voor een shift bij Eet-staminée In De Molen:\n• Afdeling: ${dept}\n• Uren: ${sTime} tot ${eTime}${timingNote}\n${shift.notes ? `• Opmerking: ${shift.notes}\n` : ''}\nGelieve 10 minuten vooraf aanwezig te zijn.`
+      ? `Hi ${employee.name},\n\nYou are scheduled for a shift at Eet-staminée In De Molen:\n• Department: ${dept}\n• Hours: ${timeRange}${timingNote}\n${shift.notes ? `• Notes: ${shift.notes}\n` : ''}\nPlease arrive 10 minutes early.`
+      : `Beste ${employee.name},\n\nJe bent ingepland voor een shift bij Eet-staminée In De Molen:\n• Afdeling: ${dept}\n• Uren: ${timeRange}${timingNote}\n${shift.notes ? `• Opmerking: ${shift.notes}\n` : ''}\nGelieve 10 minuten vooraf aanwezig te zijn.`
   );
   const location = encodeURIComponent('Eet-staminée In De Molen');
 
@@ -294,14 +291,14 @@ export function generateOutlookWebUrl(employee: Employee, shift: Shift, weekNumb
   const endDt = formatIsoNoZ(endDate);
   const isEn = lang === 'en';
 
-  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, false);
-  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
-  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const deptKey = (shift.department || employee.department || 'zaal') as Department;
+  const dept = getDeptLabel(deptKey, lang, false);
+  const timeRange = formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, deptKey);
   const subject = encodeURIComponent(`${isEn ? 'Shift' : 'Werkdienst'} In De Molen (${dept})`);
   const body = encodeURIComponent(
     isEn
-      ? `Hi ${employee.name},\nYou are scheduled for the shift ${sTime} - ${eTime} (${dept}) at Eet-staminée In De Molen.\n${shift.notes ? 'Notes: ' + shift.notes : ''}\n\nKind regards,\nHans`
-      : `Beste ${employee.name},\nJe bent ingepland voor de dienst ${sTime} - ${eTime} (${dept}) bij Eet-staminée In De Molen.\n${shift.notes ? 'Opmerking: ' + shift.notes : ''}\n\nMet vriendelijke groeten,\nHans`
+      ? `Hi ${employee.name},\nYou are scheduled for the shift ${timeRange} (${dept}) at Eet-staminée In De Molen.\n${shift.notes ? 'Notes: ' + shift.notes : ''}\n\nKind regards,\nHans`
+      : `Beste ${employee.name},\nJe bent ingepland voor de dienst ${timeRange} (${dept}) bij Eet-staminée In De Molen.\n${shift.notes ? 'Opmerking: ' + shift.notes : ''}\n\nMet vriendelijke groeten,\nHans`
   );
   const location = encodeURIComponent('Eet-staminée In De Molen');
 
@@ -377,10 +374,10 @@ export function generateWhatsAppMessageText(
       const dayName = getDayName(dayIdx, lang);
       const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, lang);
       const dayTitle = isSpecialDaysWeek(weekNumber) ? dateInfo.formattedWithDay : `${dayName} ${dateInfo.shortDate}`;
-      const shiftDept = getDeptLabel((s.department || employee.department || 'zaal') as Department, lang, true);
-      const sTime = formatShiftTimeDisplay(s.startTime, lang);
-      const eTime = formatShiftTimeDisplay(s.endTime, lang);
-      message += `• *${dayTitle}*: ${sTime} - ${eTime} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
+      const deptKey = (s.department || employee.department || 'zaal') as Department;
+      const shiftDept = getDeptLabel(deptKey, lang, true);
+      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
+      message += `• *${dayTitle}*: ${timeRange} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
     });
     message += isEn
       ? `\n*Total:* ${empShifts.length} ${empShifts.length === 1 ? 'shift' : 'shifts'}\n\n`
@@ -469,10 +466,10 @@ export function generateTeamWhatsAppSummary(
         const emp = employees.find(e => e.id === s.employeeId);
         const name = emp ? emp.name : (isEn ? 'Staff' : 'Medewerker');
         const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
-        const deptTag = getDeptLabel((s.department || emp?.department || 'zaal') as Department, lang, false);
-        const sTime = formatShiftTimeDisplay(s.startTime, lang);
-        const eTime = formatShiftTimeDisplay(s.endTime, lang);
-        message += `  • ${name}${roleBadge}: ${sTime} - ${eTime} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
+        const deptKey = (s.department || emp?.department || 'zaal') as Department;
+        const deptTag = getDeptLabel(deptKey, lang, false);
+        const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
+        message += `  • ${name}${roleBadge}: ${timeRange} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
       });
       message += `\n`;
     }
@@ -522,10 +519,10 @@ export function generateMailtoUrl(
     empShifts.forEach(s => {
       const dayIdx = Number(s.day);
       const dayName = getDayName(dayIdx, lang);
-      const shiftDept = getDeptLabel((s.department || employee.department || 'zaal') as Department, lang, false);
-      const sTime = formatShiftTimeDisplay(s.startTime, lang);
-      const eTime = formatShiftTimeDisplay(s.endTime, lang);
-      body += `• ${dayName}: ${sTime} - ${eTime} (${shiftDept})${s.notes ? ' [' + s.notes + ']' : ''}\n`;
+      const deptKey = (s.department || employee.department || 'zaal') as Department;
+      const shiftDept = getDeptLabel(deptKey, lang, false);
+      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
+      body += `• ${dayName}: ${timeRange} (${shiftDept})${s.notes ? ' [' + s.notes + ']' : ''}\n`;
     });
     body += isEn
       ? `\nTotal: ${empShifts.length} ${empShifts.length === 1 ? 'shift' : 'shifts'}\n\n`

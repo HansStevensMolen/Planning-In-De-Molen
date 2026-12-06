@@ -7,6 +7,7 @@ import {
   getWeekOrderWeight,
   isSpecialDaysWeek
 } from '../utils/weekUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 import { 
   Sparkles, 
   X, 
@@ -197,7 +198,7 @@ export default function OpenShiftPopUpModal({
 
                     <div className="flex items-center gap-2 text-xs font-black text-amber-950">
                       <Clock size={13} className="text-amber-600 shrink-0" />
-                      <span>{sh.startTime} - {sh.endTime}</span>
+                      <span>{formatShiftRangeDisplay(sh.startTime, sh.endTime, 'nl', sh.department || currentEmployee.department || 'zaal')}</span>
                       {sh.notes && (
                         <span className="text-[11px] text-slate-600 font-semibold italic truncate">
                           • "{sh.notes}"

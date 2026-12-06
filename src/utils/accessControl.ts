@@ -1,0 +1,132 @@
+import { Department, Employee, Shift } from '../types';
+import { AppMode } from './i18n';
+
+/**
+ * Resolves an employee's canonical department ('zaal' | 'keuken').
+ */
+export function getEmployeeDepartment(employee?: Pick<Employee, 'department'> | null): Department {
+  return employee?.department === 'keuken' ? 'keuken' : 'zaal';
+}
+
+/**
+ * Resolves a shift's canonical department ('zaal' | 'keuken'),
+ * falling back to the assigned employee's department and defaulting to 'zaal'.
+ */
+export function getShiftDepartment(shift: Shift, employees: Employee[] = []): Department {
+  if (shift.department === 'keuken' || shift.department === 'zaal') {
+    return shift.department;
+  }
+  if (shift.employeeId && shift.employeeId !== 'open_shift') {
+    const emp = employees.find((e) => e.id === shift.employeeId);
+    if (emp?.department === 'keuken' || emp?.department === 'zaal') {
+      return emp.department;
+    }
+  }
+  return 'zaal';
+}
+
+export function isManagerRole(employee?: Pick<Employee, 'role'> | null): boolean {
+  return employee?.role === 'beheerder';
+}
+
+/**
+ * Permanent ('Vast') employee from the Zaal (front of house) department.
+ */
+export function isPermanentZaalEmployee(
+  employee?: Pick<Employee, 'department' | 'statuut' | 'role'> | null
+): boolean {
+  if (!employee || isManagerRole(employee)) return false;
+  return getEmployeeDepartment(employee) === 'zaal' && employee.statuut === 'Vast';
+}
+
+/**
+ * Whether an employee may view/access the Zaal portal section.
+ * Kitchen staff may NEVER view the Zaal section.
+ */
+export function canViewZaalSection(
+  employee?: Pick<Employee, 'department' | 'role'> | null
+): boolean {
+  if (!employee) return true;
+  if (isManagerRole(employee)) return true;
+  return getEmployeeDepartment(employee) === 'zaal';
+}
+
+/**
+ * Whether an employee may view the Keuken planning (kitchen schedule).
+ * Allowed for:
+ * - Managers ('beheerder')
+ * - Kitchen staff (department === 'keuken')
+ * - Permanent Zaal staff (department === 'zaal' && statuut === 'Vast')
+ */
+export function canViewKitchenPlanning(
+  employee?: Pick<Employee, 'department' | 'statuut' | 'role'> | null
+): boolean {
+  if (!employee) return false;
+  if (isManagerRole(employee)) return true;
+  if (getEmployeeDepartment(employee) === 'keuken') return true;
+  return isPermanentZaalEmployee(employee);
+}
+
+/**
+ * Whether an employee may actively work/claim shifts inside the Kitchen section
+ * (false for Permanent Zaal staff, who have read-only access to the kitchen schedule).
+ */
+export function canInteractWithKitchenSection(
+  employee?: Pick<Employee, 'department' | 'role'> | null
+): boolean {
+  if (!employee) return false;
+  if (isManagerRole(employee)) return true;
+  return getEmployeeDepartment(employee) === 'keuken';
+}
+
+/**
+ * Determines which employees may appear and sign in on StaffLogin for a given portal mode.
+ * - 'keuken' login: only kitchen employees
+ * - 'zaal' login: only zaal employees (kitchen staff are excluded)
+ */
+export function canAppearInStaffLoginForMode(
+  employee: Pick<Employee, 'department' | 'active' | 'role'>,
+  mode: AppMode
+): boolean {
+  if (employee.active === false) return false;
+  const dept = getEmployeeDepartment(employee);
+  if (mode === 'keuken') {
+    return dept === 'keuken';
+  }
+  return dept === 'zaal';
+}
+
+/**
+ * Determines whether a currently logged-in staff member may remain authenticated
+ * in the requested portal mode.
+ */
+export function isEmployeeAllowedInPortalMode(
+  employee: Pick<Employee, 'department' | 'statuut' | 'role'> | null | undefined,
+  mode: AppMode
+): boolean {
+  if (!employee) return true;
+  if (isManagerRole(employee)) return true;
+  if (mode === 'keuken') {
+    return canViewKitchenPlanning(employee);
+  }
+  return canViewZaalSection(employee);
+}
+
+/**
+ * Returns the forced portal mode for a logged-in non-manager staff member if they are
+ * currently in a portal mode they are not allowed to access.
+ */
+export function getEnforcedAppModeForStaff(
+  employee: Pick<Employee, 'department' | 'statuut' | 'role'> | null | undefined,
+  currentMode: AppMode
+): AppMode {
+  if (!employee || isManagerRole(employee)) return currentMode;
+  const dept = getEmployeeDepartment(employee);
+  if (dept === 'keuken') {
+    return 'keuken';
+  }
+  if (currentMode === 'keuken' && !isPermanentZaalEmployee(employee)) {
+    return 'zaal';
+  }
+  return currentMode;
+}

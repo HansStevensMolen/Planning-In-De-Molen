@@ -241,6 +241,7 @@ export function calculateShiftDurationHours(
   notes?: string,
   weekNumber?: number
 ): number {
+  if (!endTime || !endTime.trim()) return 0;
   const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
   let end = timeStringToDecimalHours(endTime, true, day, notes, weekNumber);
 
@@ -299,7 +300,7 @@ export function validateMinorShift(
   lang: 'nl' | 'en' = 'nl'
 ): MinorShiftValidationResult {
   const startTime = shift?.startTime || '16u00';
-  const endTime = shift?.endTime || '23u00';
+  const endTime = shift?.endTime || '';
   const day = shift?.day !== undefined ? shift.day : 0;
   const shiftHours = calculateShiftDurationHours(startTime, endTime, day, shift?.notes, shift?.weekNumber);
 

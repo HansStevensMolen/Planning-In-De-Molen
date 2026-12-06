@@ -106,8 +106,14 @@ import {
   generateFreedShiftNotices 
 } from './utils/freedShiftNotificationUtils';
 import { useLanguage } from './contexts/LanguageContext';
-import { getDayName, getDeptLabel, getLocalizedDayDateInfo } from './utils/i18n';
+import { formatShiftRangeDisplay, getDayName, getDeptLabel, getLocalizedDayDateInfo } from './utils/i18n';
 import { isKitchenRelatedNotice, resolveNoticeDepartment, pruneExpiredNotices } from './utils/noticeUtils';
+import {
+  canViewKitchenPlanning,
+  canViewZaalSection,
+  getEmployeeDepartment,
+  isManagerRole
+} from './utils/accessControl';
 
 const DAYS_OF_WEEK = [
   'Maandag',
@@ -366,6 +372,20 @@ export default function App() {
       return null;
     }
   });
+
+  const currentLoggedInStaff = activeTab === 'personeel' && activeStaffEmployeeId
+    ? employees.find(e => e.id === activeStaffEmployeeId) || null
+    : null;
+  const canSwitchToZaalMode = !currentLoggedInStaff || canViewZaalSection(currentLoggedInStaff);
+  const canSwitchToKeukenMode = !currentLoggedInStaff || canViewKitchenPlanning(currentLoggedInStaff);
+
+  // Kitchen staff may never view the Zaal section when in Staff Portal
+  useEffect(() => {
+    if (activeTab !== 'personeel' || !currentLoggedInStaff || isManagerRole(currentLoggedInStaff)) return;
+    if (getEmployeeDepartment(currentLoggedInStaff) === 'keuken' && appMode !== 'keuken') {
+      setAppMode('keuken');
+    }
+  }, [activeTab, currentLoggedInStaff, appMode, setAppMode]);
 
   // Cloud Archive Full Restore States
   const [isRestoringArchive, setIsRestoringArchive] = useState<boolean>(false);
@@ -1062,10 +1082,13 @@ export default function App() {
     setShifts(nextShifts);
     saveShiftsToCloud(nextShifts);
     
-    const empName = employees.find(e => e.id === shiftData.employeeId)?.name || 'Onbekend';
+    const empObj = employees.find(e => e.id === shiftData.employeeId);
+    const empName = empObj?.name || 'Onbekend';
+    const shiftDept = shiftData.department || empObj?.department || 'zaal';
+    const shiftRange = formatShiftRangeDisplay(shiftData.startTime, shiftData.endTime, 'nl', shiftDept);
     addLog(
       shToLogTitle(shiftData.status),
-      `${empName} ingepland op ${DAYS_OF_WEEK[shiftData.day]} (${shiftData.startTime} - ${shiftData.endTime}) [Week ${newShift.weekNumber}]`
+      `${empName} ingepland op ${DAYS_OF_WEEK[shiftData.day]} (${shiftRange}) [Week ${newShift.weekNumber}]`
     );
   };
 
@@ -1111,15 +1134,18 @@ export default function App() {
     const newDayInfo = getDayDateInfo(weekNum, finalShift.day);
     const newDayName = isSpecialDaysWeek(weekNum) ? newDayInfo.formattedWithDay : DAYS_OF_WEEK[finalShift.day];
 
+    const finalDept = finalShift.department || empObj?.department || 'zaal';
+    const finalRange = formatShiftRangeDisplay(finalShift.startTime, finalShift.endTime, 'nl', finalDept);
+
     addLog(
       'Dienst bijgewerkt',
-      `Planning aangepast voor ${empName} op ${newDayName} (${finalShift.startTime} - ${finalShift.endTime}) [${weekLabel}]`
+      `Planning aangepast voor ${empName} op ${newDayName} (${finalRange}) [${weekLabel}]`
     );
 
     // Stuur personeel een direct bericht/notificatie als hun shift gewijzigd werd
     // BELANGRIJK: Alleen als de shift reeds GEPUBLICEERD was (concept/draft shiften waren immers nooit definitief voor personeel)
     if (finalShift.status === 'published' && hasShiftChange) {
-      const deptLabel = finalShift.department === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
+      const deptLabel = finalDept === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
       const dateStrPart = isSpecialDaysWeek(weekNum) ? '' : ` (${newDayInfo.shortDate})`;
 
       let newNoticesList = [...notices];
@@ -1128,10 +1154,10 @@ export default function App() {
         const changeNotice: Notice = {
           id: `notice_shift_change_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           title: `🔄 Shift Gewijzigd door Beheerder: ${newDayName}${dateStrPart} (${weekLabel})`,
-          content: `Beste ${empName}, je dienst in ${weekLabel} is gewijzigd door beheerder Hans Stevens naar ${newDayName}${dateStrPart} van ${finalShift.startTime} tot ${finalShift.endTime} (${deptLabel}). Gelieve dit te controleren in je personeelsrooster en opnieuw te bevestigen als 'Gezien'.`,
+          content: `Beste ${empName}, je dienst in ${weekLabel} is gewijzigd door beheerder Hans Stevens naar ${newDayName}${dateStrPart} (${finalRange}, ${deptLabel}). Gelieve dit te controleren in je personeelsrooster en opnieuw te bevestigen als 'Gezien'.`,
           date: new Date().toISOString().split('T')[0],
           category: 'wijziging',
-          department: finalShift.department || empObj?.department || 'zaal',
+          department: finalDept,
           author: 'Hans Stevens (Beheerder)',
           targetEmployeeId: finalShift.employeeId,
           shiftId: finalShift.id,
@@ -1148,13 +1174,15 @@ export default function App() {
         const prevDayInfo = getDayDateInfo(prevWeekNum, prevShift.day);
         const prevWeekLabel = isSpecialDaysWeek(prevWeekNum) ? 'Speciale dagen' : `Week ${prevWeekNum}`;
         const prevDayName = isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : `${DAYS_OF_WEEK[prevShift.day]} (${prevDayInfo.shortDate})`;
+        const prevDept = prevShift.department || prevEmpObj?.department || 'zaal';
+        const prevRange = formatShiftRangeDisplay(prevShift.startTime, prevShift.endTime, 'nl', prevDept);
         const reassignedNotice: Notice = {
           id: `notice_shift_reassigned_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           title: `ℹ️ Shift Overgedragen: ${prevDayName} (${prevWeekLabel})`,
-          content: `Beste ${prevEmpName}, je eerdere dienst op ${prevDayName} (${prevShift.startTime} - ${prevShift.endTime}) in ${prevWeekLabel} is door de beheerder ${finalShift.employeeId === 'open_shift' ? 'opengesteld als open dienst' : `overgedragen aan ${empName}`}. Je bent hiervoor niet meer ingeroosterd.`,
+          content: `Beste ${prevEmpName}, je eerdere dienst op ${prevDayName} (${prevRange}) in ${prevWeekLabel} is door de beheerder ${finalShift.employeeId === 'open_shift' ? 'opengesteld als open dienst' : `overgedragen aan ${empName}`}. Je bent hiervoor niet meer ingeroosterd.`,
           date: new Date().toISOString().split('T')[0],
           category: 'wijziging',
-          department: prevShift.department || prevEmpObj?.department || 'zaal',
+          department: prevDept,
           author: 'Hans Stevens (Beheerder)',
           targetEmployeeId: prevShift.employeeId,
           readBy: [],
@@ -1213,8 +1241,11 @@ export default function App() {
         const prevDayName = prevShift
           ? (isSpecialDaysWeek(prevWeekNum) ? prevDayInfo.formattedWithDay : getDayName(prevShift.day, lang))
           : getDayName(finalShift.day, lang);
+        const prevRangeLoc = prevShift
+          ? formatShiftRangeDisplay(prevShift.startTime, prevShift.endTime, lang, prevShift.department || empObj.department || 'zaal')
+          : '';
         const previousSummary = prevShift
-          ? `${prevDayName}${isSpecialDaysWeek(prevWeekNum) ? '' : ` ${prevDayInfo.shortDate}`} (${prevShift.startTime} - ${prevShift.endTime})`
+          ? `${prevDayName}${isSpecialDaysWeek(prevWeekNum) ? '' : ` ${prevDayInfo.shortDate}`} (${prevRangeLoc})`
           : undefined;
         const newDeptLabel = getDeptLabel(finalShift.department || empObj.department || 'zaal', lang, true);
         const locNewDayInfo = getLocalizedDayDateInfo(weekNum, finalShift.day, lang);
@@ -1316,6 +1347,10 @@ export default function App() {
     const dateStrPart = isSpecialDaysWeek(weekNum) ? '' : ` (${dayInfo.shortDate})`;
     const deptLabel = (target.department || targetEmp?.department || 'zaal') === 'keuken' ? 'Keuken 🍳' : 'Zaal 🍽️';
 
+    const targetDept = target.department || targetEmp?.department || 'zaal';
+    const targetRangeNl = formatShiftRangeDisplay(target.startTime, target.endTime, 'nl', targetDept);
+    const targetRangeLoc = formatShiftRangeDisplay(target.startTime, target.endTime, lang, targetDept);
+
     addLog('Dienst verwijderd', `Dienst van ${empName} op ${dayName}${dateStrPart} gecancelled [${weekLabel}]`);
 
     // Stuur personeel een direct bericht/notificatie als hun shift geannuleerd werd
@@ -1323,10 +1358,10 @@ export default function App() {
       const cancelNotice: Notice = {
         id: `notice_shift_cancel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         title: `❌ Shift Geannuleerd: ${dayName}${dateStrPart} (${weekLabel})`,
-        content: `Beste ${empName}, je ingeplande dienst op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}, ${deptLabel}) voor ${weekLabel} is geannuleerd/verwijderd uit het rooster door de beheerder.`,
+        content: `Beste ${empName}, je ingeplande dienst op ${dayName}${dateStrPart} (${targetRangeNl}, ${deptLabel}) voor ${weekLabel} is geannuleerd/verwijderd uit het rooster door de beheerder.`,
         date: new Date().toISOString().split('T')[0],
         category: 'wijziging',
-        department: target.department || targetEmp?.department || 'zaal',
+        department: targetDept,
         author: 'Hans Stevens (Beheerder)',
         targetEmployeeId: target.employeeId,
         readBy: [],
@@ -1341,7 +1376,7 @@ export default function App() {
     if (target.acknowledged && targetEmp && target.employeeId !== 'open_shift') {
       const locDayInfo = getLocalizedDayDateInfo(weekNum, target.day, lang);
       const locDayName = isSpecialDaysWeek(weekNum) ? locDayInfo.formattedWithDay : getDayName(target.day, lang);
-      const locDeptLabel = getDeptLabel(target.department || targetEmp.department || 'zaal', lang, true);
+      const locDeptLabel = getDeptLabel(targetDept, lang, true);
       setAutoWhatsAppModalData({
         isOpen: true,
         type: 'shift_change',
@@ -1350,8 +1385,8 @@ export default function App() {
         targetPhone: targetEmp.phone,
         title: t(`WhatsApp naar ${targetEmp.name}: Bevestigde shift verwijderd`, `WhatsApp to ${targetEmp.name}: Confirmed shift removed`),
         subtitle: t(
-          `De bevestigde dienst van ${targetEmp.name} op ${dayName}${dateStrPart} (${target.startTime} - ${target.endTime}) is verwijderd. Stuur dit persoonlijke WhatsApp-bericht direct naar ${targetEmp.name}:`,
-          `${targetEmp.name}'s confirmed shift on ${locDayName} (${target.startTime} - ${target.endTime}) was removed. Send this personal WhatsApp message directly to ${targetEmp.name}:`
+          `De bevestigde dienst van ${targetEmp.name} op ${dayName}${dateStrPart} (${targetRangeNl}) is verwijderd. Stuur dit persoonlijke WhatsApp-bericht direct naar ${targetEmp.name}:`,
+          `${targetEmp.name}'s confirmed shift on ${locDayName} (${targetRangeLoc}) was removed. Send this personal WhatsApp message directly to ${targetEmp.name}:`
         ),
         defaultMessage: generateShiftModificationWhatsAppText({
           employeeName: targetEmp.name,
@@ -2137,9 +2172,11 @@ export default function App() {
       setShifts(nextShifts);
       saveShiftsToCloud(nextShifts);
 
+      const swapDept = targetShift.department || newOwner?.department || oldOwner?.department || 'zaal';
+      const swapRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', swapDept);
       const actionTitle = req.isOpenShift ? 'Openstaande Dienst Toegewezen' : 'Ruilverzoek Goedgekeurd';
       const logDetail = req.isOpenShift
-        ? `Openstaande dienst op ${DAYS_OF_WEEK[targetShift.day]} (${targetShift.startTime} - ${targetShift.endTime}) toegewezen aan ${newOwner?.name}`
+        ? `Openstaande dienst op ${DAYS_OF_WEEK[targetShift.day]} (${swapRange}) toegewezen aan ${newOwner?.name}`
         : `Dienst op ${DAYS_OF_WEEK[targetShift.day]} verplaatst van ${oldOwner?.name} naar ${newOwner?.name}`;
 
       addLog(actionTitle, logDetail);
@@ -2149,8 +2186,8 @@ export default function App() {
         id: `notice_swap_${Date.now()}`,
         title: req.isOpenShift ? `🎉 Openstaande dienst ingevuld!` : `🔄 Roosterupdate: Goedgekeurde dienstruil!`,
         content: req.isOpenShift
-          ? `De openstaande dienst op ${DAYS_OF_WEEK[targetShift.day]} (${targetShift.startTime} - ${targetShift.endTime}) is succesvol toegewezen aan ${newOwner?.name}. Bedankt voor het inspringen!`
-          : `De beheerder heeft ingestemd met de ruil. De dienst op ${DAYS_OF_WEEK[targetShift.day]} van ${targetShift.startTime} tot ${targetShift.endTime} is overgedragen van ${oldOwner?.name} naar ${newOwner?.name}.`,
+          ? `De openstaande dienst op ${DAYS_OF_WEEK[targetShift.day]} (${swapRange}) is succesvol toegewezen aan ${newOwner?.name}. Bedankt voor het inspringen!`
+          : `De beheerder heeft ingestemd met de ruil. De dienst op ${DAYS_OF_WEEK[targetShift.day]} (${swapRange}) is overgedragen van ${oldOwner?.name} naar ${newOwner?.name}.`,
         date: new Date().toISOString().split('T')[0],
         category: 'wijziging',
         department: targetShift.department || newOwner?.department || oldOwner?.department || 'zaal',
@@ -2194,10 +2231,11 @@ export default function App() {
     // 3. Post notice on board
     const dayName = DAYS_OF_WEEK[targetShift.day];
     const deptName = targetShift.department === 'keuken' ? 'Keuken' : 'Zaal';
+    const openRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', targetShift.department || 'zaal');
     const notice: Notice = {
       id: `notice_open_${Date.now()}`,
-      title: `📢 Openstaande dienst beschikbaar: ${dayName} (${targetShift.startTime} - ${targetShift.endTime})`,
-      content: `Er is een openstaande ${deptName}-dienst aangemeld op ${dayName} (${targetShift.startTime} - ${targetShift.endTime}). Geïnteresseerde medewerkers kunnen zich nu intekenen via het Ruilbord in hun portaal!`,
+      title: `📢 Openstaande dienst beschikbaar: ${dayName} (${openRange})`,
+      content: `Er is een openstaande ${deptName}-dienst aangemeld op ${dayName} (${openRange}). Geïnteresseerde medewerkers kunnen zich nu intekenen via het Ruilbord in hun portaal!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
       department: targetShift.department || 'zaal',
@@ -2213,7 +2251,7 @@ export default function App() {
     setNotices(nextNotices);
     saveNoticesToCloud(nextNotices);
 
-    addLog('Dienst Opengesteld', `Dienst op ${dayName} (${targetShift.startTime} - ${targetShift.endTime}) opengesteld voor intekening (${availableStaff.length} beschikbare medewerkers genotificeerd)`);
+    addLog('Dienst Opengesteld', `Dienst op ${dayName} (${openRange}) opengesteld voor intekening (${availableStaff.length} beschikbare medewerkers genotificeerd)`);
   };
 
   // Action: Manager creates an open shift directly on the schedule and publishes to swap board
@@ -2246,10 +2284,11 @@ export default function App() {
 
     const dayName = DAYS_OF_WEEK[newShift.day];
     const deptName = newShift.department === 'keuken' ? 'Keuken' : 'Zaal';
+    const newOpenRange = formatShiftRangeDisplay(newShift.startTime, newShift.endTime, 'nl', newShift.department || 'zaal');
     const notice: Notice = {
       id: `notice_open_${Date.now()}`,
-      title: `📢 Openstaande dienst beschikbaar: ${dayName} (${newShift.startTime} - ${newShift.endTime})`,
-      content: `Er is een openstaande ${deptName}-dienst aangemaakt voor ${dayName} (${newShift.startTime} - ${newShift.endTime}) [Week ${newShift.weekNumber}]. Geïnteresseerde medewerkers kunnen zich nu direct intekenen via het Ruilbord in hun portaal!`,
+      title: `📢 Openstaande dienst beschikbaar: ${dayName} (${newOpenRange})`,
+      content: `Er is een openstaande ${deptName}-dienst aangemaakt voor ${dayName} (${newOpenRange}) [Week ${newShift.weekNumber}]. Geïnteresseerde medewerkers kunnen zich nu direct intekenen via het Ruilbord in hun portaal!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
       department: newShift.department || 'zaal',
@@ -2265,7 +2304,7 @@ export default function App() {
     setNotices(nextNotices);
     saveNoticesToCloud(nextNotices);
 
-    addLog('Openstaande dienst aangemaakt', `Openstaande dienst op ${dayName} (${newShift.startTime} - ${newShift.endTime}) opengesteld voor intekening [Week ${newShift.weekNumber}] (${availableStaff.length} beschikbare medewerkers genotificeerd)`);
+    addLog('Openstaande dienst aangemaakt', `Openstaande dienst op ${dayName} (${newOpenRange}) opengesteld voor intekening [Week ${newShift.weekNumber}] (${availableStaff.length} beschikbare medewerkers genotificeerd)`);
   };
 
   // Action: Employee signs up as candidate for an open shift
@@ -2337,17 +2376,18 @@ export default function App() {
 
     const dayName = DAYS_OF_WEEK[targetShift.day];
     const deptName = targetShift.department === 'keuken' ? 'Keuken' : 'Zaal';
+    const claimRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', targetShift.department || emp.department || 'zaal');
 
     addLog(
       'Zelf Ingevuld op Open Dienst',
-      `${emp.name} heeft zichzelf ingeroosterd op ${dayName} (${targetShift.startTime} - ${targetShift.endTime}) [${deptName}]`
+      `${emp.name} heeft zichzelf ingeroosterd op ${dayName} (${claimRange}) [${deptName}]`
     );
 
     // Automatic Notice Board announcement to celebrate and keep everyone in sync
     const claimNotice: Notice = {
       id: `notice_claimed_${Date.now()}`,
       title: `🎉 Open dienst ingevuld door ${emp.name}!`,
-      content: `${emp.name} heeft zich zojuist ingeschreven op de openstaande ${deptName}-dienst voor ${dayName} (${targetShift.startTime} - ${targetShift.endTime}). Bedankt voor het inspringen!`,
+      content: `${emp.name} heeft zich zojuist ingeschreven op de openstaande ${deptName}-dienst voor ${dayName} (${claimRange}). Bedankt voor het inspringen!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
       department: targetShift.department || emp.department || 'zaal',
@@ -2440,26 +2480,49 @@ export default function App() {
               <button
                 type="button"
                 id="btn-mode-zaal"
-                onClick={() => setAppMode('zaal')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap cursor-pointer ${
-                  appMode === 'zaal'
-                    ? 'bg-white text-orange-700 shadow-xs border border-orange-200'
-                    : 'text-slate-600 hover:text-slate-900'
+                disabled={!canSwitchToZaalMode}
+                onClick={() => {
+                  if (canSwitchToZaalMode) setAppMode('zaal');
+                }}
+                title={
+                  !canSwitchToZaalMode
+                    ? t('Enkel toegankelijk voor zaalpersoneel', 'Only accessible for floor staff')
+                    : t('Ga naar Zaal gedeelte', 'Switch to Floor section')
+                }
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap ${
+                  !canSwitchToZaalMode
+                    ? 'opacity-45 cursor-not-allowed text-slate-400'
+                    : appMode === 'zaal'
+                      ? 'bg-white text-orange-700 shadow-xs border border-orange-200 cursor-pointer'
+                      : 'text-slate-600 hover:text-slate-900 cursor-pointer'
                 }`}
               >
-                🍽️ {t('Zaal', 'Floor')}
+                🍽️ {t('Zaal', 'Floor')} {!canSwitchToZaalMode ? '🔒' : ''}
               </button>
               <button
                 type="button"
                 id="btn-mode-keuken"
-                onClick={() => setAppMode('keuken')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap cursor-pointer ${
-                  appMode === 'keuken'
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                disabled={!canSwitchToKeukenMode}
+                onClick={() => {
+                  if (canSwitchToKeukenMode) setAppMode('keuken');
+                }}
+                title={
+                  !canSwitchToKeukenMode
+                    ? t(
+                        'Enkel toegankelijk voor keukenpersoneel en vaste medewerkers uit de zaal',
+                        'Only accessible for kitchen staff and permanent floor staff'
+                      )
+                    : t('Ga naar Keuken planning', 'Switch to Kitchen schedule')
+                }
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] font-black uppercase transition-all tracking-tight whitespace-nowrap ${
+                  !canSwitchToKeukenMode
+                    ? 'opacity-45 cursor-not-allowed text-slate-400'
+                    : appMode === 'keuken'
+                      ? 'bg-amber-600 text-white shadow-xs cursor-pointer'
+                      : 'text-slate-600 hover:text-slate-900 cursor-pointer'
                 }`}
               >
-                🍳 {t('Keuken', 'Kitchen')}
+                🍳 {t('Keuken', 'Kitchen')} {!canSwitchToKeukenMode ? '🔒' : ''}
               </button>
             </div>
 
@@ -2992,7 +3055,14 @@ export default function App() {
             const visibleForStaff = scopedBannerPool.filter(n => {
               if (n.targetEmployeeId && n.targetEmployeeId !== activeStaffEmployee.id) return false;
               if (n.readBy?.includes(activeStaffEmployee.id) || n.dismissedBy?.includes(activeStaffEmployee.id)) return false;
-              if (activeStaffEmployee.department === 'keuken' && resolveNoticeDepartment(n, shifts, employees) === 'zaal') return false;
+              if (!isManagerRole(activeStaffEmployee)) {
+                if (getEmployeeDepartment(activeStaffEmployee) === 'keuken') {
+                  return isKitchenRelatedNotice(n, shifts, employees);
+                }
+                if (resolveNoticeDepartment(n, shifts, employees) === 'keuken') {
+                  return false;
+                }
+              }
               return true;
             });
             const personalFirst = visibleForStaff.find(n => n.targetEmployeeId === activeStaffEmployee.id);

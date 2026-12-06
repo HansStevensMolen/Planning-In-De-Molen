@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Employee, Shift } from '../types';
 import { DAYS_FULL_NL, getDayDateInfo, getWeekMeta } from '../utils/weekUtils';
+import { formatShiftRangeDisplay } from '../utils/i18n';
 
 export interface ShiftReminderModalProps {
   isOpen: boolean;
@@ -164,7 +165,7 @@ export default function ShiftReminderModal({
 
                     <div className="text-xs text-slate-500 flex items-center gap-2">
                       <span className="font-bold text-slate-700">{DAYS_FULL_NL[shift.day]} ({dayDate.shortDate}):</span>
-                      <span>{shift.startTime} – {shift.endTime}</span>
+                      <span>{formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || emp?.department || 'zaal')}</span>
                     </div>
 
                     {shift.lastReminderSentAt && (

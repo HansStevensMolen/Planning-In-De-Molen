@@ -218,6 +218,40 @@ export function formatShiftTimeDisplay(timeStr: string | undefined, lang: AppLan
   return res;
 }
 
+/**
+ * Formats a shift or availability time range.
+ * For 'keuken' (kitchen staff), end time is not applicable so only the start option is displayed
+ * (e.g. 'De hele dag', 'Vanaf 12u00', 'Vanaf 14u00', 'Vanaf 16u00', 'Vanaf 18u00').
+ */
+export function formatShiftRangeDisplay(
+  startTime: string | undefined,
+  endTime: string | undefined,
+  lang: AppLanguage = 'nl',
+  department?: string
+): string {
+  const isEn = lang === 'en';
+  if (department === 'keuken') {
+    const raw = (startTime || '').trim();
+    const lower = raw.toLowerCase();
+    if (!raw || lower.startsWith('open') || lower === 'de hele dag' || lower === 'hele dag' || lower === 'the whole day' || lower === 'whole day') {
+      return isEn ? 'The whole day' : 'De hele dag';
+    }
+    if (lower === '12u00' || lower === '12:00' || lower === 'vanaf 12u00') return isEn ? 'From 12:00' : 'Vanaf 12u00';
+    if (lower === '14u00' || lower === '14:00' || lower === 'vanaf 14u00') return isEn ? 'From 2:00 PM' : 'Vanaf 14u00';
+    if (lower === '16u00' || lower === '16:00' || lower === 'vanaf 16u00') return isEn ? 'From 4:00 PM' : 'Vanaf 16u00';
+    if (lower === '18u00' || lower === '18:00' || lower === 'vanaf 18u00') return isEn ? 'From 6:00 PM' : 'Vanaf 18u00';
+    const disp = formatShiftTimeDisplay(raw, lang);
+    if (lower.startsWith('vanaf ') || lower.startsWith('from ')) return disp;
+    return isEn ? `From ${disp}` : `Vanaf ${disp}`;
+  }
+
+  const s = formatShiftTimeDisplay(startTime, lang);
+  const e = formatShiftTimeDisplay(endTime, lang);
+  if (!e) return s;
+  if (!s) return e;
+  return `${s} - ${e}`;
+}
+
 export function getLocalizedDayDateInfo(
   weekNumber: number,
   dayIndex: number,

@@ -1,5 +1,6 @@
 import { Employee, Shift, EmployeeAvailability } from '../types';
 import { getEffectiveEmployeeAvailability } from './weekUtils';
+import { formatShiftRangeDisplay } from './i18n';
 
 export interface ContinuityMatch {
   employeeId: string;
@@ -51,10 +52,11 @@ export function getContinuityInfo(
 
   const isAlreadyScheduledThisWeek = Boolean(alreadyScheduledShift);
 
+  const dept = employee.department || previousShift.department || 'zaal';
   const currentAvailabilityHours = dayAvail && (dayAvail.startTime || dayAvail.endTime)
-    ? `${dayAvail.startTime || 'Open'} - ${dayAvail.endTime || 'Sluit'}`
+    ? formatShiftRangeDisplay(dayAvail.startTime || 'Open', dayAvail.endTime || 'Sluit', 'nl', dept)
     : employee.statuut === 'Vast'
-      ? `${previousShift.startTime} - ${previousShift.endTime}`
+      ? formatShiftRangeDisplay(previousShift.startTime, previousShift.endTime, 'nl', dept)
       : undefined;
 
   return {

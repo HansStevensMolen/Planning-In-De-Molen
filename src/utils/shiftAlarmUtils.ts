@@ -1,6 +1,6 @@
 import { Shift, Employee, Department } from '../types';
 import { Shift24HourAlert } from '../components/StaffPortal';
-import { AppLanguage, formatShiftTimeDisplay, getDeptLabel } from './i18n';
+import { AppLanguage, formatShiftRangeDisplay, formatShiftTimeDisplay, getDeptLabel } from './i18n';
 
 export type PushNotificationStatus = 'default' | 'granted' | 'denied' | 'unsupported';
 
@@ -108,9 +108,9 @@ export function sendShiftReminderNotification(
   }
 
   const shift = shiftAlert.shift;
-  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, true);
-  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
-  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const deptKey = (shift.department || employee.department || 'zaal') as Department;
+  const dept = getDeptLabel(deptKey, lang, true);
+  const timeRange = formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, deptKey);
   const isEn = lang === 'en';
 
   try {
@@ -118,8 +118,8 @@ export function sendShiftReminderNotification(
       isEn ? '🚨 Shift Reminder: Not confirmed yet!' : '🚨 Dienst Herinnering: Nog niet bevestigd!',
       {
         body: isEn
-          ? `Hi ${employee.name}, your shift on ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}) is NOT confirmed as 'Seen' yet. Please confirm now!`
-          : `Beste ${employee.name}, je dienst op ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}) staat nog NIET op 'Gezien'. Bevestig direct!`,
+          ? `Hi ${employee.name}, your shift on ${shiftAlert.dayLabel} (${timeRange}, ${dept}) is NOT confirmed as 'Seen' yet. Please confirm now!`
+          : `Beste ${employee.name}, je dienst op ${shiftAlert.dayLabel} (${timeRange}, ${dept}) staat nog NIET op 'Gezien'. Bevestig direct!`,
         icon: '/favicon.ico',
         tag: `unconfirmed-shift-${shift.id}`,
         requireInteraction: true
@@ -152,9 +152,9 @@ export function sendUpcomingShiftNotification(
   }
 
   const shift = shiftAlert.shift;
-  const dept = getDeptLabel((shift.department || employee.department || 'zaal') as Department, lang, true);
-  const sTime = formatShiftTimeDisplay(shift.startTime, lang);
-  const eTime = formatShiftTimeDisplay(shift.endTime, lang);
+  const deptKey = (shift.department || employee.department || 'zaal') as Department;
+  const dept = getDeptLabel(deptKey, lang, true);
+  const timeRange = formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, deptKey);
   const isEn = lang === 'en';
   const ackText = isEn
     ? (shift.acknowledged ? 'Shift is confirmed.' : 'Please mark as seen in the portal!')
@@ -167,8 +167,8 @@ export function sendUpcomingShiftNotification(
 
     const notification = new Notification(title, {
       body: isEn
-        ? `Hi ${employee.name}, reminder for your shift on ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`
-        : `Beste ${employee.name}, herinnering voor je shift op ${shiftAlert.dayLabel} (${sTime} - ${eTime}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`,
+        ? `Hi ${employee.name}, reminder for your shift on ${shiftAlert.dayLabel} (${timeRange}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`
+        : `Beste ${employee.name}, herinnering voor je shift op ${shiftAlert.dayLabel} (${timeRange}, ${dept}). ${shiftAlert.timeRemainingText}. ${ackText}`,
       icon: '/favicon.ico',
       tag: `upcoming-shift-24h-${shift.id}`,
       requireInteraction: false
@@ -267,10 +267,10 @@ export function generateAutomatedReminderText(
     return (a.shift.startTime || '').localeCompare(b.shift.startTime || '');
   });
   const shiftLines = sortedAlerts.map(sa => {
-    const dept = getDeptLabel((sa.shift.department || employee.department || 'zaal') as Department, lang, false);
-    const sTime = formatShiftTimeDisplay(sa.shift.startTime, lang);
-    const eTime = formatShiftTimeDisplay(sa.shift.endTime, lang);
-    return `• ${sa.dayLabel} (${sa.formattedDate}): ${sTime} - ${eTime} (${dept}) — ${sa.timeRemainingText}`;
+    const deptKey = (sa.shift.department || employee.department || 'zaal') as Department;
+    const dept = getDeptLabel(deptKey, lang, false);
+    const timeRange = formatShiftRangeDisplay(sa.shift.startTime, sa.shift.endTime, lang, deptKey);
+    return `• ${sa.dayLabel} (${sa.formattedDate}): ${timeRange} (${dept}) — ${sa.timeRemainingText}`;
   }).join('\n');
 
   if (isEn) {
