@@ -100,6 +100,7 @@ import ScheduleGanttTimeline from './ScheduleGanttTimeline';
 import AvailabilityGanttTimeline from './AvailabilityGanttTimeline';
 import ScheduleTemplateModal from './ScheduleTemplateModal';
 import StaffHandbookModal from './StaffHandbookModal';
+import MenuCardModal from './MenuCardModal';
 import StaffWorkedHoursPast4WeeksChart from './StaffWorkedHoursPast4WeeksChart';
 import ManagerDailyWorkedHoursOverview from './ManagerDailyWorkedHoursOverview';
 import ManagerAppTimeTracker, { formatDurationCompact, getLocalDateStr } from './ManagerAppTimeTracker';
@@ -437,6 +438,7 @@ export default function ManagerDashboard({
   const [showTemplateModal, setShowTemplateModal] = useState(false);
   const [showHandbookModal, setShowHandbookModal] = useState(false);
   const [handbookInitialSection, setHandbookInitialSection] = useState('all');
+  const [showMenuModal, setShowMenuModal] = useState(false);
   const [reminderToast, setReminderToast] = useState<{
     shiftId: string;
     employeeName: string;
@@ -2270,6 +2272,15 @@ export default function ManagerDashboard({
                 >
                   <BookOpen size={15} className="text-blue-600" />
                   <span>{t('Praktische Richtlijnen', 'Practical Guidelines')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMenuModal(true)}
+                  className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-50 flex items-center gap-2 font-bold cursor-pointer"
+                >
+                  <UtensilsCrossed size={15} className="text-orange-600" />
+                  <span>{t('Menukaart & Drankenkaart', 'Food & Drinks Menu')}</span>
                 </button>
 
                 <button
@@ -10305,6 +10316,12 @@ export default function ManagerDashboard({
         isOpen={showHandbookModal}
         onClose={() => setShowHandbookModal(false)}
         initialSection={handbookInitialSection}
+      />
+
+      {/* Volledige Menukaart & Drankenkaart Modal */}
+      <MenuCardModal
+        isOpen={showMenuModal}
+        onClose={() => setShowMenuModal(false)}
       />
 
     </div>

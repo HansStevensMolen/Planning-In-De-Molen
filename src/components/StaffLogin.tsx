@@ -40,19 +40,26 @@ export default function StaffLogin({
     return sortedEmployees[0]?.id || '';
   });
 
-  useEffect(() => {
-    if (!sortedEmployees.some(e => e.id === selectedEmployeeId)) {
-      setSelectedEmployeeId(sortedEmployees[0]?.id || '');
-      setPin('');
-      setErrorMsg(null);
-    }
-  }, [effectiveAppMode, sortedEmployees.length]);
-
   const [pin, setPin] = useState<string>('');
   const [showPin, setShowPin] = useState<boolean>(false);
   const [rememberMe, setRememberMe] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  const employeeIdsSignature = sortedEmployees.map(e => e.id).join(',');
+
+  useEffect(() => {
+    if (!sortedEmployees.some(e => e.id === selectedEmployeeId)) {
+      const storageKey = effectiveAppMode === 'keuken' ? 'cafe_last_kitchen_staff_hint_id' : 'cafe_last_staff_hint_id';
+      const lastHint = safeStorage.getItem(storageKey);
+      const nextId = (lastHint && sortedEmployees.some(e => e.id === lastHint))
+        ? lastHint
+        : (sortedEmployees[0]?.id || '');
+      setSelectedEmployeeId(nextId);
+      setPin('');
+      setErrorMsg(null);
+    }
+  }, [effectiveAppMode, employeeIdsSignature, selectedEmployeeId]);
 
   const selectedEmployee = sortedEmployees.find(e => e.id === selectedEmployeeId);
 

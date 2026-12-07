@@ -1172,8 +1172,8 @@ export default function StaffPortal({
       return (a.startTime || '').localeCompare(b.startTime || '');
     });
   const personalWeekHours = React.useMemo(() => {
-    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek, sh.department || currentEmployee.department), 0) * 10) / 10;
-  }, [personalShifts, selectedRosterWeek, currentEmployee.department]);
+    return Math.round(personalShifts.reduce((acc, sh) => acc + calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? selectedRosterWeek, sh.department || currentEmployee?.department), 0) * 10) / 10;
+  }, [personalShifts, selectedRosterWeek, currentEmployee?.department]);
   const unconfirmedShifts = personalShifts.filter(s => !s.acknowledged);
   const otherEmployees = sortEmployeesByFirstName(deduplicateEmployees(scopedColleagues.filter(e => e.id !== activeEmployeeId)));
 
@@ -1212,7 +1212,7 @@ export default function StaffPortal({
         const week = sh.weekNumber || CURRENT_WEEK_NUMBER;
         const { startDate, endDate } = getShiftStartAndEndDates(sh, week);
         const alert24 = getShift24HourDetails(sh, currentTime, lang);
-        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? week, sh.department || currentEmployee.department);
+        const durationHours = calculateShiftDurationHours(sh.startTime, sh.endTime, sh.day, sh.notes, sh.weekNumber ?? week, sh.department || currentEmployee?.department);
         const isPast = endDate.getTime() < currentTime.getTime();
         const isOngoing = startDate.getTime() <= currentTime.getTime() && endDate.getTime() > currentTime.getTime();
         return {
@@ -1233,7 +1233,7 @@ export default function StaffPortal({
       })
       .filter(item => !item.isPast)
       .sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
-  }, [allPersonalPublishedShifts, currentTime, lang, isEn]);
+  }, [allPersonalPublishedShifts, currentTime, lang, isEn, currentEmployee?.department]);
 
   // Berichten & meldingen gericht aan deze medewerker (gewijzigd, geannuleerd of vrijgekomen shift waarvoor men beschikbaar is)
   // Verdwijnt direct zodra het 1 keer bekeken of gesloten is!

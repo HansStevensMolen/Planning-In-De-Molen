@@ -25,27 +25,78 @@ const LanguageContext = createContext<LanguageContextValue>({
   toggleAppMode: () => {}
 });
 
+function parseAppModeFromUrl(): AppMode | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawParam = (params.get('app') || params.get('dept') || params.get('mode') || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+  if (rawParam === 'keuken' || rawParam === 'kitchen') return 'keuken';
+  if (rawParam === 'zaal' || rawParam === 'floor' || rawParam === 'front') return 'zaal';
+
+  const pathname = (window.location.pathname || '').toLowerCase();
+  const hash = (window.location.hash || '').toLowerCase();
+  if (/^\/(keuken|kitchen)(\/|$)/.test(pathname) || hash === '#keuken' || hash === '#kitchen') {
+    return 'keuken';
+  }
+  if (/^\/(zaal|floor)(\/|$)/.test(pathname) || hash === '#zaal' || hash === '#floor') {
+    return 'zaal';
+  }
+  return null;
+}
+
+function parseLangFromUrl(): AppLanguage | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const langParam = (params.get('lang') || '').trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (langParam === 'en' || langParam === 'english') return 'en';
+  if (langParam === 'nl' || langParam === 'dutch') return 'nl';
+  return null;
+}
+
 function detectInitialAppMode(): AppMode {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const appParam = (params.get('app') || params.get('dept') || params.get('mode') || '').toLowerCase();
-    if (appParam === 'keuken' || appParam === 'kitchen') return 'keuken';
-    if (appParam === 'zaal' || appParam === 'floor' || appParam === 'front') return 'zaal';
+  const fromUrl = parseAppModeFromUrl();
+  if (fromUrl) {
+    safeStorage.setItem(APP_MODE_STORAGE_KEY, fromUrl);
+    return fromUrl;
   }
   const saved = safeStorage.getItem(APP_MODE_STORAGE_KEY);
   return saved === 'keuken' ? 'keuken' : 'zaal';
 }
 
 function detectInitialLang(): AppLanguage {
-  if (typeof window !== 'undefined') {
-    const params = new URLSearchParams(window.location.search);
-    const langParam = (params.get('lang') || '').toLowerCase();
-    if (langParam === 'en' || langParam === 'english') return 'en';
-    if (langParam === 'nl' || langParam === 'dutch') return 'nl';
+  const fromUrl = parseLangFromUrl();
+  if (fromUrl) {
+    safeStorage.setItem(LANG_STORAGE_KEY, fromUrl);
+    return fromUrl;
   }
   const saved = safeStorage.getItem(LANG_STORAGE_KEY);
   if (saved === 'en' || saved === 'nl') return saved;
   return 'nl';
+}
+
+function syncAppModeToUrl(mode: AppMode) {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  try {
+    const url = new URL(window.location.href);
+    if (mode === 'keuken') {
+      url.searchParams.set('app', 'keuken');
+    } else {
+      url.searchParams.delete('app');
+      url.searchParams.delete('dept');
+      url.searchParams.delete('mode');
+      if (/^\/(keuken|kitchen)\/?$/i.test(url.pathname)) {
+        url.pathname = '/';
+      }
+      if (url.hash.toLowerCase() === '#keuken' || url.hash.toLowerCase() === '#kitchen') {
+        url.hash = '';
+      }
+    }
+    window.history.replaceState(window.history.state, '', url.toString());
+  } catch {
+    // ignore history API errors in sandboxed iframes
+  }
 }
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
@@ -68,14 +119,38 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const setAppMode = useCallback((next: AppMode) => {
     setAppModeState(next);
     safeStorage.setItem(APP_MODE_STORAGE_KEY, next);
+    syncAppModeToUrl(next);
   }, []);
 
   const toggleAppMode = useCallback(() => {
     setAppModeState(prev => {
       const next: AppMode = prev === 'zaal' ? 'keuken' : 'zaal';
       safeStorage.setItem(APP_MODE_STORAGE_KEY, next);
+      syncAppModeToUrl(next);
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleLocationChange = () => {
+      const urlMode = parseAppModeFromUrl();
+      if (urlMode) {
+        setAppModeState(urlMode);
+        safeStorage.setItem(APP_MODE_STORAGE_KEY, urlMode);
+      }
+      const urlLang = parseLangFromUrl();
+      if (urlLang) {
+        setLangState(urlLang);
+        safeStorage.setItem(LANG_STORAGE_KEY, urlLang);
+      }
+    };
+    window.addEventListener('popstate', handleLocationChange);
+    window.addEventListener('hashchange', handleLocationChange);
+    return () => {
+      window.removeEventListener('popstate', handleLocationChange);
+      window.removeEventListener('hashchange', handleLocationChange);
+    };
   }, []);
 
   useEffect(() => {
