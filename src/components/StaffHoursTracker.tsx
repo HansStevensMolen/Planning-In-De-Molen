@@ -36,6 +36,11 @@ import {
   getEffectiveDayWorkedHours,
   resolveShiftClockTimes
 } from '../utils/workedHoursUtils';
+import {
+  VAST_CONTRACT_WEEKLY_HOURS,
+  HORECA_LEGAL_OVERTIME_YEARLY_QUOTA,
+  HORECA_LEGAL_MAX_WEEKLY_HOURS
+} from '../utils/employeeAgeUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
 
 interface StaffHoursTrackerProps {
@@ -367,8 +372,21 @@ export default function StaffHoursTracker({
   const studentPercentage = Math.min(100, Math.round((yearlyStats.totalYearHours / studentLimit) * 100));
 
   const isVast = currentEmployee.statuut === 'Vast';
-  const contractTargetHours = currentEmployee.contractDaysPerWeek ? currentEmployee.contractDaysPerWeek * 8 : 38;
+  const contractTargetHours = VAST_CONTRACT_WEEKLY_HOURS; // 38u per week vast contract
   const vastDiff = Math.round((weekStats.effectiveTotal - contractTargetHours) * 10) / 10;
+  const weekOvertimeHours = Math.max(0, vastDiff);
+  const yearlyOvertimeUsed = useMemo(() => {
+    if (!isVast) return 0;
+    let totalOt = 0;
+    Object.values(yearlyStats.weekTotals).forEach((wk) => {
+      if (wk.effective > VAST_CONTRACT_WEEKLY_HOURS) {
+        totalOt += wk.effective - VAST_CONTRACT_WEEKLY_HOURS;
+      }
+    });
+    return Math.round(totalOt * 10) / 10;
+  }, [isVast, yearlyStats.weekTotals]);
+  const yearlyOvertimeRemaining = Math.max(0, Math.round((HORECA_LEGAL_OVERTIME_YEARLY_QUOTA - yearlyOvertimeUsed) * 10) / 10);
+  const yearlyOvertimePercentage = Math.min(100, Math.round((yearlyOvertimeUsed / HORECA_LEGAL_OVERTIME_YEARLY_QUOTA) * 100));
 
   return (
     <div className="space-y-5 font-sans text-left animate-in fade-in duration-200">
@@ -624,21 +642,65 @@ export default function StaffHoursTracker({
       )}
 
       {isVast && (
-        <div className="bg-blue-50/60 p-4 rounded-3xl border-2 border-blue-200 text-xs text-blue-950 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Briefcase size={18} className="text-blue-600 shrink-0" />
-            <div>
-              <p className="font-black uppercase tracking-tight">Vast Contract Referentie ({contractTargetHours} uur / week)</p>
-              <p className="text-blue-800 mt-0.5">
-                Effectief totaal deze week: <strong>{weekStats.effectiveTotal} uur</strong>.
-              </p>
+        <div className="bg-blue-50/70 p-5 rounded-3xl border-2 border-blue-200 text-xs text-blue-950 space-y-3 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <span className="p-2 bg-blue-600 text-white rounded-2xl shrink-0 shadow-xs">
+                <Briefcase size={16} />
+              </span>
+              <div>
+                <p className="font-black uppercase tracking-tight">
+                  Vast Contract: {contractTargetHours} uur / week + wettelijk contingent overuren ({HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u / jaar)
+                </p>
+                <p className="text-blue-900 mt-0.5 leading-relaxed">
+                  Deze week: <strong>{weekStats.effectiveTotal}u</strong>{' '}
+                  {weekOvertimeHours > 0 ? (
+                    <>
+                      ({contractTargetHours}u basis + <strong>{weekOvertimeHours}u overuren</strong>
+                      {weekStats.effectiveTotal > HORECA_LEGAL_MAX_WEEKLY_HOURS ? ` • ⚠️ boven wettelijk weekmax ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u` : ''})
+                    </>
+                  ) : vastDiff < 0 ? (
+                    <>(nog <strong>{Math.abs(vastDiff)}u</strong> onder de 38u-basisnorm)</>
+                  ) : (
+                    <>(precies op de 38u-basisnorm)</>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right shrink-0">
+              <span className={`inline-block px-2.5 py-1 rounded-xl text-xs font-black uppercase whitespace-nowrap ${
+                weekStats.effectiveTotal > HORECA_LEGAL_MAX_WEEKLY_HOURS
+                  ? 'bg-rose-100 text-rose-900 border border-rose-300'
+                  : vastDiff >= 0
+                    ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                    : 'bg-amber-100 text-amber-900 border border-amber-300'
+              }`}>
+                {weekOvertimeHours > 0
+                  ? `+${weekOvertimeHours}u overuren`
+                  : vastDiff === 0
+                    ? '✓ 38u op norm'
+                    : `${vastDiff}u t.o.v. 38u`}
+              </span>
+              <div className="text-[11px] font-black text-blue-900 mt-1">
+                Contingent: {yearlyOvertimeUsed}u / {HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u ({yearlyOvertimeRemaining}u over)
+              </div>
             </div>
           </div>
-          <span className={`px-2.5 py-1 rounded-xl text-xs font-black uppercase whitespace-nowrap ${
-            vastDiff >= 0 ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' : 'bg-amber-100 text-amber-900 border border-amber-300'
-          }`}>
-            {vastDiff >= 0 ? `+${vastDiff}u saldo` : `${vastDiff}u saldo`}
-          </span>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-bold text-blue-800">
+              <span>Wettelijk contingent overuren PC 302 Horeca ({HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar • max {HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week)</span>
+              <span>{yearlyOvertimePercentage}% benut</span>
+            </div>
+            <div className="w-full bg-blue-200/80 h-2.5 rounded-full overflow-hidden p-0.5">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  yearlyOvertimePercentage > 85 ? 'bg-rose-500' : yearlyOvertimePercentage > 65 ? 'bg-amber-500' : 'bg-blue-600'
+                }`}
+                style={{ width: `${yearlyOvertimePercentage}%` }}
+              />
+            </div>
+          </div>
         </div>
       )}
 

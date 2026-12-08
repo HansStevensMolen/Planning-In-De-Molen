@@ -462,13 +462,22 @@ export function validateMinorShift(
   return { valid: true, isMinor: true, age, shiftHours };
 }
 
+export const VAST_CONTRACT_WEEKLY_HOURS = 38;
+export const HORECA_LEGAL_OVERTIME_YEARLY_QUOTA = 360; // PC 302 Horeca (met GKS / witte kassa): 360 netto-overuren per jaar
+export const HORECA_LEGAL_MAX_WEEKLY_HOURS = 50; // Wettelijke weekgrens België (incl. overuren)
+export const NON_VAST_MAX_WEEKLY_HOURS = 45;
+
 export interface WeeklyHoursComplianceResult {
   hours: number;
-  isOvertime: boolean; // > 45u
-  isVastUnderhours: boolean; // statuut === 'Vast' && < 42u
-  isVastOptimal: boolean; // statuut === 'Vast' && >= 42u && <= 45u
-  excessHours: number; // hours > 45
-  shortageHours: number; // 42 - hours for Vast
+  contractHours: number; // 38u voor Vast, 0 voor niet-vast
+  maxWeeklyLimit: number; // 50u voor Vast (wettelijke weekgrens incl. overuren), 45u voor niet-vast
+  isOvertime: boolean; // > maxWeeklyLimit (> 50u voor Vast, > 45u voor niet-vast)
+  isVastUnderhours: boolean; // statuut === 'Vast' && < 38u
+  isVastOptimal: boolean; // statuut === 'Vast' && >= 38u && <= 50u
+  isWithinOvertimeQuota: boolean; // statuut === 'Vast' && > 38u && <= 50u
+  overtimeQuotaHours: number; // uren boven 38u voor Vast (telt mee op het wettelijk contingent van 360u/jaar)
+  excessHours: number; // uren boven maxWeeklyLimit
+  shortageHours: number; // 38 - hours voor Vast
   message?: string;
 }
 
@@ -493,9 +502,60 @@ export function calculateEmployeeWeeklyHours(
 }
 
 /**
- * Evaluates weekly hours compliance:
- * 1. Warning when any employee is planned for > 45 hours (to prevent overtime).
- * 2. Warning when a permanent employee ('Vast') does not reach 42 hours per week.
+ * Calculates cumulative planned overtime hours (> 38h/week) across all weeks for a permanent ('Vast') employee
+ * against the Belgian Horeca PC 302 statutory overtime quota (360h/year).
+ */
+export function calculateEmployeeYearlyPlannedOvertime(
+  employeeId: string,
+  shifts: Shift[],
+  fallbackDepartment?: Department
+): { usedHours: number; remainingHours: number; quotaHours: number; percentage: number } {
+  if (!employeeId || employeeId === 'open_shift') {
+    return {
+      usedHours: 0,
+      remainingHours: HORECA_LEGAL_OVERTIME_YEARLY_QUOTA,
+      quotaHours: HORECA_LEGAL_OVERTIME_YEARLY_QUOTA,
+      percentage: 0
+    };
+  }
+  const byWeek = new Map<number, number>();
+  shifts.forEach(s => {
+    if (s.employeeId !== employeeId) return;
+    const wk = s.weekNumber || 26;
+    if (wk <= 0 || wk > 53) return; // negeer speciale-dagen pseudo-week
+    const dur = calculateShiftDurationHours(
+      s.startTime,
+      s.endTime,
+      s.day,
+      s.notes,
+      wk,
+      s.department || fallbackDepartment
+    );
+    byWeek.set(wk, (byWeek.get(wk) || 0) + dur);
+  });
+
+  let used = 0;
+  byWeek.forEach(wkHours => {
+    if (wkHours > VAST_CONTRACT_WEEKLY_HOURS) {
+      used += wkHours - VAST_CONTRACT_WEEKLY_HOURS;
+    }
+  });
+  const usedHours = Math.round(used * 10) / 10;
+  const remainingHours = Math.max(0, Math.round((HORECA_LEGAL_OVERTIME_YEARLY_QUOTA - usedHours) * 10) / 10);
+  const percentage = Math.min(100, Math.round((usedHours / HORECA_LEGAL_OVERTIME_YEARLY_QUOTA) * 100));
+  return {
+    usedHours,
+    remainingHours,
+    quotaHours: HORECA_LEGAL_OVERTIME_YEARLY_QUOTA,
+    percentage
+  };
+}
+
+/**
+ * Evaluates weekly hours compliance (Belgische Horeca PC 302):
+ * 1. Vast personeel: 38u/week basiscontract + wettelijk contingent overuren (360u/jaar, max 50u/week).
+ * 2. Waarschuwing wanneer een vaste kracht onder 38u/week blijft.
+ * 3. Waarschuwing bij overschrijding van de maximale weekgrens (> 50u voor Vast, > 45u voor overige medewerkers).
  */
 export function checkWeeklyHoursCompliance(
   employee: Employee | null | undefined,
@@ -503,33 +563,51 @@ export function checkWeeklyHoursCompliance(
   lang: 'nl' | 'en' = 'nl'
 ): WeeklyHoursComplianceResult {
   const roundedHours = Math.round(weeklyHours * 10) / 10;
-  const isOvertime = roundedHours > 45;
   const isVast = employee?.statuut === 'Vast';
-  const isVastUnderhours = isVast && roundedHours < 42;
-  const isVastOptimal = isVast && roundedHours >= 42 && roundedHours <= 45;
-  const excessHours = isOvertime ? Math.round((roundedHours - 45) * 10) / 10 : 0;
-  const shortageHours = isVastUnderhours ? Math.round((42 - roundedHours) * 10) / 10 : 0;
+  const contractHours = isVast ? VAST_CONTRACT_WEEKLY_HOURS : 0;
+  const maxWeeklyLimit = isVast ? HORECA_LEGAL_MAX_WEEKLY_HOURS : NON_VAST_MAX_WEEKLY_HOURS;
+  const isOvertime = roundedHours > maxWeeklyLimit;
+  const isVastUnderhours = isVast && roundedHours < VAST_CONTRACT_WEEKLY_HOURS;
+  const isVastOptimal = isVast && roundedHours >= VAST_CONTRACT_WEEKLY_HOURS && roundedHours <= HORECA_LEGAL_MAX_WEEKLY_HOURS;
+  const overtimeQuotaHours = isVast && roundedHours > VAST_CONTRACT_WEEKLY_HOURS
+    ? Math.round((roundedHours - VAST_CONTRACT_WEEKLY_HOURS) * 10) / 10
+    : 0;
+  const isWithinOvertimeQuota = isVast && overtimeQuotaHours > 0 && !isOvertime;
+  const excessHours = isOvertime ? Math.round((roundedHours - maxWeeklyLimit) * 10) / 10 : 0;
+  const shortageHours = isVastUnderhours ? Math.round((VAST_CONTRACT_WEEKLY_HOURS - roundedHours) * 10) / 10 : 0;
 
   let message: string | undefined;
   if (isOvertime) {
-    message = lang === 'en'
-      ? `Overtime warning: ${employee?.name || 'Staff member'} has ${roundedHours}h scheduled this week (> 45h limit, +${excessHours}h over).`
-      : `Overwerk waarschuwing: ${employee?.name || 'Medewerker'} heeft al ${roundedHours}u ingepland in deze week (> 45u limiet om overwerk te voorkomen, +${excessHours}u te veel).`;
+    message = isVast
+      ? (lang === 'en'
+          ? `Legal weekly limit warning: ${employee?.name || 'Permanent staff'} has ${roundedHours}h scheduled this week (> ${maxWeeklyLimit}h legal weekly max, +${excessHours}h over).`
+          : `Wettelijke weekgrens overschreden: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland in deze week (> ${maxWeeklyLimit}u wettelijk maximum incl. overuren, +${excessHours}u te veel).`)
+      : (lang === 'en'
+          ? `Overtime warning: ${employee?.name || 'Staff member'} has ${roundedHours}h scheduled this week (> ${maxWeeklyLimit}h limit, +${excessHours}h over).`
+          : `Overwerk waarschuwing: ${employee?.name || 'Medewerker'} heeft al ${roundedHours}u ingepland in deze week (> ${maxWeeklyLimit}u limiet, +${excessHours}u te veel).`);
   } else if (isVastUnderhours) {
     message = lang === 'en'
-      ? `Contract hours warning: ${employee?.name || 'Permanent staff'} has ${roundedHours}h scheduled and is below the 42h/week norm (${shortageHours}h short).`
-      : `Contractnorm waarschuwing: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland en geraakt nog niet aan de contractnorm van 42u per week (tekort van ${shortageHours}u).`;
+      ? `Contract hours warning: ${employee?.name || 'Permanent staff'} has ${roundedHours}h scheduled and is below the ${VAST_CONTRACT_WEEKLY_HOURS}h/week contract norm (${shortageHours}h short).`
+      : `Contractnorm waarschuwing: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland en geraakt nog niet aan het vast contract van ${VAST_CONTRACT_WEEKLY_HOURS}u per week (tekort van ${shortageHours}u).`;
+  } else if (isWithinOvertimeQuota) {
+    message = lang === 'en'
+      ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h statutory overtime, quota ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/year).`
+      : `${employee?.name || 'Vaste medewerker'} zit op ${roundedHours}u (${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u uit het wettelijk contingent overuren van ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar).`;
   } else if (isVastOptimal) {
     message = lang === 'en'
-      ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (within the 42-45h/week norm).`
-      : `${employee?.name || 'Vaste medewerker'} zit met ${roundedHours}u op de contractnorm van 42-45u per week.`;
+      ? `${employee?.name || 'Permanent staff'} is on the ${VAST_CONTRACT_WEEKLY_HOURS}h/week contract norm (${roundedHours}h).`
+      : `${employee?.name || 'Vaste medewerker'} zit met ${roundedHours}u precies op de contractnorm van ${VAST_CONTRACT_WEEKLY_HOURS}u per week.`;
   }
 
   return {
     hours: roundedHours,
+    contractHours,
+    maxWeeklyLimit,
     isOvertime,
     isVastUnderhours,
     isVastOptimal,
+    isWithinOvertimeQuota,
+    overtimeQuotaHours,
     excessHours,
     shortageHours,
     message

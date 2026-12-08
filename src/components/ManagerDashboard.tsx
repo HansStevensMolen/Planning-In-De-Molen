@@ -144,7 +144,12 @@ import {
   isShiftEndingAfter23,
   calculateShiftDurationHours,
   calculateEmployeeWeeklyHours,
+  calculateEmployeeYearlyPlannedOvertime,
   checkWeeklyHoursCompliance,
+  VAST_CONTRACT_WEEKLY_HOURS,
+  HORECA_LEGAL_OVERTIME_YEARLY_QUOTA,
+  HORECA_LEGAL_MAX_WEEKLY_HOURS,
+  NON_VAST_MAX_WEEKLY_HOURS,
   getShiftTimingDetails,
   getOfficialClosingTime,
   getSluitActualEndTime,
@@ -2801,12 +2806,12 @@ export default function ManagerDashboard({
                       {overtimeList.length > 0 && (
                         <div className="bg-white p-2.5 rounded-xl border border-rose-200">
                           <div className="font-black text-rose-800 uppercase text-[11px] mb-1">
-                            ⚠️ {t('Overwerk (>45u)', 'Overtime (>45h)')}: {overtimeList.length} {t('medewerkers', 'staff')}
+                            ⚠️ {t(`Weeklimiet overschreden (>50u vast / >45u overig)`, `Weekly limit exceeded (>50h permanent / >45h other)`)}: {overtimeList.length} {t('medewerkers', 'staff')}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            {overtimeList.map(({ emp, hours, excessHours }) => (
+                            {overtimeList.map(({ emp, hours, excessHours, maxWeeklyLimit }) => (
                               <span key={emp.id} className="text-[11px] bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg text-rose-900 font-bold">
-                                {emp.name}: <strong>{hours}{hoursUnit}</strong> (+{excessHours}{hoursUnit})
+                                {emp.name}: <strong>{hours}{hoursUnit}</strong> / max {maxWeeklyLimit}{hoursUnit} (+{excessHours}{hoursUnit})
                               </span>
                             ))}
                           </div>
@@ -2816,12 +2821,12 @@ export default function ManagerDashboard({
                       {underhoursVastList.length > 0 && (
                         <div className="bg-white p-2.5 rounded-xl border border-amber-200">
                           <div className="font-black text-amber-800 uppercase text-[11px] mb-1">
-                            ⚠️ {t('Vaste krachten onder contractnorm (<42u)', 'Permanent staff below target (<42h)')}: {underhoursVastList.length}
+                            ⚠️ {t(`Vaste krachten onder contractnorm (<${VAST_CONTRACT_WEEKLY_HOURS}u)`, `Permanent staff below contract (<${VAST_CONTRACT_WEEKLY_HOURS}h)`)}: {underhoursVastList.length}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
                             {underhoursVastList.map(({ emp, hours, shortageHours }) => (
                               <span key={emp.id} className="text-[11px] bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg text-amber-900 font-bold">
-                                {emp.name}: <strong>{hours}{hoursUnit}</strong> / 42{hoursUnit} (-{shortageHours}{hoursUnit})
+                                {emp.name}: <strong>{hours}{hoursUnit}</strong> / {VAST_CONTRACT_WEEKLY_HOURS}{hoursUnit} (-{shortageHours}{hoursUnit})
                               </span>
                             ))}
                           </div>
@@ -3670,7 +3675,10 @@ export default function ManagerDashboard({
                     deptEmployees.map((emp) => {
                       const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
                       const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
-                      const { isOvertime, isVastUnderhours, isVastOptimal, excessHours, shortageHours } = compliance;
+                      const { isOvertime, isVastUnderhours, isVastOptimal, isWithinOvertimeQuota, overtimeQuotaHours, maxWeeklyLimit, excessHours, shortageHours } = compliance;
+                      const yearlyOvertimeInfo = emp.statuut === 'Vast'
+                        ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, emp.department)
+                        : null;
                       const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                       return (
@@ -3738,45 +3746,60 @@ export default function ManagerDashboard({
                               </div>
                               {renderKitchenTaskBadges(emp, true)}
 
-                              {/* Visuele Waarschuwing Overwerk (> 45u) */}
+                              {/* Visuele Waarschuwing Weeklimiet overschreden (> 50u voor Vast, > 45u voor overig) */}
                               {isOvertime && (
                                 <div 
                                   className="mt-1 px-1.5 py-0.5 rounded-lg bg-rose-100 text-rose-950 border border-rose-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs animate-pulse"
                                   title={t(
-                                    `⚠️ OVERWERK WAARSCHUWING: ${emp.name} heeft al ${empHours}u ingepland in week ${selectedManagerWeek}! Limiet is 45u (+${excessHours}u).`,
-                                    `⚠️ OVERTIME WARNING: ${emp.name} already has ${empHours}h in week ${selectedManagerWeek}! Limit is 45h (+${excessHours}h).`
+                                    `⚠️ WEEKLIMIET WAARSCHUWING: ${emp.name} heeft ${empHours}u ingepland in week ${selectedManagerWeek}! Limiet is ${maxWeeklyLimit}u (+${excessHours}u).`,
+                                    `⚠️ WEEKLY LIMIT WARNING: ${emp.name} has ${empHours}h scheduled in week ${selectedManagerWeek}! Limit is ${maxWeeklyLimit}h (+${excessHours}h).`
                                   )}
                                 >
                                   <AlertTriangle size={11} className="shrink-0 text-rose-600" />
-                                  <span className="truncate">&gt;45{hoursUnit}: {t('Overwerk!', 'Overtime!')} (+{excessHours}{hoursUnit})</span>
+                                  <span className="truncate">&gt;{maxWeeklyLimit}{hoursUnit}: {t('Over limiet!', 'Over limit!')} (+{excessHours}{hoursUnit})</span>
                                 </div>
                               )}
 
-                              {/* Visuele Waarschuwing Vaste Kracht Onder Contractnorm (< 42u) */}
+                              {/* Visuele Waarschuwing Vaste Kracht Onder Contractnorm (< 38u) */}
                               {isVastUnderhours && (
                                 <div 
                                   className="mt-1 px-1.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs"
                                   title={t(
-                                    `⚠️ CONTRACTNORM WAARSCHUWING: ${emp.name} is een vaste kracht maar geraakt niet aan 42u/week (${empHours}u ingepland, tekort van ${shortageHours}u).`,
-                                    `⚠️ CONTRACT TARGET WARNING: ${emp.name} is permanent staff below 42h/week (${empHours}h scheduled, short by ${shortageHours}h).`
+                                    `⚠️ CONTRACTNORM WAARSCHUWING: ${emp.name} heeft een vast contract (${VAST_CONTRACT_WEEKLY_HOURS}u/week + wettelijk contingent overuren) maar staat op ${empHours}u (tekort van ${shortageHours}u).`,
+                                    `⚠️ CONTRACT WARNING: ${emp.name} has a permanent contract (${VAST_CONTRACT_WEEKLY_HOURS}h/week + legal overtime quota) but is at ${empHours}h (short by ${shortageHours}h).`
                                   )}
                                 >
                                   <CircleAlert size={11} className="shrink-0 text-amber-700" />
-                                  <span className="truncate">&lt;42{hoursUnit}: {t(`Tekort van ${shortageHours}u`, `Short ${shortageHours}h`)}</span>
+                                  <span className="truncate">&lt;{VAST_CONTRACT_WEEKLY_HOURS}{hoursUnit}: {t(`Tekort ${shortageHours}u`, `Short ${shortageHours}h`)}</span>
                                 </div>
                               )}
 
-                              {/* Vaste Kracht Optimaal Bereikt (42u - 45u) */}
+                              {/* Vaste Kracht op Contractnorm (38u) + Wettelijk Contingent Overuren (tot 50u/week, 360u/jaar) */}
                               {isVastOptimal && (
                                 <div 
-                                  className="mt-1 px-1.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-300 flex items-center gap-1 font-bold text-[9.5px]"
-                                  title={t(
-                                    `✓ ${emp.name} zit met ${empHours}u mooi op contractnorm (42-45u/week).`,
-                                    `✓ ${emp.name} is on target with ${empHours}h (42-45h/week).`
-                                  )}
+                                  className={`mt-1 px-1.5 py-0.5 rounded-lg border flex items-center gap-1 font-bold text-[9.5px] ${
+                                    isWithinOvertimeQuota
+                                      ? 'bg-sky-50 text-sky-900 border-sky-300'
+                                      : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                  }`}
+                                  title={
+                                    isWithinOvertimeQuota
+                                      ? t(
+                                          `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u overuren uit wettelijk contingent (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}u/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u gebruikt dit jaar` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar`}, max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).`,
+                                          `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h statutory overtime (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}h/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h used` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr`}, max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}h/wk).`
+                                        )
+                                      : t(
+                                          `✓ ${emp.name} zit met ${empHours}u op het vast contract van ${VAST_CONTRACT_WEEKLY_HOURS}u/week.`,
+                                          `✓ ${emp.name} is on target with ${empHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h/week contract).`
+                                        )
+                                  }
                                 >
-                                  <Check size={10} className="shrink-0 text-emerald-600 stroke-[3]" />
-                                  <span className="truncate">✓ {t('Op norm (42-45u)', 'On target (42-45h)')}</span>
+                                  <Check size={10} className={`shrink-0 stroke-[3] ${isWithinOvertimeQuota ? 'text-sky-600' : 'text-emerald-600'}`} />
+                                  <span className="truncate">
+                                    {isWithinOvertimeQuota
+                                      ? t(`✓ 38u + ${overtimeQuotaHours}u overuren`, `✓ 38h + ${overtimeQuotaHours}h OT`)
+                                      : t('✓ Op norm (38u)', '✓ On target (38h)')}
+                                  </span>
                                 </div>
                               )}
 
@@ -4189,22 +4212,22 @@ export default function ManagerDashboard({
               <span>{t('Nog niet bevestigd', 'Not confirmed yet')}</span>
             </span>
 
-            {/* Overwerk Legenda (> 45u) */}
+            {/* Weeklimiet Legenda (> 50u Vast / > 45u Overig) */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-rose-900 border-l border-orange-200 pl-3">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-rose-100 text-rose-950 border border-rose-300 shadow-2xs">
                 <AlertTriangle size={10} className="text-rose-600" />
-                <span>&gt;45{hoursUnit} {t('Overwerk', 'Overtime')}</span>
+                <span>&gt;{HORECA_LEGAL_MAX_WEEKLY_HOURS}{hoursUnit} / &gt;{NON_VAST_MAX_WEEKLY_HOURS}{hoursUnit}</span>
               </span>
-              <span>{t('Overwerk voorkomen (>45u limiet)', 'Avoid overtime (>45h limit)')}</span>
+              <span>{t(`Boven weeklimiet (Vast max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u • Overig ${NON_VAST_MAX_WEEKLY_HOURS}u)`, `Above weekly max (Perm ${HORECA_LEGAL_MAX_WEEKLY_HOURS}h • Other ${NON_VAST_MAX_WEEKLY_HOURS}h)`)}</span>
             </span>
 
-            {/* Vaste Kracht Onder Norm Legenda (< 42u) */}
+            {/* Vaste Kracht Onder Norm Legenda (< 38u) */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-amber-900 border-l border-orange-200 pl-3">
               <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs">
                 <CircleAlert size={10} className="text-amber-700" />
-                <span>&lt;42{hoursUnit} {t('Vast', 'Fixed')}</span>
+                <span>&lt;{VAST_CONTRACT_WEEKLY_HOURS}{hoursUnit} {t('Vast', 'Fixed')}</span>
               </span>
-              <span>{t('Vaste kracht onder norm (<42u contract)', 'Permanent staff below target (<42h)')}</span>
+              <span>{t(`Vast contract: ${VAST_CONTRACT_WEEKLY_HOURS}u/week + contingent overuren (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/j)`, `Permanent: ${VAST_CONTRACT_WEEKLY_HOURS}h/wk + legal overtime (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr)`)}</span>
             </span>
           </div>
         </div>
@@ -6900,26 +6923,39 @@ export default function ManagerDashboard({
                               {renderExperienceBadge(emp.experience)}
                               {(() => {
                                 const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, scopedShifts, emp.department);
-                                const compliance = checkWeeklyHoursCompliance(emp, empHours);
+                                const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
+                                const yearlyOt = emp.statuut === 'Vast'
+                                  ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, emp.department)
+                                  : null;
                                 if (compliance.isOvertime) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-rose-100 text-rose-950 border border-rose-300" title={`Week ${selectedManagerWeek}: ${empHours}u (>45u limiet)`}>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-rose-100 text-rose-950 border border-rose-300" title={`Week ${selectedManagerWeek}: ${empHours}u (>${compliance.maxWeeklyLimit}u limiet)`}>
                                       <AlertTriangle size={10} className="text-rose-600" />
-                                      <span>Wk {selectedManagerWeek}: {empHours}u (&gt;45u)</span>
+                                      <span>Wk {selectedManagerWeek}: {empHours}u (&gt;{compliance.maxWeeklyLimit}u)</span>
                                     </span>
                                   );
                                 }
                                 if (compliance.isVastUnderhours) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-950 border border-amber-300" title={`Week ${selectedManagerWeek}: ${empHours}u / 42u`}>
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight bg-amber-100 text-amber-950 border border-amber-300" title={`Week ${selectedManagerWeek}: ${empHours}u / ${VAST_CONTRACT_WEEKLY_HOURS}u vast contract`}>
                                       <CircleAlert size={10} className="text-amber-700" />
-                                      <span>Wk {selectedManagerWeek}: {empHours}u (&lt;42u)</span>
+                                      <span>Wk {selectedManagerWeek}: {empHours}u (&lt;{VAST_CONTRACT_WEEKLY_HOURS}u)</span>
+                                    </span>
+                                  );
+                                }
+                                if (compliance.isWithinOvertimeQuota) {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-sky-50 text-sky-900 border border-sky-300"
+                                      title={`Vast contract ${VAST_CONTRACT_WEEKLY_HOURS}u + ${compliance.overtimeQuotaHours}u overuren • Jaarcontingent: ${yearlyOt?.usedHours ?? 0}u / ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u`}
+                                    >
+                                      <span>✓ Wk {selectedManagerWeek}: {empHours}u (+{compliance.overtimeQuotaHours}u ov.)</span>
                                     </span>
                                   );
                                 }
                                 if (compliance.isVastOptimal) {
                                   return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-emerald-50 text-emerald-900 border border-emerald-300">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-tight bg-emerald-50 text-emerald-900 border border-emerald-300" title={`Vast contract op norm (${VAST_CONTRACT_WEEKLY_HOURS}u/week)`}>
                                       <span>✓ Wk {selectedManagerWeek}: {empHours}u</span>
                                     </span>
                                   );
@@ -7952,7 +7988,7 @@ export default function ManagerDashboard({
         const hasValidationError = !currentShiftValidation.valid || Boolean(shiftValidationError);
         const activeErrorMessage = currentShiftValidation.error || shiftValidationError;
 
-        // Urenberekening voor deze dienst & week om overwerk (>45u) en contractnorm (<42u) live te bewaken
+        // Urenberekening voor deze dienst & week om weeklimiet (>50u vast / >45u overig) en contractnorm (<38u vast) live te bewaken
         const otherShiftsInWeek = scopedShifts.filter(s =>
           s.employeeId === currentAssignedEmp?.id &&
           (s.weekNumber || CURRENT_WEEK_NUMBER) === modalWeekNumber &&
@@ -7979,7 +8015,7 @@ export default function ManagerDashboard({
           department: effectiveModalDept
         });
         const projectedWeekHours = Math.round((existingWeekHours + currentShiftDuration) * 10) / 10;
-        const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours);
+        const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours, lang);
 
         // Ensure all weeks including current week, upcoming weeks, archived weeks, and modalWeek are available
         const modalWeeks = (() => {
@@ -8046,42 +8082,54 @@ export default function ManagerDashboard({
                 </div>
               )}
 
-              {/* Visuele Waarschuwing Overwerk (> 45 uur) in Dienstvenster */}
+              {/* Visuele Waarschuwing Weeklimiet overschreden in Dienstvenster */}
               {currentAssignedEmp && projectedCompliance.isOvertime && (
                 <div className="bg-rose-50 border-2 border-rose-400 rounded-2xl p-3 text-xs text-rose-950 flex items-start gap-2.5 shadow-xs animate-in fade-in">
                   <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-black text-rose-700 uppercase tracking-tight flex items-center gap-1.5">
-                      <span>⚠️ Overwerk Waarschuwing: &gt; 45 uur in Week {modalWeekNumber}</span>
+                      <span>⚠️ Weeklimiet Waarschuwing: &gt; {projectedCompliance.maxWeeklyLimit} uur in Week {modalWeekNumber}</span>
                     </p>
                     <p className="text-[11px] font-bold text-rose-900 mt-0.5">
-                      Met deze dienst ({currentShiftDuration}u) heeft <strong>{currentAssignedEmp.name}</strong> in totaal <strong>{projectedWeekHours} uur</strong> ingepland in Week {modalWeekNumber} (reeds {existingWeekHours}u ingepland). Dit overschrijdt de maximale norm van 45u om overwerk te voorkomen (+{projectedCompliance.excessHours}u te veel)!
+                      Met deze dienst ({currentShiftDuration}u) heeft <strong>{currentAssignedEmp.name}</strong> in totaal <strong>{projectedWeekHours} uur</strong> ingepland in Week {modalWeekNumber} (reeds {existingWeekHours}u ingepland). Dit overschrijdt de maximale weekgrens van {projectedCompliance.maxWeeklyLimit}u (+{projectedCompliance.excessHours}u te veel)!
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* Visuele Waarschuwing Vaste Kracht Onder Norm (< 42 uur) in Dienstvenster */}
+              {/* Visuele Waarschuwing Vaste Kracht Onder Contractnorm (< 38 uur) in Dienstvenster */}
               {currentAssignedEmp && projectedCompliance.isVastUnderhours && (
                 <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-3 text-xs text-amber-950 flex items-start gap-2.5 shadow-xs animate-in fade-in">
                   <CircleAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-black text-amber-850 uppercase tracking-tight flex items-center gap-1.5">
-                      <span>⚠️ Vaste Medewerker: Onder 42 uur Contractnorm</span>
+                      <span>⚠️ Vaste Medewerker: Onder {VAST_CONTRACT_WEEKLY_HOURS} uur Contractnorm</span>
                     </p>
                     <p className="text-[11px] font-bold text-amber-900 mt-0.5">
-                      <strong>{currentAssignedEmp.name}</strong> is een vaste kracht. Na deze dienst ({currentShiftDuration}u) staat het weektotaal op <strong>{projectedWeekHours} uur</strong> in Week {modalWeekNumber}. Dit is nog onder de voltijdse contractnorm van 42 uur per week (tekort van {projectedCompliance.shortageHours}u).
+                      <strong>{currentAssignedEmp.name}</strong> heeft een vast contract ({VAST_CONTRACT_WEEKLY_HOURS}u/week + wettelijk contingent overuren). Na deze dienst ({currentShiftDuration}u) staat het weektotaal op <strong>{projectedWeekHours} uur</strong> in Week {modalWeekNumber} (tekort van {projectedCompliance.shortageHours}u t.o.v. {VAST_CONTRACT_WEEKLY_HOURS}u).
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* Vaste Kracht Optimaal Bereikt in Dienstvenster (42-45u) */}
+              {/* Vaste Kracht Op Contractnorm (38u) of binnen Wettelijk Contingent Overuren (tot 50u/week, 360u/jaar) */}
               {currentAssignedEmp && projectedCompliance.isVastOptimal && (
-                <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-2.5 text-xs text-emerald-900 flex items-center gap-2">
-                  <Check className="w-4 h-4 text-emerald-600 shrink-0 stroke-[3]" />
+                <div className={`rounded-2xl p-2.5 text-xs flex items-center gap-2 border ${
+                  projectedCompliance.isWithinOvertimeQuota
+                    ? 'bg-sky-50 border-sky-300 text-sky-950'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                }`}>
+                  <Check className={`w-4 h-4 shrink-0 stroke-[3] ${projectedCompliance.isWithinOvertimeQuota ? 'text-sky-600' : 'text-emerald-600'}`} />
                   <span className="font-bold text-[11px]">
-                    ✓ <strong>{currentAssignedEmp.name}</strong> zit met deze dienst op <strong>{projectedWeekHours} uur</strong> (op contractnorm van 42-45u/week).
+                    {projectedCompliance.isWithinOvertimeQuota ? (
+                      <>
+                        ✓ <strong>{currentAssignedEmp.name}</strong> zit op <strong>{projectedWeekHours} uur</strong> ({VAST_CONTRACT_WEEKLY_HOURS}u vast contract + <strong>{projectedCompliance.overtimeQuotaHours}u</strong> uit het wettelijk contingent overuren van {HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar, max {HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).
+                      </>
+                    ) : (
+                      <>
+                        ✓ <strong>{currentAssignedEmp.name}</strong> zit met deze dienst precies op het vast contract van <strong>{VAST_CONTRACT_WEEKLY_HOURS} uur/week</strong>.
+                      </>
+                    )}
                   </span>
                 </div>
               )}
@@ -9436,11 +9484,11 @@ export default function ManagerDashboard({
                 <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-bold text-slate-600 pt-1">
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>
-                    <span><strong>Pat & Matthias:</strong> Exact 4 dagen fulltime per week</span>
+                    <span><strong>Vast personeel:</strong> 38u/week basiscontract + wettelijk contingent overuren (360u/jaar PC 302, max 50u/week)</span>
                   </li>
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>
-                    <span><strong>Overig Vast personeel:</strong> 5 dagen / 38u fulltime</span>
+                    <span><strong>Overig personeel:</strong> Flexi, Student &amp; Extra op basis van beschikbaarheid (max 45u/week)</span>
                   </li>
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>
