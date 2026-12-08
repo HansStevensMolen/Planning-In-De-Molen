@@ -41,7 +41,15 @@ import {
 } from 'lucide-react';
 import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability } from '../types';
 import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo } from '../utils/weekUtils';
-import { timeStringToDecimalHours, calculateShiftDurationHours, isMinorStudent } from '../utils/employeeAgeUtils';
+import {
+  timeStringToDecimalHours,
+  calculateShiftDurationHours,
+  calculateEmployeeWeeklyHours,
+  checkWeeklyHoursCompliance,
+  VAST_CONTRACT_WEEKLY_HOURS,
+  HORECA_LEGAL_MAX_WEEKLY_HOURS,
+  isMinorStudent
+} from '../utils/employeeAgeUtils';
 import { sortEmployeesByDayAvailability, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
 
@@ -175,10 +183,12 @@ export default function ScheduleGanttTimeline({
       const activeEmployeeNames = applicableShifts.map(s => {
         const emp = employees.find(e => e.id === s.employeeId);
         const dept = s.department || emp?.department || 'zaal';
+        const wkHours = emp ? calculateEmployeeWeeklyHours(emp.id, selectedWeek, shifts, emp.department) : 0;
         return {
           name: emp ? emp.name : 'Onbekend',
           role: s.role || (dept === 'keuken' ? 'Keuken' : 'Zaal'),
           statuut: emp?.statuut || 'Student',
+          weeklyHours: wkHours,
           startTime: s.startTime,
           endTime: s.endTime,
           timeRange: formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', dept),
@@ -638,18 +648,25 @@ export default function ScheduleGanttTimeline({
 
         {/* Gantt View Container with Horizontal Scroll if needed */}
         <div className="border border-slate-200 rounded-3xl overflow-hidden shadow-xs bg-white">
-          <div className="overflow-x-auto min-w-[760px]">
+          <div className="overflow-x-auto">
+            <div className="min-w-[880px]">
             {/* Timeline Header Ruler (Hours 10:00 to 02:00) */}
-            <div className="flex border-b border-slate-200 bg-slate-100/80 sticky top-0 z-10 text-[10.5px] font-black text-slate-700 uppercase">
-              {/* Left Column Label */}
-              <div className="w-56 min-w-[220px] max-w-[220px] p-3 border-r border-slate-200 shrink-0 bg-slate-100 flex items-center justify-between">
-                <span>Medewerker & Statuut</span>
+            <div className="flex border-b border-slate-200 bg-slate-100/80 sticky top-0 z-20 text-[10.5px] font-black text-slate-700 uppercase">
+              {/* Sticky Left Column 1 */}
+              <div className="sticky left-0 z-30 w-[196px] min-w-[196px] max-w-[196px] p-3 border-r border-slate-200 shrink-0 bg-slate-100 flex items-center justify-between">
+                <span>Medewerker</span>
                 <Users size={14} className="text-slate-400" />
+              </div>
+
+              {/* Sticky Left Column 2: Weekly Hours */}
+              <div className="sticky left-[196px] z-30 w-[104px] min-w-[104px] max-w-[104px] px-2.5 py-2.5 border-r-2 border-slate-300 shrink-0 bg-slate-100 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] flex flex-col items-end justify-center leading-tight">
+                <span>Weekuren</span>
+                <span className="text-[9px] font-semibold normal-case text-slate-500 tabular-nums">Wk {selectedWeek}</span>
               </div>
 
               {/* Time Ruler Columns */}
               <div className="flex-1 grid grid-cols-17 relative">
-                {RULER_HOURS.map((h, i) => (
+                {RULER_HOURS.map((h) => (
                   <div 
                     key={h} 
                     className={`py-3 px-1 text-center border-r border-slate-200/80 last:border-r-0 truncate ${
@@ -677,67 +694,116 @@ export default function ScheduleGanttTimeline({
               <div className="divide-y divide-slate-100">
                 {ganttRows.map((emp) => {
                   const empShifts = filteredShifts.filter(s => s.employeeId === emp.id);
-                  const totalEmpHours = Math.round(
+                  const totalDayHours = Math.round(
                     empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek, s.department || emp.department), 0) * 10
                   ) / 10;
+                  const totalWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedWeek, shifts, emp.department);
+                  const empComp = checkWeeklyHoursCompliance(emp, totalWeekHours, 'nl');
+                  const isVastEmp = emp.statuut === 'Vast';
+                  const barMax = isVastEmp ? HORECA_LEGAL_MAX_WEEKLY_HOURS : empComp.maxWeeklyLimit;
+                  const fillPct = Math.min(100, Math.round((totalWeekHours / barMax) * 100));
+                  const vastNormMarkerPct = Math.round((VAST_CONTRACT_WEEKLY_HOURS / HORECA_LEGAL_MAX_WEEKLY_HOURS) * 100);
 
                   return (
                     <div 
                       key={emp.id} 
-                      className="flex hover:bg-slate-50/70 transition-colors group relative"
+                      className="flex items-stretch hover:bg-slate-50/70 transition-colors group relative"
                     >
-                      {/* Left: Employee Card */}
+                      {/* Sticky Left Column 1: Employee Identity */}
                       <div
-                        className={`w-56 min-w-[220px] max-w-[220px] p-3 border-r border-slate-200 border-l-4 shrink-0 bg-white group-hover:bg-slate-50/90 flex items-center justify-between gap-2 z-1 ${
-                          emp.department === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
-                        }`}
+                        className="sticky left-0 z-10 w-[196px] min-w-[196px] max-w-[196px] p-3 border-r border-slate-200 shrink-0 bg-white group-hover:bg-slate-50/90 flex items-center gap-2.5"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {/* Avatar / Initial */}
-                          <div 
-                            className="w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 text-white shadow-2xs"
-                            style={{ backgroundColor: emp.color || (emp.department === 'keuken' ? '#d97706' : '#ea580c') }}
-                          >
-                            {emp.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
-                          </div>
-
-                          <div className="min-w-0">
-                            <div className="text-xs font-black text-slate-900 truncate leading-tight">
-                              {emp.name}
-                            </div>
-                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                              <span
-                                className={`text-[8.5px] font-black uppercase px-1.5 py-0.2 rounded border ${
-                                  emp.department === 'keuken'
-                                    ? 'bg-amber-100 text-amber-950 border-amber-300'
-                                    : 'bg-orange-100 text-orange-950 border-orange-200'
-                                }`}
-                              >
-                                {emp.department === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
-                              </span>
-                              <span className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded ${
-                                emp.statuut === 'Vast' 
-                                  ? 'bg-indigo-100 text-indigo-900' 
-                                  : emp.statuut === 'Flexi' 
-                                  ? 'bg-teal-100 text-teal-900' 
-                                  : 'bg-blue-100 text-blue-900'
-                              }`}>
-                                {emp.statuut}
-                              </span>
-                            </div>
-                          </div>
+                        <div 
+                          className="w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 text-white shadow-2xs"
+                          style={{ backgroundColor: emp.color || (emp.department === 'keuken' ? '#d97706' : '#ea580c') }}
+                        >
+                          {emp.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
                         </div>
 
-                        {/* Total hours today */}
-                        <div className="text-right shrink-0">
-                          <span className="font-mono font-bold text-xs text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded-lg">
-                            {totalEmpHours}u
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-black text-slate-900 truncate leading-tight" title={emp.name}>
+                            {emp.name}
+                          </div>
+                          <div className="text-[10px] text-slate-600 font-semibold truncate mt-0.5">
+                            <span className={emp.department === 'keuken' ? 'text-amber-800 font-bold' : 'text-orange-700 font-bold'}>
+                              {emp.department === 'keuken' ? 'Keuken' : 'Zaal'}
+                            </span>
+                            <span className="text-slate-400"> · </span>
+                            <span>{emp.statuut}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Sticky Left Column 2: Weekly Planned Hours (+ Day Hours) */}
+                      <div
+                        className={`sticky left-[196px] z-10 w-[104px] min-w-[104px] max-w-[104px] px-2.5 py-2.5 border-r-2 border-slate-200 shrink-0 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] flex flex-col justify-center text-right ${
+                          empComp.isOvertime
+                            ? 'bg-rose-50'
+                            : empComp.isVastUnderhours
+                              ? 'bg-amber-50/90'
+                              : 'bg-white group-hover:bg-slate-50/90'
+                        }`}
+                        title={`Week ${selectedWeek}: ${totalWeekHours}u ingepland${selectedDay !== 'week' ? ` (vandaag: ${totalDayHours}u)` : ''}${empComp.message ? ` — ${empComp.message}` : ''}`}
+                      >
+                        <div className="flex items-baseline justify-end gap-0.5 leading-none">
+                          <span className={`text-sm font-black tabular-nums ${
+                            empComp.isOvertime
+                              ? 'text-rose-700'
+                              : empComp.isVastUnderhours
+                                ? 'text-amber-800'
+                                : empComp.isWithinOvertimeQuota
+                                  ? 'text-sky-800'
+                                  : empComp.isVastOptimal
+                                    ? 'text-emerald-800'
+                                    : 'text-slate-900'
+                          }`}>
+                            {totalWeekHours}u
                           </span>
+                          {isVastEmp && (
+                            <span className="text-[10px] font-semibold text-slate-400 tabular-nums">/{VAST_CONTRACT_WEEKLY_HOURS}</span>
+                          )}
+                        </div>
+                        <div className="relative h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden my-1">
+                          <div
+                            className={`h-full rounded-full ${
+                              empComp.isOvertime
+                                ? 'bg-rose-500'
+                                : empComp.isVastUnderhours
+                                  ? 'bg-amber-500'
+                                  : empComp.isWithinOvertimeQuota
+                                    ? 'bg-sky-500'
+                                    : empComp.isVastOptimal
+                                      ? 'bg-emerald-500'
+                                      : 'bg-orange-500'
+                            }`}
+                            style={{ width: `${fillPct}%` }}
+                          />
+                          {isVastEmp && (
+                            <div
+                              className="absolute top-0 bottom-0 w-0.5 bg-slate-700/70"
+                              style={{ left: `${vastNormMarkerPct}%` }}
+                            />
+                          )}
+                        </div>
+                        <div className="text-[9.5px] font-bold leading-tight truncate tabular-nums">
+                          {selectedDay !== 'week' ? (
+                            <span className="text-slate-500">Dag: {totalDayHours}u</span>
+                          ) : empComp.isOvertime ? (
+                            <span className="text-rose-700">+{empComp.excessHours}u over!</span>
+                          ) : empComp.isVastUnderhours ? (
+                            <span className="text-amber-800">-{empComp.shortageHours}u tekort</span>
+                          ) : empComp.isWithinOvertimeQuota ? (
+                            <span className="text-sky-800">+{empComp.overtimeQuotaHours}u ov.</span>
+                          ) : empComp.isVastOptimal ? (
+                            <span className="text-emerald-700">✓ Op norm</span>
+                          ) : (
+                            <span className="text-slate-500">Week {selectedWeek}</span>
+                          )}
                         </div>
                       </div>
 
                       {/* Right: Gantt Bars in Timeline */}
-                      <div className="flex-1 relative h-14 bg-slate-50/30 flex items-center">
+                      <div className="flex-1 relative min-h-[60px] bg-slate-50/30 flex items-center">
                         {/* Vertical hour guidelines */}
                         <div className="absolute inset-0 grid grid-cols-17 pointer-events-none">
                           {RULER_HOURS.map((h) => (
@@ -826,6 +892,7 @@ export default function ScheduleGanttTimeline({
                 })}
               </div>
             )}
+            </div>
           </div>
         </div>
       </div>
@@ -863,11 +930,11 @@ function CustomHourlyTooltip({ active, payload, label }: any) {
             Aanwezige medewerkers:
           </div>
           {staff.map((s: any, idx: number) => (
-            <div key={idx} className="flex items-center justify-between text-[11px]">
+            <div key={idx} className="flex items-center justify-between text-[11px] gap-2">
               <span className="font-bold truncate text-slate-200">
-                {s.name} <span className="text-[9.5px] text-slate-400 font-normal">({s.statuut})</span>
+                {s.name} <span className="text-[9.5px] text-slate-400 font-normal">({s.statuut} · {s.weeklyHours ?? 0}u/wk)</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-mono shrink-0 ml-2">
+              <span className="text-[10px] text-slate-400 font-mono shrink-0">
                 {s.timeRange || `${s.startTime}-${s.endTime}`}
               </span>
             </div>

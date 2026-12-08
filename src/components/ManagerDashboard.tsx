@@ -109,6 +109,7 @@ import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
 import { EmployeeAvatarModal } from './EmployeeAvatarModal';
 import ShiftReminderModal from './ShiftReminderModal';
 import StaffAvailabilityChart from './StaffAvailabilityChart';
+import WeeklyHoursDrawer from './WeeklyHoursDrawer';
 import { 
   AVAILABLE_WEEKS, 
   HISTORICAL_WEEKS, 
@@ -387,14 +388,15 @@ export default function ManagerDashboard({
   const [managerAvailStatuutFilter, setManagerAvailStatuutFilter] = useState<'all' | EmployeeStatuut>('all');
   const [managerAvailExperienceFilter, setManagerAvailExperienceFilter] = useState<'all' | ExperienceLevel>('all');
   const [managerAvailScheduledFilter, setManagerAvailScheduledFilter] = useState<'all' | 'scheduled' | 'unscheduled'>('all');
-  const [managerAvailSortDay, setManagerAvailSortDay] = useState<number | 'name' | 'scheduled_first' | 'unscheduled_first'>('name');
+  const [managerAvailSortDay, setManagerAvailSortDay] = useState<number | 'name' | 'scheduled_first' | 'unscheduled_first' | 'hours_desc' | 'hours_asc'>('name');
   const [showAvailabilityChart, setShowAvailabilityChart] = useState<boolean>(true);
 
   // Planning overview & filter state for managers (Zaal & Keuken)
   const [planningSearch, setPlanningSearch] = useState<string>('');
   const [planningScheduledFilter, setPlanningScheduledFilter] = useState<'all' | 'scheduled' | 'unscheduled' | 'available'>('all');
-  const [planningSort, setPlanningSort] = useState<number | 'name' | 'scheduled_first' | 'unscheduled_first'>('name');
+  const [planningSort, setPlanningSort] = useState<number | 'name' | 'scheduled_first' | 'unscheduled_first' | 'hours_desc' | 'hours_asc'>('name');
   const [showPlanningScheduledDrawer, setShowPlanningScheduledDrawer] = useState<boolean>(false);
+  const [showWeeklyHoursDrawer, setShowWeeklyHoursDrawer] = useState<boolean>(false);
 
   // Six-weeks horizon states
   const [showSixWeeksModal, setShowSixWeeksModal] = useState(false);
@@ -1933,6 +1935,20 @@ export default function ManagerDashboard({
             )}
           </select>
 
+          {/* Altijd bereikbaar Weekuren Overzicht per medewerker */}
+          <button
+            type="button"
+            onClick={() => setShowWeeklyHoursDrawer(true)}
+            className="min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            title={t(
+              `Bekijk een volledig overzicht van de geplande weekuren per medewerker voor Week ${selectedManagerWeek}`,
+              `View a full overview of planned weekly hours per staff member for Week ${selectedManagerWeek}`
+            )}
+          >
+            <Clock size={14} className="text-orange-400 shrink-0" />
+            <span>{t('Weekuren', 'Weekly Hours')}</span>
+          </button>
+
           {/* Enkel Acties Dropdown Menu */}
           <div className="relative" ref={actionsDropdownRef}>
             <button
@@ -2391,6 +2407,7 @@ export default function ManagerDashboard({
           return matchSearch && matchStatuut && matchExperience && matchKitchenTask && matchScheduled && emp.id !== 'emp1';
         });
 
+        const allHoursShiftsSource = isKitchenMode ? scopedShifts : shifts;
         let deptEmployees: Employee[] = [];
         if (planningSort === 'name') {
           deptEmployees = sortEmployeesByFirstName(baseFiltered);
@@ -2398,6 +2415,20 @@ export default function ManagerDashboard({
           deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, deptShifts, true);
         } else if (planningSort === 'unscheduled_first') {
           deptEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, deptShifts, false);
+        } else if (planningSort === 'hours_desc') {
+          deptEmployees = [...baseFiltered].sort((a, b) => {
+            const hDiff =
+              calculateEmployeeWeeklyHours(b.id, selectedManagerWeek, allHoursShiftsSource, b.department) -
+              calculateEmployeeWeeklyHours(a.id, selectedManagerWeek, allHoursShiftsSource, a.department);
+            return hDiff !== 0 ? hDiff : (a.name || '').localeCompare(b.name || '', 'nl');
+          });
+        } else if (planningSort === 'hours_asc') {
+          deptEmployees = [...baseFiltered].sort((a, b) => {
+            const hDiff =
+              calculateEmployeeWeeklyHours(a.id, selectedManagerWeek, allHoursShiftsSource, a.department) -
+              calculateEmployeeWeeklyHours(b.id, selectedManagerWeek, allHoursShiftsSource, b.department);
+            return hDiff !== 0 ? hDiff : (a.name || '').localeCompare(b.name || '', 'nl');
+          });
         } else if (typeof planningSort === 'number') {
           deptEmployees = sortEmployeesByDayAvailability(baseFiltered, planningSort, selectedManagerWeek, availabilities);
         } else {
@@ -3234,6 +3265,8 @@ export default function ManagerDashboard({
                         const emp = employees.find(e => e.id === sh.employeeId);
                         if (!emp) return null;
                         const isDraft = sh.status === 'draft';
+                        const empTotalWkHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, allHoursShiftsSource, emp.department);
+                        const empWkComp = checkWeeklyHoursCompliance(emp, empTotalWkHours, lang);
                         return (
                           <div
                             key={`mob_sh_${sh.id}`}
@@ -3264,6 +3297,21 @@ export default function ManagerDashboard({
                                   <div className="text-sm font-black text-slate-900 truncate">{emp.name}</div>
                                   <div className="text-xs font-bold text-slate-600 tabular-nums">
                                     {formatShiftTimeDisplay(sh.startTime, lang)} - {formatShiftTimeDisplay(sh.endTime, lang)} • {getDeptLabel(sh.department, lang)}
+                                  </div>
+                                  <div className={`text-[11px] font-bold tabular-nums mt-0.5 ${
+                                    empWkComp.isOvertime
+                                      ? 'text-rose-700'
+                                      : empWkComp.isVastUnderhours
+                                        ? 'text-amber-700'
+                                        : empWkComp.isWithinOvertimeQuota
+                                          ? 'text-sky-700'
+                                          : empWkComp.isVastOptimal
+                                            ? 'text-emerald-700'
+                                            : 'text-slate-600'
+                                  }`}>
+                                    {t(`Week ${selectedManagerWeek}:`, `Week ${selectedManagerWeek}:`)} <strong>{empTotalWkHours}{hoursUnit}</strong>
+                                    {emp.statuut === 'Vast' ? ` / ${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : ''}
+                                    {empWkComp.isOvertime ? ` · >${empWkComp.maxWeeklyLimit}${hoursUnit}!` : empWkComp.isVastUnderhours ? ` · -${empWkComp.shortageHours}${hoursUnit}` : empWkComp.isWithinOvertimeQuota ? ` · +${empWkComp.overtimeQuotaHours}${hoursUnit} ov.` : ''}
                                   </div>
                                   {renderKitchenTaskBadges(emp, true)}
                                 </div>
@@ -3365,7 +3413,8 @@ export default function ManagerDashboard({
                         const isAvail = dayAvail?.status === 'available' || dayAvail?.status === 'preferred';
                         const isPref = dayAvail?.status === 'preferred';
                         const isUnavail = dayAvail?.status === 'unavailable';
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, allHoursShiftsSource, emp.department);
+                        const empWkComp = checkWeeklyHoursCompliance(emp, empWeekHours, lang);
                         const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                         return (
@@ -3382,9 +3431,21 @@ export default function ManagerDashboard({
                             }`}
                           >
                             <div className="min-w-0">
-                              <div className="text-xs font-black text-slate-900 truncate">
-                                {emp.name}{' '}
-                                <span className="font-semibold text-slate-500">({empWeekHours}{hoursUnit}/w)</span>
+                              <div className="text-xs font-black text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span className="truncate">{emp.name}</span>
+                                <span className={`font-bold tabular-nums text-[11px] ${
+                                  empWkComp.isOvertime
+                                    ? 'text-rose-700'
+                                    : empWkComp.isVastUnderhours
+                                      ? 'text-amber-700'
+                                      : empWkComp.isWithinOvertimeQuota
+                                        ? 'text-sky-700'
+                                        : empWkComp.isVastOptimal
+                                          ? 'text-emerald-700'
+                                          : 'text-slate-600'
+                                }`}>
+                                  · {empWeekHours}{hoursUnit}{emp.statuut === 'Vast' ? `/${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : `/${t('wk', 'wk')}`}
+                                </span>
                               </div>
                               <div className="text-[11px] font-bold">
                                 {isPref ? (
@@ -3436,15 +3497,38 @@ export default function ManagerDashboard({
               <table className="min-w-full table-fixed border-separate border-spacing-0">
                 <thead className={`sticky top-0 z-20 shadow-xs ${activeDept === 'keuken' ? 'bg-amber-50' : 'bg-orange-50'}`}>
                   <tr>
-                    <th className={`sticky left-0 top-0 z-30 w-52 min-w-[210px] max-w-[210px] px-4 py-3.5 text-left text-xs font-black text-slate-700 uppercase tracking-wider border-b-2 border-r-2 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] ${
+                    <th className={`sticky left-0 top-0 z-30 w-[185px] min-w-[185px] max-w-[185px] px-3.5 py-3.5 text-left text-xs font-black text-slate-700 uppercase tracking-wider border-b-2 border-r ${
                       activeDept === 'keuken' ? 'bg-amber-50 border-amber-200' : 'bg-orange-50 border-orange-200'
                     }`}>
                       <div className="flex items-center justify-between gap-1">
-                        <span>{activeDept === 'keuken' ? '🍳' : '🍽️'} {t('Medewerker', 'Staff')} ({getDeptLabel(activeDept, lang)})</span>
-                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md normal-case ${
+                        <span className="truncate">{activeDept === 'keuken' ? '🍳' : '🍽️'} {t('Medewerker', 'Staff')}</span>
+                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md normal-case shrink-0 ${
                           activeDept === 'keuken' ? 'text-amber-900 bg-amber-200/80' : 'text-orange-700 bg-orange-200/80'
                         }`}>
                           📌
+                        </span>
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setPlanningSort(prev => prev === 'hours_desc' ? 'hours_asc' : prev === 'hours_asc' ? 'name' : 'hours_desc')}
+                      className={`sticky left-[185px] top-0 z-30 w-[108px] min-w-[108px] max-w-[108px] px-2.5 py-3.5 text-right text-xs font-black uppercase tracking-wider border-b-2 border-r-2 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] cursor-pointer select-none transition-colors ${
+                        planningSort === 'hours_desc' || planningSort === 'hours_asc'
+                          ? 'bg-orange-100 text-orange-950 border-orange-300'
+                          : activeDept === 'keuken'
+                            ? 'bg-amber-50 text-amber-950 hover:bg-amber-100 border-amber-200'
+                            : 'bg-orange-50 text-slate-800 hover:bg-orange-100 border-orange-200'
+                      }`}
+                      title={t('Klik om te sorteren op geplande weekuren (hoog/laag)', 'Click to sort by planned weekly hours (high/low)')}
+                    >
+                      <div className="flex flex-col items-end leading-tight">
+                        <span className="flex items-center gap-1 whitespace-nowrap">
+                          <span>{t('Weekuren', 'Wk Hours')}</span>
+                          <span className="text-[10px]">
+                            {planningSort === 'hours_desc' ? '▼' : planningSort === 'hours_asc' ? '▲' : '⇅'}
+                          </span>
+                        </span>
+                        <span className="text-[9px] font-semibold normal-case text-slate-500 mt-0.5 tabular-nums">
+                          Wk {selectedManagerWeek}
                         </span>
                       </div>
                     </th>
@@ -3541,22 +3625,35 @@ export default function ManagerDashboard({
                 <tbody className="bg-white">
                   {/* RIJ: OPENSTAANDE SHIFTEN WAAR MEDEWERKERS ZICHZELF KUNNEN INVULLEN */}
                   <tr className="bg-amber-50/60 hover:bg-amber-100/40 transition-colors border-b-2 border-amber-300">
-                    {/* Sticky Column: Open Diensten Badge */}
-                    <td className="sticky left-0 z-10 w-52 min-w-[210px] max-w-[210px] px-4 py-3.5 whitespace-nowrap bg-amber-100/95 border-r-2 border-b-2 border-amber-300 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
-                      <div className="flex items-center space-x-2.5">
+                    {/* Sticky Column 1: Open Diensten Badge */}
+                    <td className="sticky left-0 z-10 w-[185px] min-w-[185px] max-w-[185px] px-3.5 py-3.5 whitespace-nowrap bg-amber-100/95 border-r border-b-2 border-amber-300">
+                      <div className="flex items-center space-x-2">
                         <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center font-black text-sm shadow-xs shrink-0 ring-2 ring-amber-300">
                           📢
                         </div>
-                        <div className="truncate">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-black text-amber-950 uppercase tracking-tight">{t('Open Shiften', 'Open Shifts')}</span>
-                            <span className="text-[9px] bg-amber-300 text-amber-950 font-black px-1.5 py-0.2 rounded-full uppercase">{t('Zelf invullen', 'Self-assign')}</span>
-                          </div>
+                        <div className="truncate min-w-0">
+                          <div className="text-xs font-black text-amber-950 uppercase tracking-tight truncate">{t('Open Shiften', 'Open Shifts')}</div>
                           <div className="text-[10px] font-bold text-amber-800 truncate">
-                            {t('Medewerkers plannen zichzelf in', 'Staff can sign up directly')} ({getDeptLabel(activeDept, lang)})
+                            {t('Zelf invullen', 'Self-assign')} ({getDeptLabel(activeDept, lang)})
                           </div>
                         </div>
                       </div>
+                    </td>
+                    {/* Sticky Column 2: Open Shifts Count */}
+                    <td className="sticky left-[185px] z-10 w-[108px] min-w-[108px] max-w-[108px] px-2.5 py-3.5 text-right bg-amber-100/95 border-r-2 border-b-2 border-amber-300 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                      {(() => {
+                        const openCount = deptShifts.filter(s =>
+                          (s.isOpenShift || s.employeeId === 'open_shift') &&
+                          (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
+                          getShiftDepartment(s, employees) === activeDept
+                        ).length;
+                        return (
+                          <div className="leading-tight">
+                            <div className="text-sm font-black text-amber-950 tabular-nums">{openCount}</div>
+                            <div className="text-[10px] font-semibold text-amber-800">{t('open', 'open')}</div>
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Day Columns */}
@@ -3646,7 +3743,7 @@ export default function ManagerDashboard({
 
                   {deptEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-xs font-bold text-slate-500 uppercase border-b border-orange-100">
+                      <td colSpan={9} className="px-4 py-8 text-center text-xs font-bold text-slate-500 uppercase border-b border-orange-100">
                         <div className="space-y-1.5">
                           <p>
                             {planningScheduledFilter === 'available'
@@ -3673,13 +3770,28 @@ export default function ManagerDashboard({
                     </tr>
                   ) : (
                     deptEmployees.map((emp) => {
-                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
+                      const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, allHoursShiftsSource, emp.department);
+                      const deptOnlyHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
+                      const otherDeptHours = Math.max(0, Math.round((empHours - deptOnlyHours) * 10) / 10);
+                      const empShiftCount = allHoursShiftsSource.filter(
+                        s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && !s.isOpenShift
+                      ).length;
                       const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
                       const { isOvertime, isVastUnderhours, isVastOptimal, isWithinOvertimeQuota, overtimeQuotaHours, maxWeeklyLimit, excessHours, shortageHours } = compliance;
                       const yearlyOvertimeInfo = emp.statuut === 'Vast'
                         ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, emp.department)
                         : null;
                       const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
+                      const isVast = emp.statuut === 'Vast';
+                      const barMax = isVast ? HORECA_LEGAL_MAX_WEEKLY_HOURS : maxWeeklyLimit;
+                      const fillPct = Math.min(100, Math.round((empHours / barMax) * 100));
+                      const vastNormMarkerPct = Math.round((VAST_CONTRACT_WEEKLY_HOURS / HORECA_LEGAL_MAX_WEEKLY_HOURS) * 100);
+
+                      const rowStickyBg = isOvertime
+                        ? 'bg-rose-50/95 group-hover:bg-rose-100/95'
+                        : isVastUnderhours
+                          ? 'bg-amber-50/90 group-hover:bg-amber-100/90'
+                          : 'bg-white group-hover:bg-orange-50/90';
 
                       return (
                       <tr 
@@ -3692,14 +3804,8 @@ export default function ManagerDashboard({
                               : 'hover:bg-orange-50/20'
                         }`}
                       >
-                        {/* Employee Info Column - Sticky */}
-                        <td className={`sticky left-0 z-10 w-52 min-w-[210px] max-w-[210px] px-3.5 py-3.5 whitespace-nowrap border-r-2 border-b border-orange-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors ${
-                          isOvertime
-                            ? 'bg-rose-50/95 group-hover:bg-rose-100/95 border-l-4 border-l-rose-500'
-                            : isVastUnderhours
-                              ? 'bg-amber-50/90 group-hover:bg-amber-100/90 border-l-4 border-l-amber-500'
-                              : 'bg-white group-hover:bg-orange-50/90'
-                        }`}>
+                        {/* Sticky Column 1: Employee Identity */}
+                        <td className={`sticky left-0 z-10 w-[185px] min-w-[185px] max-w-[185px] px-3.5 py-3 border-r border-b border-orange-200 transition-colors ${rowStickyBg}`}>
                           <div className="flex items-center space-x-2.5">
                             <div 
                               className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center font-bold text-xs shadow-sm text-white uppercase ring-2 ring-orange-200 border border-white shrink-0"
@@ -3711,115 +3817,125 @@ export default function ManagerDashboard({
                                 (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                               )}
                             </div>
-                            <div className="truncate flex-1 min-w-0">
-                              <div className="flex items-center justify-between gap-1">
-                                <div className="text-xs font-black text-slate-800 truncate" title={emp.name}>{emp.name}</div>
-                                <span className={`text-[10px] font-black px-1.5 py-0.2 rounded-md shrink-0 ${
-                                  isOvertime
-                                    ? 'bg-rose-200 text-rose-950 font-black'
-                                    : isVastUnderhours
-                                      ? 'bg-amber-200 text-amber-950 font-black'
-                                      : isVastOptimal
-                                        ? 'bg-emerald-100 text-emerald-900 font-extrabold'
-                                        : 'bg-slate-100 text-slate-700'
-                                }`}>
-                                  {empHours}{hoursUnit}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] mt-0.5 gap-1">
-                                <span className="font-black text-orange-600 uppercase tracking-wide truncate">
-                                  {getStatuutLabel(emp.statuut, lang)} ({getExperienceLabel(emp.experience, lang)})
-                                </span>
-                                {(() => {
-                                  const count = deptShifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek).length;
-                                  return count > 0 ? (
-                                    <span className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.2 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 shrink-0">
-                                      <Check size={9} className="stroke-[3.5]" />
-                                      <span>{count} {count === 1 ? 'shift' : 'shifts'}</span>
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.2 rounded-md bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
-                                      <span>⏳ 0 shifts</span>
-                                    </span>
-                                  );
-                                })()}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-black text-slate-900 truncate" title={emp.name}>{emp.name}</div>
+                              <div className="text-[10px] font-semibold text-slate-600 truncate mt-0.5">
+                                <span className="font-bold text-orange-700">{getStatuutLabel(emp.statuut, lang)}</span>
+                                <span className="text-slate-400"> · </span>
+                                <span>{getExperienceLabel(emp.experience, lang)}</span>
                               </div>
                               {renderKitchenTaskBadges(emp, true)}
-
-                              {/* Visuele Waarschuwing Weeklimiet overschreden (> 50u voor Vast, > 45u voor overig) */}
-                              {isOvertime && (
-                                <div 
-                                  className="mt-1 px-1.5 py-0.5 rounded-lg bg-rose-100 text-rose-950 border border-rose-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs animate-pulse"
-                                  title={t(
-                                    `⚠️ WEEKLIMIET WAARSCHUWING: ${emp.name} heeft ${empHours}u ingepland in week ${selectedManagerWeek}! Limiet is ${maxWeeklyLimit}u (+${excessHours}u).`,
-                                    `⚠️ WEEKLY LIMIT WARNING: ${emp.name} has ${empHours}h scheduled in week ${selectedManagerWeek}! Limit is ${maxWeeklyLimit}h (+${excessHours}h).`
-                                  )}
-                                >
-                                  <AlertTriangle size={11} className="shrink-0 text-rose-600" />
-                                  <span className="truncate">&gt;{maxWeeklyLimit}{hoursUnit}: {t('Over limiet!', 'Over limit!')} (+{excessHours}{hoursUnit})</span>
-                                </div>
-                              )}
-
-                              {/* Visuele Waarschuwing Vaste Kracht Onder Contractnorm (< 38u) */}
-                              {isVastUnderhours && (
-                                <div 
-                                  className="mt-1 px-1.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-400 flex items-center gap-1 font-black text-[9.5px] shadow-2xs"
-                                  title={t(
-                                    `⚠️ CONTRACTNORM WAARSCHUWING: ${emp.name} heeft een vast contract (${VAST_CONTRACT_WEEKLY_HOURS}u/week + wettelijk contingent overuren) maar staat op ${empHours}u (tekort van ${shortageHours}u).`,
-                                    `⚠️ CONTRACT WARNING: ${emp.name} has a permanent contract (${VAST_CONTRACT_WEEKLY_HOURS}h/week + legal overtime quota) but is at ${empHours}h (short by ${shortageHours}h).`
-                                  )}
-                                >
-                                  <CircleAlert size={11} className="shrink-0 text-amber-700" />
-                                  <span className="truncate">&lt;{VAST_CONTRACT_WEEKLY_HOURS}{hoursUnit}: {t(`Tekort ${shortageHours}u`, `Short ${shortageHours}h`)}</span>
-                                </div>
-                              )}
-
-                              {/* Vaste Kracht op Contractnorm (38u) + Wettelijk Contingent Overuren (tot 50u/week, 360u/jaar) */}
-                              {isVastOptimal && (
-                                <div 
-                                  className={`mt-1 px-1.5 py-0.5 rounded-lg border flex items-center gap-1 font-bold text-[9.5px] ${
-                                    isWithinOvertimeQuota
-                                      ? 'bg-sky-50 text-sky-900 border-sky-300'
-                                      : 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                                  }`}
-                                  title={
-                                    isWithinOvertimeQuota
-                                      ? t(
-                                          `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u overuren uit wettelijk contingent (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}u/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u gebruikt dit jaar` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar`}, max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).`,
-                                          `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h statutory overtime (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}h/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h used` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr`}, max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}h/wk).`
-                                        )
-                                      : t(
-                                          `✓ ${emp.name} zit met ${empHours}u op het vast contract van ${VAST_CONTRACT_WEEKLY_HOURS}u/week.`,
-                                          `✓ ${emp.name} is on target with ${empHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h/week contract).`
-                                        )
-                                  }
-                                >
-                                  <Check size={10} className={`shrink-0 stroke-[3] ${isWithinOvertimeQuota ? 'text-sky-600' : 'text-emerald-600'}`} />
-                                  <span className="truncate">
-                                    {isWithinOvertimeQuota
-                                      ? t(`✓ 38u + ${overtimeQuotaHours}u overuren`, `✓ 38h + ${overtimeQuotaHours}h OT`)
-                                      : t('✓ Op norm (38u)', '✓ On target (38h)')}
-                                  </span>
-                                </div>
-                              )}
-
-                              {/* Niet-vast personeel binnen normale uren */}
-                              {!isOvertime && emp.statuut !== 'Vast' && (
-                                <div className="mt-0.5 text-[9.5px] font-semibold text-slate-500 flex items-center gap-1">
-                                  <Clock size={9} className="shrink-0 text-slate-400" />
-                                  <span>{empHours}{hoursUnit} {t('deze week', 'this week')}</span>
-                                </div>
-                              )}
-
-                              {/* Laatst ingeplande dag uit actieve en oude planningen */}
                               {lastSchedFormatted && (
                                 <div
-                                  className="mt-0.5 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
+                                  className="mt-0.5 text-[9.5px] font-medium text-indigo-700 truncate flex items-center gap-1"
                                   title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${lastSchedFormatted.fullLabel}`}
                                 >
                                   <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
-                                  <span className="truncate">{t('Laatst ingeplande dag:', 'Last scheduled day:')} {lastSchedFormatted.dayLabel}</span>
+                                  <span className="truncate">{lastSchedFormatted.dayLabel}</span>
                                 </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* Sticky Column 2: Dedicated Weekly Planned Hours Column (Always Unclipped) */}
+                        <td
+                          className={`sticky left-[185px] z-10 w-[108px] min-w-[108px] max-w-[108px] px-2.5 py-3 text-right align-middle border-r-2 border-b border-orange-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors ${rowStickyBg}`}
+                          title={
+                            isOvertime
+                              ? t(
+                                  `⚠️ Weeklimiet overschreden: ${emp.name} heeft ${empHours}u ingepland in week ${selectedManagerWeek} (limiet ${maxWeeklyLimit}u, +${excessHours}u).`,
+                                  `⚠️ Weekly limit exceeded: ${emp.name} has ${empHours}h scheduled in week ${selectedManagerWeek} (limit ${maxWeeklyLimit}h, +${excessHours}h).`
+                                )
+                              : isVastUnderhours
+                                ? t(
+                                    `⚠️ Vast contract (${VAST_CONTRACT_WEEKLY_HOURS}u/week): ${emp.name} staat op ${empHours}u (tekort van ${shortageHours}u).`,
+                                    `⚠️ Permanent contract (${VAST_CONTRACT_WEEKLY_HOURS}h/week): ${emp.name} is at ${empHours}h (short ${shortageHours}h).`
+                                  )
+                                : isWithinOvertimeQuota
+                                  ? t(
+                                      `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u overuren (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}u/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u dit jaar` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar`}).`,
+                                      `✓ ${emp.name}: ${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h OT (${yearlyOvertimeInfo ? `${yearlyOvertimeInfo.usedHours}h/${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h this year` : `${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr`}).`
+                                    )
+                                  : otherDeptHours > 0
+                                    ? t(
+                                        `Totaal Week ${selectedManagerWeek}: ${empHours}u (${deptOnlyHours}u ${getDeptLabel(activeDept, lang)} + ${otherDeptHours}u andere afdeling)`,
+                                        `Total Week ${selectedManagerWeek}: ${empHours}h (${deptOnlyHours}h ${getDeptLabel(activeDept, lang)} + ${otherDeptHours}h other dept)`
+                                      )
+                                    : t(`Gepland in Week ${selectedManagerWeek}: ${empHours}u (${empShiftCount} shiften)`, `Scheduled in Week ${selectedManagerWeek}: ${empHours}h (${empShiftCount} shifts)`)
+                          }
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-baseline justify-end gap-0.5 leading-none">
+                              <span className={`text-sm font-black tabular-nums ${
+                                isOvertime
+                                  ? 'text-rose-700'
+                                  : isVastUnderhours
+                                    ? 'text-amber-800'
+                                    : isWithinOvertimeQuota
+                                      ? 'text-sky-800'
+                                      : isVastOptimal
+                                        ? 'text-emerald-800'
+                                        : empHours > 0
+                                          ? 'text-slate-900'
+                                          : 'text-slate-400'
+                              }`}>
+                                {empHours}{hoursUnit}
+                              </span>
+                              {isVast && (
+                                <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                                  /{VAST_CONTRACT_WEEKLY_HOURS}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Sleek progress bar */}
+                            <div className="relative h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  isOvertime
+                                    ? 'bg-rose-500'
+                                    : isVastUnderhours
+                                      ? 'bg-amber-500'
+                                      : isWithinOvertimeQuota
+                                        ? 'bg-sky-500'
+                                        : isVastOptimal
+                                          ? 'bg-emerald-500'
+                                          : empHours > 0
+                                            ? 'bg-orange-500'
+                                            : 'bg-slate-300'
+                                }`}
+                                style={{ width: `${fillPct}%` }}
+                              />
+                              {isVast && (
+                                <div
+                                  className="absolute top-0 bottom-0 w-0.5 bg-slate-700/70"
+                                  style={{ left: `${vastNormMarkerPct}%` }}
+                                />
+                              )}
+                            </div>
+
+                            {/* Explicit status line */}
+                            <div className="text-[10px] font-bold leading-tight truncate">
+                              {isOvertime ? (
+                                <span className="text-rose-700 inline-flex items-center gap-0.5">
+                                  <AlertTriangle size={10} className="shrink-0" />
+                                  <span>+{excessHours}{hoursUnit}</span>
+                                </span>
+                              ) : isVastUnderhours ? (
+                                <span className="text-amber-800 inline-flex items-center gap-0.5">
+                                  <CircleAlert size={10} className="shrink-0" />
+                                  <span>-{shortageHours}{hoursUnit}</span>
+                                </span>
+                              ) : isWithinOvertimeQuota ? (
+                                <span className="text-sky-800">+{overtimeQuotaHours}{hoursUnit} ov.</span>
+                              ) : isVastOptimal ? (
+                                <span className="text-emerald-700">✓ {t('Op norm', 'On target')}</span>
+                              ) : (
+                                <span className="text-slate-500 tabular-nums">
+                                  {empShiftCount} {empShiftCount === 1 ? 'sh.' : 'sh.'}
+                                  {otherDeptHours > 0 ? ` (+${otherDeptHours}${hoursUnit})` : ''}
+                                </span>
                               )}
                             </div>
                           </div>
@@ -4405,6 +4521,7 @@ export default function ManagerDashboard({
           return matchSearch && matchStatuut && matchExperience && matchScheduled && emp.id !== 'emp1';
         });
 
+        const availAllHoursShifts = isKitchenMode ? scopedShifts : shifts;
         let filteredEmployees: Employee[] = [];
         const showDeptGroupsInAvailTable = !isKitchenMode && activeAvailDept === 'all' && managerAvailSortDay === 'name';
         if (managerAvailSortDay === 'name') {
@@ -4419,6 +4536,20 @@ export default function ManagerDashboard({
           filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, availShifts, true);
         } else if (managerAvailSortDay === 'unscheduled_first') {
           filteredEmployees = sortEmployeesByPlanningStatus(baseFiltered, selectedManagerWeek, availShifts, false);
+        } else if (managerAvailSortDay === 'hours_desc') {
+          filteredEmployees = [...baseFiltered].sort((a, b) => {
+            const hDiff =
+              calculateEmployeeWeeklyHours(b.id, selectedManagerWeek, availAllHoursShifts, b.department) -
+              calculateEmployeeWeeklyHours(a.id, selectedManagerWeek, availAllHoursShifts, a.department);
+            return hDiff !== 0 ? hDiff : (a.name || '').localeCompare(b.name || '', 'nl');
+          });
+        } else if (managerAvailSortDay === 'hours_asc') {
+          filteredEmployees = [...baseFiltered].sort((a, b) => {
+            const hDiff =
+              calculateEmployeeWeeklyHours(a.id, selectedManagerWeek, availAllHoursShifts, a.department) -
+              calculateEmployeeWeeklyHours(b.id, selectedManagerWeek, availAllHoursShifts, b.department);
+            return hDiff !== 0 ? hDiff : (a.name || '').localeCompare(b.name || '', 'nl');
+          });
         } else if (typeof managerAvailSortDay === 'number') {
           filteredEmployees = sortEmployeesByDayAvailability(baseFiltered, managerAvailSortDay, selectedManagerWeek, availabilities);
         } else {
@@ -5079,6 +5210,11 @@ export default function ManagerDashboard({
                       const dayShifts = availShifts.filter(
                         s => s.employeeId === emp.id && s.day === mobileAvailDayIdx && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek
                       );
+                      const mobEmpWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availAllHoursShifts, emp.department);
+                      const mobEmpWeekShiftCount = availAllHoursShifts.filter(
+                        s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && !s.isOpenShift
+                      ).length;
+                      const mobEmpComp = checkWeeklyHoursCompliance(emp, mobEmpWeekHours, lang);
                       const isPref = dAvail?.status === 'preferred';
                       const isAvail = dAvail?.status === 'available';
                       const isUnavail = dAvail?.status === 'unavailable';
@@ -5123,6 +5259,24 @@ export default function ManagerDashboard({
                                 </div>
                                 <div className="text-[11px] font-bold text-orange-600 uppercase">
                                   {emp.statuut} • {emp.experience}
+                                </div>
+                                <div className={`text-[11px] font-bold tabular-nums mt-0.5 ${
+                                  mobEmpComp.isOvertime
+                                    ? 'text-rose-700'
+                                    : mobEmpComp.isVastUnderhours
+                                      ? 'text-amber-700'
+                                      : mobEmpComp.isWithinOvertimeQuota
+                                        ? 'text-sky-700'
+                                        : mobEmpComp.isVastOptimal
+                                          ? 'text-emerald-700'
+                                          : mobEmpWeekHours > 0
+                                            ? 'text-slate-800'
+                                            : 'text-slate-400'
+                                }`}>
+                                  Week {selectedManagerWeek}: <strong>{mobEmpWeekHours}{hoursUnit}</strong>
+                                  {emp.statuut === 'Vast' ? ` / ${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : ''}
+                                  <span className="text-slate-500 font-semibold"> · {mobEmpWeekShiftCount} {mobEmpWeekShiftCount === 1 ? 'shift' : 'shiften'}</span>
+                                  {mobEmpComp.isOvertime ? ` · >${mobEmpComp.maxWeeklyLimit}${hoursUnit}!` : mobEmpComp.isVastUnderhours ? ` · -${mobEmpComp.shortageHours}${hoursUnit}` : mobEmpComp.isWithinOvertimeQuota ? ` · +${mobEmpComp.overtimeQuotaHours}${hoursUnit} ov.` : ''}
                                 </div>
                                 {renderKitchenTaskBadges(emp, true)}
                                 {(() => {
@@ -5252,20 +5406,42 @@ export default function ManagerDashboard({
                       <th 
                         scope="col" 
                         onClick={() => setManagerAvailSortDay('name')}
-                        className={`sticky left-0 top-0 z-30 w-56 min-w-[220px] max-w-[220px] px-5 py-4 text-left text-xs font-black uppercase tracking-wider border-b-2 border-r-2 border-orange-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] cursor-pointer select-none transition-colors ${
+                        className={`sticky left-0 top-0 z-30 w-[195px] min-w-[195px] max-w-[195px] px-4 py-4 text-left text-xs font-black uppercase tracking-wider border-b-2 border-r border-orange-200 cursor-pointer select-none transition-colors ${
                           managerAvailSortDay === 'name' ? 'bg-orange-50 text-orange-950' : 'bg-slate-100 text-slate-700 hover:bg-orange-50/50'
                         }`}
                         title="Klik om te sorteren op naam (A-Z)"
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5">
-                            <span>Medewerker</span>
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">Medewerker</span>
                             {managerAvailSortDay === 'name' && (
-                              <span className="text-[10px] text-orange-600 font-black">A-Z</span>
+                              <span className="text-[10px] text-orange-600 font-black shrink-0">A-Z</span>
                             )}
                           </div>
-                          <span className="text-[9px] font-black text-orange-600 bg-orange-100/70 border border-orange-200 px-1.5 py-0.5 rounded-md normal-case">
-                            📌 Vastgezet
+                          <span className="text-[9px] font-black text-orange-600 bg-orange-100/70 border border-orange-200 px-1.5 py-0.5 rounded-md normal-case shrink-0">
+                            📌
+                          </span>
+                        </div>
+                      </th>
+                      <th
+                        scope="col"
+                        onClick={() => setManagerAvailSortDay(prev => prev === 'hours_desc' ? 'hours_asc' : prev === 'hours_asc' ? 'name' : 'hours_desc')}
+                        className={`sticky left-[195px] top-0 z-30 w-[112px] min-w-[112px] max-w-[112px] px-2.5 py-4 text-right text-xs font-black uppercase tracking-wider border-b-2 border-r-2 border-orange-200 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.08)] cursor-pointer select-none transition-colors ${
+                          managerAvailSortDay === 'hours_desc' || managerAvailSortDay === 'hours_asc'
+                            ? 'bg-orange-100 text-orange-950'
+                            : 'bg-slate-100 text-slate-800 hover:bg-orange-50'
+                        }`}
+                        title="Klik om te sorteren op geplande weekuren (hoog/laag)"
+                      >
+                        <div className="flex flex-col items-end leading-tight">
+                          <span className="flex items-center gap-1 whitespace-nowrap">
+                            <span>Weekuren</span>
+                            <span className="text-[10px]">
+                              {managerAvailSortDay === 'hours_desc' ? '▼' : managerAvailSortDay === 'hours_asc' ? '▲' : '⇅'}
+                            </span>
+                          </span>
+                          <span className="text-[9px] font-semibold normal-case text-slate-500 mt-0.5 tabular-nums">
+                            Wk {selectedManagerWeek}
                           </span>
                         </div>
                       </th>
@@ -5328,7 +5504,7 @@ export default function ManagerDashboard({
                   <tbody className="bg-white">
                     {filteredEmployees.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-6 py-12 text-center text-xs text-slate-500 font-bold uppercase tracking-tight border-b border-slate-200">
+                        <td colSpan={9} className="px-6 py-12 text-center text-xs text-slate-500 font-bold uppercase tracking-tight border-b border-slate-200">
                           Geen medewerkers gevonden voor deze zoekfilters.
                         </td>
                       </tr>
@@ -5343,16 +5519,23 @@ export default function ManagerDashboard({
                         const effectiveResult = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
                         const employeeAvail = effectiveResult.availability;
                         const isFromRecurring = effectiveResult.source === 'recurring';
-                        const empWeekShifts = availShifts.filter(s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
-                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availShifts, emp.department);
+                        const empWeekShifts = availAllHoursShifts.filter(
+                          s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && !s.isOpenShift
+                        );
+                        const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availAllHoursShifts, emp.department);
                         const isScheduledThisWeek = empWeekShifts.length > 0;
+                        const availCompliance = checkWeeklyHoursCompliance(emp, empWeekHours, lang);
+                        const isVastEmp = emp.statuut === 'Vast';
+                        const availBarMax = isVastEmp ? HORECA_LEGAL_MAX_WEEKLY_HOURS : availCompliance.maxWeeklyLimit;
+                        const availFillPct = Math.min(100, Math.round((empWeekHours / availBarMax) * 100));
+                        const availNormMarkerPct = Math.round((VAST_CONTRACT_WEEKLY_HOURS / HORECA_LEGAL_MAX_WEEKLY_HOURS) * 100);
                         
                         return (
                           <React.Fragment key={emp.id}>
                           {showGroupBanner && (
                             <tr className={empDept === 'keuken' ? 'bg-amber-100/80' : 'bg-orange-100/70'}>
                               <td
-                                colSpan={8}
+                                colSpan={9}
                                 className={`px-5 py-2 text-[11px] font-black uppercase tracking-wider border-b-2 ${
                                   empDept === 'keuken'
                                     ? 'text-amber-950 border-amber-300'
@@ -5367,11 +5550,9 @@ export default function ManagerDashboard({
                           )}
                           <tr className="hover:bg-orange-50/30 transition-all group">
                             
-                            {/* Employee Bio details - Sticky First Column */}
-                            <td className={`sticky left-0 z-10 w-56 min-w-[220px] max-w-[220px] px-5 py-3.5 whitespace-nowrap bg-white group-hover:bg-orange-50/90 border-r-2 border-b border-orange-200 border-l-4 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors ${
-                              empDept === 'keuken' ? 'border-l-amber-400' : 'border-l-orange-400'
-                            }`}>
-                              <div className="flex items-center space-x-3 text-left">
+                            {/* Sticky Column 1: Employee Identity & Quick Actions */}
+                            <td className="sticky left-0 z-10 w-[195px] min-w-[195px] max-w-[195px] px-3.5 py-3 bg-white group-hover:bg-orange-50/90 border-r border-b border-orange-200 transition-colors">
+                              <div className="flex items-center space-x-2.5 text-left">
                                 <span 
                                   className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center font-black text-[10px] text-white uppercase shadow-sm border border-white shrink-0"
                                   style={{ backgroundColor: emp.color }}
@@ -5382,9 +5563,9 @@ export default function ManagerDashboard({
                                     (emp.name || '').split(' ').filter(Boolean).map(n => n[0]).join('')
                                   )}
                                 </span>
-                                <div className="truncate flex-1 min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <div className="flex items-center justify-between gap-1">
-                                    <p className="text-xs font-black text-slate-800 leading-tight uppercase truncate max-w-[100px]" title={emp.name}>{emp.name}</p>
+                                    <p className="text-xs font-black text-slate-900 leading-tight truncate" title={emp.name}>{emp.name}</p>
                                     <div className="flex items-center gap-1 shrink-0">
                                       <button
                                         type="button"
@@ -5392,7 +5573,7 @@ export default function ManagerDashboard({
                                         className="p-1 rounded-lg bg-orange-100 hover:bg-orange-200 text-orange-850 border border-orange-300 transition cursor-pointer shrink-0"
                                         title={`Geef/bewerk beschikbaarheid voor ${emp.name} (Week ${selectedManagerWeek} of vast)`}
                                       >
-                                        <PenLine size={12} className="text-orange-700" />
+                                        <PenLine size={11} className="text-orange-700" />
                                       </button>
                                       <button
                                         type="button"
@@ -5400,80 +5581,132 @@ export default function ManagerDashboard({
                                         className="p-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 transition cursor-pointer shrink-0"
                                         title="Bekijk alle weekdetails en uren van deze medewerker"
                                       >
-                                        <Eye size={12} />
+                                        <Eye size={11} />
                                       </button>
                                     </div>
                                   </div>
-                                  <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                                    <span className={`text-[8.5px] font-black uppercase px-1.5 py-0.2 rounded border ${
-                                      empDept === 'keuken'
-                                        ? 'bg-amber-100 text-amber-950 border-amber-300'
-                                        : 'bg-orange-100 text-orange-950 border-orange-200'
-                                    }`}>
-                                      {empDept === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                                  <div className="text-[10px] text-slate-600 font-semibold truncate mt-0.5">
+                                    <span className={empDept === 'keuken' ? 'text-amber-800 font-bold' : 'text-orange-700 font-bold'}>
+                                      {empDept === 'keuken' ? 'Keuken' : 'Zaal'}
                                     </span>
-                                    <span className="text-[9px] font-black uppercase text-orange-600 tracking-wider truncate">
-                                      {emp.statuut} {emp.contractDaysPerWeek === 4 ? '(4d)' : ''} ({emp.experience})
-                                    </span>
+                                    <span className="text-slate-400"> · </span>
+                                    <span>{emp.statuut}</span>
+                                    <span className="text-slate-400"> · </span>
+                                    <span>{emp.experience}</span>
                                   </div>
                                   {renderKitchenTaskBadges(emp, true)}
-                                  <div className="mt-1 flex flex-wrap items-center gap-1">
-                                    {isScheduledThisWeek ? (
-                                      <span className="text-[9px] font-black text-emerald-950 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-2xs">
-                                        <span>✅</span>
-                                        <span>Ingepland: {empWeekShifts.length} {empWeekShifts.length === 1 ? 'shift' : 'shifts'} ({empWeekHours}u)</span>
-                                      </span>
+                                  <div className="mt-0.5 text-[9.5px] font-medium text-slate-500 truncate">
+                                    {employeeAvail ? (
+                                      isFromRecurring
+                                        ? '🔁 Vaste herhaling'
+                                        : selectedManagerWeek === CURRENT_WEEK_NUMBER
+                                          ? 'Huidige week (vast)'
+                                          : selectedManagerWeek === NEXT_WEEK_NUMBER
+                                            ? 'Volgende week (vast)'
+                                            : selectedManagerWeek < CURRENT_WEEK_NUMBER
+                                              ? 'Archief'
+                                              : '✓ Specifiek ingediend'
                                     ) : (
-                                      <span className="text-[9px] font-bold text-amber-950 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md inline-flex items-center gap-1 shadow-2xs">
-                                        <span>⏳</span>
-                                        <span>Niet ingepland</span>
-                                      </span>
+                                      <span className="text-slate-400">Niet ingevuld</span>
                                     )}
                                   </div>
-                                  {employeeAvail ? (
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                      {isFromRecurring ? (
-                                        <span className="text-[8px] font-black text-indigo-900 bg-indigo-100 border border-indigo-300 px-1.5 py-0.5 rounded inline-flex items-center gap-0.5" title="Automatisch overgenomen van vaste beschikbaarheid van deze medewerker">
-                                          🔁 Vaste herhaling
-                                        </span>
-                                      ) : selectedManagerWeek === CURRENT_WEEK_NUMBER ? (
-                                        <span className="text-[8px] font-black text-amber-900 bg-amber-100 border border-amber-300 px-1 py-0.2 rounded inline-flex items-center gap-0.5" title="Huidige week (vastgelegd)">
-                                          <Lock size={7} /> Huidig (Vast)
-                                        </span>
-                                      ) : selectedManagerWeek === NEXT_WEEK_NUMBER ? (
-                                        <span className="text-[8px] font-black text-slate-800 bg-slate-200 border border-slate-300 px-1 py-0.2 rounded inline-flex items-center gap-0.5" title="Volgende week (vastgelegd)">
-                                          <Lock size={7} /> Volgende (Vast)
-                                        </span>
-                                      ) : selectedManagerWeek < CURRENT_WEEK_NUMBER ? (
-                                        <span className="text-[8px] font-black text-slate-600 bg-slate-100 border border-slate-300 px-1 py-0.2 rounded inline-block" title="Gearchiveerde week">
-                                          Archief
-                                        </span>
-                                      ) : (
-                                        <span className="text-[8px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.2 rounded inline-block" title="Komende week (specifiek ingediend)">
-                                          ✓ Specifiek
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <div className="mt-0.5">
-                                      <span className="text-[8px] font-bold text-slate-400 bg-slate-100 px-1 py-0.2 rounded inline-block">
-                                        Niet ingevuld
-                                      </span>
-                                    </div>
-                                  )}
                                   {(() => {
                                     const ls = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
                                     if (!ls) return null;
                                     return (
                                       <div
-                                        className="mt-1 text-[9.5px] font-semibold text-indigo-700 truncate flex items-center gap-1"
+                                        className="mt-0.5 text-[9.5px] font-medium text-indigo-700 truncate flex items-center gap-1"
                                         title={`${t('Laatst ingeplande dag:', 'Last scheduled day:')} ${ls.fullLabel}`}
                                       >
                                         <CalendarIcon size={9} className="shrink-0 text-indigo-500" />
-                                        <span className="truncate">{t('Laatst ingeplande dag:', 'Last scheduled day:')} {ls.dayLabel}</span>
+                                        <span className="truncate">{ls.dayLabel}</span>
                                       </div>
                                     );
                                   })()}
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Sticky Column 2: Dedicated Weekly Planned Hours Column (Clear & Never Clipped) */}
+                            <td
+                              className={`sticky left-[195px] z-10 w-[112px] min-w-[112px] max-w-[112px] px-2.5 py-3 text-right align-middle border-r-2 border-b border-orange-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] transition-colors ${
+                                availCompliance.isOvertime
+                                  ? 'bg-rose-50/95 group-hover:bg-rose-100/95'
+                                  : availCompliance.isVastUnderhours
+                                    ? 'bg-amber-50/90 group-hover:bg-amber-100/90'
+                                    : 'bg-white group-hover:bg-orange-50/90'
+                              }`}
+                              title={
+                                isScheduledThisWeek
+                                  ? `Week ${selectedManagerWeek}: ${empWeekHours}${hoursUnit} ingepland (${empWeekShifts.length} ${empWeekShifts.length === 1 ? 'shift' : 'shiften'})${availCompliance.message ? ` — ${availCompliance.message}` : ''}`
+                                  : `Week ${selectedManagerWeek}: nog 0${hoursUnit} ingepland`
+                              }
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-baseline justify-end gap-0.5 leading-none">
+                                  <span className={`text-sm font-black tabular-nums ${
+                                    availCompliance.isOvertime
+                                      ? 'text-rose-700'
+                                      : availCompliance.isVastUnderhours
+                                        ? 'text-amber-800'
+                                        : availCompliance.isWithinOvertimeQuota
+                                          ? 'text-sky-800'
+                                          : availCompliance.isVastOptimal
+                                            ? 'text-emerald-800'
+                                            : isScheduledThisWeek
+                                              ? 'text-slate-900'
+                                              : 'text-slate-400'
+                                  }`}>
+                                    {empWeekHours}{hoursUnit}
+                                  </span>
+                                  {isVastEmp && (
+                                    <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
+                                      /{VAST_CONTRACT_WEEKLY_HOURS}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="relative h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      availCompliance.isOvertime
+                                        ? 'bg-rose-500'
+                                        : availCompliance.isVastUnderhours
+                                          ? 'bg-amber-500'
+                                          : availCompliance.isWithinOvertimeQuota
+                                            ? 'bg-sky-500'
+                                            : availCompliance.isVastOptimal
+                                              ? 'bg-emerald-500'
+                                              : isScheduledThisWeek
+                                                ? 'bg-emerald-500'
+                                                : 'bg-slate-300'
+                                    }`}
+                                    style={{ width: `${availFillPct}%` }}
+                                  />
+                                  {isVastEmp && (
+                                    <div
+                                      className="absolute top-0 bottom-0 w-0.5 bg-slate-700/70"
+                                      style={{ left: `${availNormMarkerPct}%` }}
+                                    />
+                                  )}
+                                </div>
+
+                                <div className="text-[10px] font-bold leading-tight truncate">
+                                  {availCompliance.isOvertime ? (
+                                    <span className="text-rose-700">+{availCompliance.excessHours}{hoursUnit} over!</span>
+                                  ) : availCompliance.isVastUnderhours ? (
+                                    <span className="text-amber-800">-{availCompliance.shortageHours}{hoursUnit} tekort</span>
+                                  ) : availCompliance.isWithinOvertimeQuota ? (
+                                    <span className="text-sky-800">+{availCompliance.overtimeQuotaHours}{hoursUnit} ov.</span>
+                                  ) : availCompliance.isVastOptimal ? (
+                                    <span className="text-emerald-700">✓ Op norm</span>
+                                  ) : isScheduledThisWeek ? (
+                                    <span className="text-emerald-700 tabular-nums">
+                                      {empWeekShifts.length} {empWeekShifts.length === 1 ? 'shift' : 'sh.'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400 font-semibold">Niet gepland</span>
+                                  )}
                                 </div>
                               </div>
                             </td>
@@ -5798,18 +6031,36 @@ export default function ManagerDashboard({
                               <div className="space-y-2">
                                 {candidates.map((cand) => {
                                   const candEmp = employees.find(e => e.id === cand.employeeId);
+                                  const candWeekNum = shift.weekNumber || selectedManagerWeek;
+                                  const candWeekHours = calculateEmployeeWeeklyHours(
+                                    cand.employeeId,
+                                    candWeekNum,
+                                    isKitchenMode ? scopedShifts : shifts,
+                                    candEmp?.department
+                                  );
+                                  const candComp = checkWeeklyHoursCompliance(candEmp, candWeekHours, lang);
                                   return (
                                     <div 
                                       key={cand.employeeId}
                                       className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                                     >
                                       <div>
-                                        <div className="flex items-center gap-1.5">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
                                           <span className="font-black text-xs text-slate-850">{cand.employeeName}</span>
                                           {candEmp && renderStatuutBadge(candEmp.statuut)}
                                           {candEmp?.experience && (
                                             <span className="text-[9px] text-slate-500 font-semibold">({candEmp.experience})</span>
                                           )}
+                                          <span className={`text-[10.5px] font-black tabular-nums ${
+                                            candComp.isOvertime
+                                              ? 'text-rose-700'
+                                              : candComp.isVastUnderhours
+                                                ? 'text-amber-800'
+                                                : 'text-slate-700'
+                                          }`}>
+                                            · Wk {candWeekNum}: {candWeekHours}{hoursUnit}
+                                            {candEmp?.statuut === 'Vast' ? `/${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : ''}
+                                          </span>
                                         </div>
                                         {cand.note && (
                                           <p className="text-[11px] text-slate-600 italic mt-0.5">"{cand.note}"</p>
@@ -5921,6 +6172,9 @@ export default function ManagerDashboard({
                                 }`}>
                                   {getShiftDepartment(shift, employees) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
                                 </span>
+                                <span className="text-[10px] font-bold text-slate-600 tabular-nums">
+                                  · Wk {shift.weekNumber || selectedManagerWeek}: {calculateEmployeeWeeklyHours(requester.id, shift.weekNumber || selectedManagerWeek, isKitchenMode ? scopedShifts : shifts, requester.department)}{hoursUnit}
+                                </span>
                               </div>
                               <p className="text-[10px] text-slate-400 font-bold uppercase">Aangevraagd: {req.date}</p>
                             </div>
@@ -5935,11 +6189,11 @@ export default function ManagerDashboard({
                               <span>Tijdstip:</span>
                               <span className="font-bold text-slate-700">{formatShiftRangeDisplay(shift.startTime, shift.endTime, lang, shift.department || requester?.department || (isKitchenMode ? 'keuken' : 'zaal'))}</span>
                             </div>
-                            <div className="flex justify-between items-center">
+                            <div className="flex justify-between items-center gap-2">
                               <span className="font-bold text-slate-750">Ruilen met / Overname door:</span>
                               {targetEmp ? (
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-orange-100 border border-orange-200 text-orange-950">
-                                  {targetEmp.name}
+                                <span className="text-[11px] font-black text-orange-950 tabular-nums">
+                                  {targetEmp.name} · {calculateEmployeeWeeklyHours(targetEmp.id, shift.weekNumber || selectedManagerWeek, isKitchenMode ? scopedShifts : shifts, targetEmp.department)}{hoursUnit}/wk
                                 </span>
                               ) : (
                                 <span className="text-[11px] font-black uppercase text-orange-500 tracking-tight bg-orange-50 px-2.5 py-0.5 rounded-full border border-orange-100">Open Aanbod</span>
@@ -8195,6 +8449,12 @@ export default function ManagerDashboard({
                           const cEmp = employees.find(e => e.id === c.employeeId);
                           if (!cEmp) return null;
                           const isSelected = selectedShift.employeeId === c.employeeId;
+                          const cWeekHours = calculateEmployeeWeeklyHours(
+                            cEmp.id,
+                            modalWeekNumber,
+                            isKitchenMode ? scopedShifts : shifts,
+                            cEmp.department
+                          );
                           return (
                             <button
                               key={c.employeeId}
@@ -8216,11 +8476,11 @@ export default function ManagerDashboard({
                                   ? 'bg-indigo-600 text-white border-indigo-700 ring-2 ring-indigo-300' 
                                   : 'bg-white hover:bg-indigo-100 text-indigo-950 border-indigo-200'
                               }`}
-                              title={`Vorige week (W${c.previousWeekNumber}): ${formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))}. Klik om direct ${cEmp.name} te selecteren!`}
+                              title={`Vorige week (W${c.previousWeekNumber}): ${formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))} • Al ingepland in W${modalWeekNumber}: ${cWeekHours}${hoursUnit}. Klik om direct ${cEmp.name} te selecteren!`}
                             >
                               <Repeat size={11} className={isSelected ? 'text-white' : 'text-indigo-600'} />
                               <span>{cEmp.name}</span>
-                              <span className="text-[9.5px] font-bold opacity-80">({formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))})</span>
+                              <span className="text-[9.5px] font-bold opacity-85 tabular-nums">({cWeekHours}{hoursUnit}/wk · {formatShiftRangeDisplay(c.previousShift.startTime, c.previousShift.endTime, lang, c.previousShift.department || cEmp.department || (isKitchenMode ? 'keuken' : 'zaal'))})</span>
                             </button>
                           );
                         })}
@@ -8271,9 +8531,11 @@ export default function ManagerDashboard({
                             scopedShifts,
                             availabilities
                           ).length > 0;
+                          const eWkHours = calculateEmployeeWeeklyHours(e.id, modalWeekNumber, scopedShifts, e.department);
+                          const hoursLabel = e.statuut === 'Vast' ? `${eWkHours}/${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : `${eWkHours}${hoursUnit}/wk`;
                           return (
                             <option key={e.id} value={e.id}>
-                              {isContinuityCandidate ? '🔁 ' : ''}{e.name} (🍳 {t('Keuken', 'Kitchen')} - {e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                              {isContinuityCandidate ? '🔁 ' : ''}{e.name} — {hoursLabel} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
                             </option>
                           );
                         })
@@ -8288,9 +8550,11 @@ export default function ManagerDashboard({
                                 scopedShifts,
                                 availabilities
                               ).length > 0;
+                              const eWkHours = calculateEmployeeWeeklyHours(e.id, modalWeekNumber, shifts, e.department);
+                              const hoursLabel = e.statuut === 'Vast' ? `${eWkHours}/${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : `${eWkHours}${hoursUnit}/wk`;
                               return (
                                 <option key={e.id} value={e.id}>
-                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} — {hoursLabel} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
                                 </option>
                               );
                             })}
@@ -8304,9 +8568,11 @@ export default function ManagerDashboard({
                                 scopedShifts,
                                 availabilities
                               ).length > 0;
+                              const eWkHours = calculateEmployeeWeeklyHours(e.id, modalWeekNumber, shifts, e.department);
+                              const hoursLabel = e.statuut === 'Vast' ? `${eWkHours}/${VAST_CONTRACT_WEEKLY_HOURS}${hoursUnit}` : `${eWkHours}${hoursUnit}/wk`;
                               return (
                                 <option key={e.id} value={e.id}>
-                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT ✨' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
+                                  {isContinuityCandidate ? '🔁 ' : ''}{e.name} — {hoursLabel} ({e.statuut}{isContinuityCandidate ? ' • CONTINUÏTEIT' : ''}{e.birthDate && calculateAge(e.birthDate) ? ` - ${calculateAge(e.birthDate)}j` : ''})
                                 </option>
                               );
                             })}
@@ -10370,6 +10636,19 @@ export default function ManagerDashboard({
       <MenuCardModal
         isOpen={showMenuModal}
         onClose={() => setShowMenuModal(false)}
+      />
+
+      {/* Globaal Overzicht Geplande Weekuren per Medewerker (vanuit elk tabblad bereikbaar) */}
+      <WeeklyHoursDrawer
+        isOpen={showWeeklyHoursDrawer}
+        onClose={() => setShowWeeklyHoursDrawer(false)}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        shifts={isKitchenMode ? scopedShifts : shifts}
+        selectedWeek={selectedManagerWeek}
+        isKitchenMode={isKitchenMode}
+        initialDepartment={isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : activeSubTab === 'zaal' ? 'zaal' : 'all'}
+        onQuickAddShift={(empId, dayIdx) => handleOpenAddShift(empId, dayIdx)}
+        onEditShift={(shift) => handleOpenEditShift(shift)}
       />
 
     </div>
