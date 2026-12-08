@@ -113,11 +113,15 @@ import {
   isWeekCurrentOrUpcoming,
   getWeekOrderWeight,
   isRecurringApplicableToWeek,
-  DAYS_SHORT_NL
+  DAYS_SHORT_NL,
+  addISOWeeks,
+  getEffectiveEmployeeAvailability
 } from '../utils/weekUtils';
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import StaffHoursTracker from './StaffHoursTracker';
-import { calculateShiftDurationHours, getShiftTimingDetails } from '../utils/employeeAgeUtils';
+import StaffNextShiftHero from './StaffNextShiftHero';
+import { calculateShiftDurationHours, getShiftTimingDetails, isMinorStudent, isShiftEndingAfter23 } from '../utils/employeeAgeUtils';
+import { buildWorkedHoursEntryId, resolveShiftClockTimes } from '../utils/workedHoursUtils';
 import { buildMessengerUrl } from '../utils/whatsappNotificationUtils';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
@@ -596,9 +600,10 @@ export default function StaffPortal({
   const [showRosterArchiveMenu, setShowRosterArchiveMenu] = useState<boolean>(false);
   const [showAvailArchiveMenu, setShowAvailArchiveMenu] = useState<boolean>(false);
 
-  // Availability state: default to the first open week (CURRENT_WEEK_NUMBER + 2)
-  const [selectedWeek, setSelectedWeek] = useState<number>(CURRENT_WEEK_NUMBER + 2);
+  // Availability state: default to the first open week (CURRENT_WEEK_NUMBER + 2 ISO-safe)
+  const [selectedWeek, setSelectedWeek] = useState<number>(() => addISOWeeks(CURRENT_WEEK_NUMBER, 2));
   const [tempAvailability, setTempAvailability] = useState<Record<number, { status: DayAvailability['status'], notes: string, startTime?: string, endTime?: string }>>({});
+  const [swapBoardOnlyMyDept, setSwapBoardOnlyMyDept] = useState<boolean>(true);
   
   // Availability submission confirmation modal state (eenmalige bevestiging per indiening)
   const [showAvailConfirmModal, setShowAvailConfirmModal] = useState<boolean>(false);
@@ -2047,6 +2052,23 @@ export default function StaffPortal({
             </div>
           )}
 
+          {/* Eerstvolgende Shift Hero + 1-Tik Agenda (.ics) + Beschikbaarheid Herinnering */}
+          <StaffNextShiftHero
+            currentEmployee={currentEmployee}
+            employees={employees}
+            shifts={scopedPortalShifts}
+            availabilities={availabilities}
+            appSettings={appSettings}
+            lang={lang}
+            onAcknowledgeShift={handleAcknowledgeClick}
+            onJumpToAvailability={(wk) => {
+              setSelectedWeek(wk);
+              setActiveSubTab('beschikbaarheid');
+              setSuccessMsg(null);
+            }}
+            onJumpToWeek={(wk) => setSelectedRosterWeek(wk)}
+          />
+
           {/* Week Selector Dropdown for Schedule (Speciale dagen bovenaan) */}
           <div className="bg-white p-4 sm:p-5 rounded-3xl border-2 border-orange-100 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3.5">
             <div className="flex items-center gap-3">
@@ -2070,12 +2092,12 @@ export default function StaffPortal({
               <button
                 type="button"
                 onClick={() => {
-                  if (selectedRosterWeek > CURRENT_WEEK_NUMBER) {
-                    setSelectedRosterWeek(prev => prev - 1);
+                  if (getWeekOrderWeight(selectedRosterWeek) > getWeekOrderWeight(CURRENT_WEEK_NUMBER)) {
+                    setSelectedRosterWeek(prev => addISOWeeks(prev, -1));
                   }
                 }}
-                disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER || selectedRosterWeek <= CURRENT_WEEK_NUMBER}
-                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition"
+                disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER || getWeekOrderWeight(selectedRosterWeek) <= getWeekOrderWeight(CURRENT_WEEK_NUMBER)}
+                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition cursor-pointer"
                 title={t('Vorige week', 'Previous week')}
               >
                 <ChevronLeft size={16} />
@@ -2132,10 +2154,10 @@ export default function StaffPortal({
               <button
                 type="button"
                 onClick={() => {
-                  setSelectedRosterWeek(prev => prev + 1);
+                  setSelectedRosterWeek(prev => addISOWeeks(prev, 1));
                 }}
                 disabled={selectedRosterWeek === SPECIAL_DAYS_WEEK_NUMBER}
-                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition"
+                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed text-slate-700 transition cursor-pointer"
                 title={t('Volgende week', 'Next week')}
               >
                 <ChevronRight size={16} />
@@ -2196,6 +2218,16 @@ export default function StaffPortal({
               <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-slate-600">{t('Diensten delen of opslaan:', 'Share or save shifts:')}</span>
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => exportEmployeeToGoogleCalendarICS(currentEmployee, personalShifts, selectedRosterWeek, lang)}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title={t('Direct alle diensten van deze week als .ics bestand downloaden voor Apple, Google of Outlook', 'Download all shifts this week directly as .ics for Apple, Google or Outlook')}
+                  >
+                    <Download size={12} className="text-orange-400" />
+                    <span>{t('1-tik .ics', '1-tap .ics')}</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -2594,6 +2626,81 @@ export default function StaffPortal({
                         <span className="hidden sm:inline">{t('Agenda', 'Calendar')}</span>
                       </button>
                     </div>
+
+                    {/* 1-Tik Gewerkte Uren Bevestigen direct vanaf dienstkaart */}
+                    {!isCancelled && onSaveWorkedHours && (() => {
+                      const shiftWeekNum = sh.weekNumber ?? selectedRosterWeek;
+                      const existingWorked = workedHours.find(
+                        w => w.employeeId === currentEmployee.id && w.weekNumber === shiftWeekNum && w.day === sh.day
+                      );
+                      if (existingWorked) {
+                        return (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-black/10 text-[11px]">
+                            <span className="font-bold text-emerald-800 flex items-center gap-1 tabular-nums">
+                              <CheckCheck size={13} className="text-emerald-600" />
+                              <span>{t(`Gewerkt bevestigd: ${existingWorked.hours}u`, `Worked confirmed: ${existingWorked.hours}h`)}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveSubTab('uren')}
+                              className="text-[11px] font-bold text-slate-600 hover:text-orange-700 underline cursor-pointer"
+                            >
+                              {t('Aanpassen', 'Edit')}
+                            </button>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="flex items-center gap-2 pt-1.5 border-t border-black/10">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const resolved = resolveShiftClockTimes(sh);
+                              const confirmedHrs = shiftHrs > 0 ? shiftHrs : 6;
+                              onSaveWorkedHours({
+                                id: buildWorkedHoursEntryId(shiftWeekNum, sh.day, currentEmployee.id),
+                                employeeId: currentEmployee.id,
+                                employeeName: currentEmployee.name,
+                                department: shiftDeptKey,
+                                weekNumber: shiftWeekNum,
+                                day: sh.day,
+                                shiftId: sh.id,
+                                actualStartTime: resolved.startTime,
+                                actualEndTime: resolved.endTime,
+                                breakMinutes: 0,
+                                hours: confirmedHrs,
+                                notes: sh.notes ? `Conform planning (${sh.notes})` : 'Conform planning',
+                                updatedAt: Date.now(),
+                                updatedBy: currentEmployee.name
+                              });
+                              setSuccessMsg(
+                                t(
+                                  `✓ ${getDayName(sh.day, lang)}: ${confirmedHrs}u bevestigd zoals gepland.`,
+                                  `✓ ${getDayName(sh.day, lang)}: ${confirmedHrs}h confirmed as scheduled.`
+                                )
+                              );
+                              setTimeout(() => setSuccessMsg(null), 4000);
+                            }}
+                            className="flex-1 py-1.5 px-2.5 bg-white/90 hover:bg-white text-emerald-800 border border-emerald-300 rounded-xl text-[11px] font-black transition flex items-center justify-center gap-1.5 cursor-pointer tabular-nums"
+                          >
+                            <Check size={12} className="stroke-[3]" />
+                            <span>
+                              {t(
+                                `Uren bevestigen zoals gepland (${shiftHrs}${hoursUnit})`,
+                                `Confirm hours as scheduled (${shiftHrs}${hoursUnit})`
+                              )}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveSubTab('uren')}
+                            className="py-1.5 px-2.5 bg-white/75 hover:bg-white text-slate-700 border border-slate-200 rounded-xl text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                          >
+                            {t('Afwijkend', 'Different')}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )})}
               </div>
@@ -3618,12 +3725,37 @@ export default function StaffPortal({
               .filter(s => !reqShiftIds.has(s.id))
               .map(shift => ({ req: null as SwapRequest | null, shift }));
 
-            const combinedOpenBoard = [...pendingOpenSwapReqs, ...extraOpenShifts].sort((a, b) => {
+            const rawCombinedOpenBoard = [...pendingOpenSwapReqs, ...extraOpenShifts].sort((a, b) => {
               const wA = getWeekOrderWeight(a.shift.weekNumber, CURRENT_WEEK_NUMBER);
               const wB = getWeekOrderWeight(b.shift.weekNumber, CURRENT_WEEK_NUMBER);
               if (wA !== wB) return wA - wB;
               return a.shift.day - b.shift.day;
             });
+
+            const myDept = getEmployeeDepartment(currentEmployee);
+            const currentIsMinor = isMinorStudent(currentEmployee);
+
+            // Filter out shifts ineligible for minors (<18 past 23:00)
+            const minorHiddenCount = currentIsMinor
+              ? rawCombinedOpenBoard.filter(({ shift }) =>
+                  isShiftEndingAfter23(shift.endTime, shift.day, shift.notes, shift.weekNumber || CURRENT_WEEK_NUMBER)
+                ).length
+              : 0;
+
+            const ageEligibleBoard = currentIsMinor
+              ? rawCombinedOpenBoard.filter(
+                  ({ shift }) =>
+                    !isShiftEndingAfter23(shift.endTime, shift.day, shift.notes, shift.weekNumber || CURRENT_WEEK_NUMBER)
+                )
+              : rawCombinedOpenBoard;
+
+            const otherDeptCount = ageEligibleBoard.filter(
+              ({ shift }) => (shift.department || 'zaal') !== myDept
+            ).length;
+
+            const combinedOpenBoard = swapBoardOnlyMyDept
+              ? ageEligibleBoard.filter(({ shift }) => (shift.department || 'zaal') === myDept)
+              : ageEligibleBoard;
 
             return (
               <div className="bg-gradient-to-r from-amber-50/90 via-orange-50/80 to-amber-50/90 rounded-3xl p-5 sm:p-6 border-2 border-amber-300 shadow-sm space-y-4">
@@ -3633,23 +3765,55 @@ export default function StaffPortal({
                       📢
                     </div>
                     <div>
-                      <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight flex items-center gap-2">
+                      <h3 className="font-extrabold text-sm sm:text-base text-slate-900 uppercase tracking-tight flex items-center gap-2 flex-wrap">
                         <span>{t('Openstaande Shiften (Ruilbord)', 'Open Shifts (Board)')}</span>
                         {combinedOpenBoard.length > 0 && (
-                          <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300">
+                          <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300 tabular-nums">
                             {combinedOpenBoard.length} {combinedOpenBoard.length === 1 ? t('open dienst', 'open shift') : t('open diensten', 'open shifts')}
                           </span>
                         )}
                       </h3>
                       <p className="text-xs text-slate-600 font-medium">
                         {t(
-                          'Diensten die zijn opengesteld door de beheerder of collega\'s. Schrijf je in om aan te geven dat je kunt inspringen!',
-                          'Shifts opened up by the manager or colleagues. Sign up to let everyone know you can step in!'
+                          `Standaard gefilterd op jouw afdeling (${getDeptLabel(myDept, lang)}) en geschikte einduren.`,
+                          `Filtered by default to your department (${getDeptLabel(myDept, lang)}) and eligible hours.`
                         )}
                       </p>
                     </div>
                   </div>
+
+                  {otherDeptCount > 0 && !isEffectiveKitchenPortal && !isZaalOnlyStaff && (
+                    <div className="inline-flex items-center bg-white p-0.5 rounded-xl border border-amber-200 shrink-0 self-start sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => setSwapBoardOnlyMyDept(true)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                          swapBoardOnlyMyDept ? 'bg-orange-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {t(`Alleen ${getDeptLabel(myDept, lang)}`, `${getDeptLabel(myDept, lang)} only`)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSwapBoardOnlyMyDept(false)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                          !swapBoardOnlyMyDept ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {t(`Alle (+${otherDeptCount})`, `All (+${otherDeptCount})`)}
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                {minorHiddenCount > 0 && (
+                  <div className="px-3.5 py-2 rounded-xl bg-white/80 border border-amber-200 text-[11px] text-amber-950 font-semibold">
+                    {t(
+                      `ℹ️ ${minorHiddenCount} sluitdienst${minorHiddenCount === 1 ? '' : 'en'} na 23:00 automatisch verborgen (wettelijke regel voor minderjarige jobstudenten).`,
+                      `ℹ️ ${minorHiddenCount} late shift${minorHiddenCount === 1 ? '' : 's'} past 23:00 automatically hidden (legal rule for minor students).`
+                    )}
+                  </div>
+                )}
 
                 {combinedOpenBoard.length === 0 ? (
                   <div className="bg-white/85 rounded-2xl p-6 text-center border-2 border-dashed border-amber-200 text-slate-500 text-xs font-semibold">
@@ -5248,6 +5412,104 @@ export default function StaffPortal({
                     )}
                   </div>
 
+                  {/* Snel invullen in 10 seconden: Kopieer vorige week + weekpresets */}
+                  {!isSelectedLocked && !isSpecialDays && (() => {
+                    const prevWeekNum = addISOWeeks(selectedWeek, -1);
+                    const prevEff = getEffectiveEmployeeAvailability(currentEmployee, prevWeekNum, availabilities);
+                    const hasPrevWeekData = Boolean(prevEff.availability && prevEff.availability.days.length > 0);
+
+                    const applyCopyPreviousWeek = () => {
+                      if (!prevEff.availability) return;
+                      const nextTemp: Record<number, { status: DayAvailability['status'], notes: string, startTime?: string, endTime?: string }> = {};
+                      for (let dIdx = 0; dIdx < 7; dIdx++) {
+                        const prevDay = prevEff.availability.days.find(d => d.day === dIdx);
+                        if (prevDay) {
+                          nextTemp[dIdx] = {
+                            status: prevDay.status,
+                            notes: prevDay.notes || '',
+                            startTime: prevDay.startTime,
+                            endTime: prevDay.endTime
+                          };
+                        } else {
+                          nextTemp[dIdx] = { status: 'available', notes: '' };
+                        }
+                      }
+                      setTempAvailability(nextTemp);
+                      setSuccessMsg(
+                        t(
+                          `✓ Beschikbaarheid van Week ${prevWeekNum} gekopieerd naar Week ${selectedWeek}. Klik onderaan op 'Opslaan & Versturen' om te bevestigen.`,
+                          `✓ Copied Week ${prevWeekNum} availability into Week ${selectedWeek}. Click 'Save & Send' below to submit.`
+                        )
+                      );
+                      setTimeout(() => setSuccessMsg(null), 4500);
+                    };
+
+                    const applyWeekPreset = (preset: 'full_day' | 'evening' | 'unavailable') => {
+                      const nextTemp: Record<number, { status: DayAvailability['status'], notes: string, startTime?: string, endTime?: string }> = {};
+                      for (let dIdx = 0; dIdx < 7; dIdx++) {
+                        if (preset === 'unavailable') {
+                          nextTemp[dIdx] = { status: 'unavailable', notes: '' };
+                        } else if (preset === 'evening') {
+                          nextTemp[dIdx] = {
+                            status: 'available',
+                            notes: '',
+                            startTime: isKitchenAvailMode ? '16u00' : '17:00',
+                            endTime: isKitchenAvailMode ? undefined : 'sluit'
+                          };
+                        } else {
+                          nextTemp[dIdx] = {
+                            status: 'available',
+                            notes: '',
+                            startTime: isKitchenAvailMode ? '11u00' : dIdx === 6 ? '10:00' : '11:00',
+                            endTime: isKitchenAvailMode ? undefined : 'sluit'
+                          };
+                        }
+                      }
+                      setTempAvailability(nextTemp);
+                    };
+
+                    return (
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                          {t('Snel invullen (10 sec):', 'Quick fill (10 sec):')}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {hasPrevWeekData && (
+                            <button
+                              type="button"
+                              onClick={applyCopyPreviousWeek}
+                              className="min-h-[36px] px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Copy size={13} />
+                              <span>{t(`Zelfde als Week ${prevWeekNum}`, `Same as Week ${prevWeekNum}`)}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => applyWeekPreset('full_day')}
+                            className="min-h-[36px] px-2.5 py-1.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                          >
+                            {t('Hele week hele dag', 'All week full day')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyWeekPreset('evening')}
+                            className="min-h-[36px] px-2.5 py-1.5 bg-white hover:bg-amber-50 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                          >
+                            {t('Hele week enkel avond', 'All week evenings only')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyWeekPreset('unavailable')}
+                            className="min-h-[36px] px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                          >
+                            {t('Hele week niet beschikbaar', 'All week unavailable')}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-7 gap-4">
                     {DAYS_OF_WEEK.map((_, dayIdx) => {
                       const dayName = getDayName(dayIdx, lang);
@@ -6602,12 +6864,12 @@ export default function StaffPortal({
         />
       )}
 
-      {/* SMARTPHONE VASTE ONDERBALK (Thumb-zone navigation) */}
+      {/* SMARTPHONE VASTE ONDERBALK (Rustige 4-knops duimnavigatie) */}
       <nav
         aria-label={t('Mobiel personeelsmenu', 'Mobile staff menu')}
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-orange-200/80 shadow-[0_-8px_24px_-6px_rgba(15,23,42,0.12)] px-1.5 pt-1.5 pb-safe"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-8px_24px_-6px_rgba(15,23,42,0.10)] px-2 pt-1.5 pb-safe"
       >
-        <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
+        <div className="grid grid-cols-4 gap-1.5 max-w-lg mx-auto">
           <button
             type="button"
             onClick={() => {
@@ -6615,12 +6877,12 @@ export default function StaffPortal({
               setShowStaffMobileMoreSheet(false);
               setSuccessMsg(null);
             }}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              activeSubTab === 'rooster' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            className={`min-h-[48px] py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+              activeSubTab === 'rooster' ? 'bg-orange-50 text-orange-700 font-black' : 'text-slate-500'
             }`}
           >
-            <CalendarIcon size={18} />
-            <span className="truncate max-w-full">{t('Planning', 'Schedule')}</span>
+            <CalendarIcon size={19} />
+            <span className="truncate max-w-full">{t('Mijn Rooster', 'Schedule')}</span>
           </button>
 
           <button
@@ -6630,12 +6892,12 @@ export default function StaffPortal({
               setShowStaffMobileMoreSheet(false);
               setSuccessMsg(null);
             }}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              activeSubTab === 'beschikbaarheid' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            className={`min-h-[48px] py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+              activeSubTab === 'beschikbaarheid' ? 'bg-orange-50 text-orange-700 font-black' : 'text-slate-500'
             }`}
           >
-            <Sparkles size={18} />
-            <span className="truncate max-w-full">{t('Beschikb.', 'Avail.')}</span>
+            <Sparkles size={19} />
+            <span className="truncate max-w-full">{t('Beschikbaar', 'Avail.')}</span>
           </button>
 
           <button
@@ -6645,45 +6907,30 @@ export default function StaffPortal({
               setShowStaffMobileMoreSheet(false);
               setSuccessMsg(null);
             }}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              activeSubTab === 'uren' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
+            className={`min-h-[48px] py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+              activeSubTab === 'uren' ? 'bg-orange-50 text-orange-700 font-black' : 'text-slate-500'
             }`}
           >
-            <Clock size={18} />
+            <Clock size={19} />
             <span className="truncate max-w-full">{t('Uren', 'Hours')}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setActiveSubTab('berichten');
-              setShowStaffMobileMoreSheet(false);
-              setSuccessMsg(null);
-            }}
-            className={`relative py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              activeSubTab === 'berichten' ? 'bg-orange-50 text-orange-600' : 'text-slate-500'
-            }`}
-          >
-            <Megaphone size={18} />
-            <span className="truncate max-w-full">{t('Berichten', 'Messages')}</span>
-            {unreadNoticesCount > 0 && (
-              <span className="absolute top-1 right-2.5 px-1.5 py-0.5 bg-rose-500 text-white rounded-full text-[9px] font-black leading-none">
-                {unreadNoticesCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setShowStaffMobileMoreSheet(prev => !prev)}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-black transition cursor-pointer ${
-              showStaffMobileMoreSheet || ['keuken', 'ruilen', 'collegas', 'instellingen'].includes(activeSubTab)
-                ? 'bg-orange-50 text-orange-600'
+            className={`relative min-h-[48px] py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+              showStaffMobileMoreSheet || ['berichten', 'keuken', 'ruilen', 'collegas', 'instellingen'].includes(activeSubTab)
+                ? 'bg-orange-50 text-orange-700 font-black'
                 : 'text-slate-500'
             }`}
           >
-            <MoreHorizontal size={18} />
+            <MoreHorizontal size={19} />
             <span className="truncate max-w-full">{t('Meer', 'More')}</span>
+            {unreadNoticesCount > 0 && (
+              <span className="absolute top-1.5 right-3 px-1.5 py-0.5 bg-rose-600 text-white rounded-full text-[9px] font-black leading-none tabular-nums">
+                {unreadNoticesCount}
+              </span>
+            )}
           </button>
         </div>
       </nav>
@@ -6704,7 +6951,7 @@ export default function StaffPortal({
                   {t('Extra Opties', 'More Options')} • {currentEmployee.name}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  {t("Ruilen, collega's, richtlijnen & profiel", 'Swaps, colleagues, handbook & profile')}
+                  {t("Berichten, ruilen, collega's, richtlijnen & profiel", 'Messages, swaps, colleagues, handbook & profile')}
                 </p>
               </div>
               <button
@@ -6717,6 +6964,33 @@ export default function StaffPortal({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('berichten');
+                  setShowStaffMobileMoreSheet(false);
+                  setSuccessMsg(null);
+                }}
+                className={`col-span-2 p-3.5 rounded-2xl border-2 text-left flex items-center justify-between gap-2.5 cursor-pointer ${
+                  activeSubTab === 'berichten'
+                    ? 'bg-orange-50 border-orange-400 text-orange-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Megaphone size={18} className="text-orange-600 shrink-0" />
+                  <div>
+                    <div className="text-xs font-black uppercase">{t('Berichten & Mededelingen', 'Messages & Notices')}</div>
+                    <div className="text-[10px] text-slate-500">{t('Updates van beheerder & team', 'Updates from manager & team')}</div>
+                  </div>
+                </div>
+                {unreadNoticesCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white shrink-0 tabular-nums">
+                    {unreadNoticesCount}
+                  </span>
+                )}
+              </button>
+
               {canViewKitchen && (
                 <button
                   type="button"

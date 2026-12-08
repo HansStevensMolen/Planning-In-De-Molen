@@ -11,6 +11,7 @@ import {
   TrendingUp,
   Users,
   CheckCircle2,
+  Upload,
   X
 } from 'lucide-react';
 import {
@@ -28,6 +29,7 @@ import {
   getComparable2025HoursForDepartment,
   getComparable2025RevenuePerHourForDepartment,
   getComparable2025ScopeSummary,
+  getCustomForecastWeekNumbers,
   getDecember2026DayForecast,
   getDecember2026WeekComparable2025Summary,
   getForecastHoursForDepartment,
@@ -42,6 +44,8 @@ import {
   getManagerDailyWorkedHoursSummary,
   resolveShiftClockTimes
 } from '../utils/workedHoursUtils';
+import { getStoredCustomHistoricalMonths } from '../utils/customHistoricalForecast';
+import HistoricalMonthlyImportModal from './HistoricalMonthlyImportModal';
 
 interface ManagerDailyWorkedHoursOverviewProps {
   employees: Employee[];
@@ -79,11 +83,19 @@ export default function ManagerDailyWorkedHoursOverview({
   const [selectedDayDetail, setSelectedDayDetail] = useState<number | null>(null);
   const [mobileDayIdx, setMobileDayIdx] = useState<number>(() => (new Date().getDay() + 6) % 7);
   const [editCell, setEditCell] = useState<ManagerEditCellState | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [customForecastVersion, setCustomForecastVersion] = useState(0);
+
+  const customMonthsCount = useMemo(
+    () => getStoredCustomHistoricalMonths().length,
+    [customForecastVersion]
+  );
 
   const availableWeeks = useMemo(() => {
     const weekSet = new Set<number>();
     AVAILABLE_WEEKS.forEach(w => weekSet.add(w.weekNumber));
     FORECAST_WEEK_NUMBERS.forEach(w => weekSet.add(w));
+    getCustomForecastWeekNumbers().forEach(w => weekSet.add(w));
     shifts.forEach(s => {
       if (typeof s.weekNumber === 'number' && s.weekNumber > 0) weekSet.add(s.weekNumber);
     });
@@ -92,13 +104,13 @@ export default function ManagerDailyWorkedHoursOverview({
     });
     weekSet.add(CURRENT_WEEK_NUMBER);
     return Array.from(weekSet).sort((a, b) => getWeekOrderWeight(a) - getWeekOrderWeight(b));
-  }, [shifts, workedHours]);
+  }, [shifts, workedHours, customForecastVersion]);
 
   const weekMeta = getWeekMeta(selectedWeek);
 
   const dayForecasts = useMemo(
     () => Array.from({ length: 7 }, (_, dayIdx) => getDecember2026DayForecast(selectedWeek, dayIdx)),
-    [selectedWeek]
+    [selectedWeek, customForecastVersion]
   );
 
   const dayHolidayInfos = useMemo(
@@ -108,12 +120,12 @@ export default function ManagerDailyWorkedHoursOverview({
 
   const dayComparablePrev = useMemo(
     () => Array.from({ length: 7 }, (_, dayIdx) => getWeekDayComparablePreviousYear(selectedWeek, dayIdx)),
-    [selectedWeek]
+    [selectedWeek, customForecastVersion]
   );
 
   const week2025Ref = useMemo(
     () => getDecember2026WeekComparable2025Summary(selectedWeek, departmentFilter),
-    [selectedWeek, departmentFilter]
+    [selectedWeek, departmentFilter, customForecastVersion]
   );
 
   const summary = useMemo(() => {
@@ -427,6 +439,21 @@ export default function ManagerDailyWorkedHoursOverview({
             />
             <span>Incl. concept-rooster</span>
           </label>
+
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            title="Upload een CSV- of Excel-bestand met maandcijfers (Horeca Inkomsten per Gewerkt Uur) om direct richturen voor volgend jaar te berekenen"
+          >
+            <Upload size={14} />
+            <span>Importeer CSV/Excel</span>
+            {customMonthsCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-white/20 text-[10px] font-black tabular-nums">
+                +{customMonthsCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -1416,6 +1443,13 @@ export default function ManagerDailyWorkedHoursOverview({
             </form>
           </div>
         </div>
+      )}
+
+      {showImportModal && (
+        <HistoricalMonthlyImportModal
+          onClose={() => setShowImportModal(false)}
+          onDataUpdated={() => setCustomForecastVersion(v => v + 1)}
+        />
       )}
     </div>
   );

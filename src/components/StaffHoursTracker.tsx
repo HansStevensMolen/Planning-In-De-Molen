@@ -286,6 +286,44 @@ export default function StaffHoursTracker({
     showToast(`${DAYS_FULL_NL[dayIdx]}: ${breakdown.scheduledHours}u bevestigd als effectief gewerkt.`);
   };
 
+  const unconfirmedScheduledDayIndices = useMemo(() => {
+    return dayBreakdowns
+      .map((d, idx) => (d.source !== 'actual' && d.scheduledShifts.length > 0 ? idx : -1))
+      .filter(idx => idx >= 0);
+  }, [dayBreakdowns]);
+
+  const handleQuickConfirmAllScheduledDays = () => {
+    if (!onSaveWorkedHours || unconfirmedScheduledDayIndices.length === 0) return;
+    let totalConfirmed = 0;
+    unconfirmedScheduledDayIndices.forEach(dayIdx => {
+      const breakdown = dayBreakdowns[dayIdx];
+      const firstShift = breakdown.scheduledShifts[0];
+      if (!firstShift) return;
+      const resolved = resolveShiftClockTimes(firstShift);
+      onSaveWorkedHours({
+        id: buildWorkedHoursEntryId(selectedWeek, dayIdx, currentEmployee.id),
+        employeeId: currentEmployee.id,
+        employeeName: currentEmployee.name,
+        department: firstShift.department || currentEmployee.department || 'zaal',
+        weekNumber: selectedWeek,
+        day: dayIdx,
+        shiftId: firstShift.id,
+        actualStartTime: resolved.startTime,
+        actualEndTime: resolved.endTime,
+        breakMinutes: 0,
+        hours: breakdown.scheduledHours,
+        notes: firstShift.notes ? `Conform planning (${firstShift.notes})` : 'Conform planning',
+        updatedAt: Date.now(),
+        updatedBy: currentEmployee.name
+      });
+      totalConfirmed += breakdown.scheduledHours;
+    });
+    const rounded = Math.round(totalConfirmed * 100) / 100;
+    showToast(
+      `Alle ${unconfirmedScheduledDayIndices.length} geplande dagen (${rounded}u) in 1 klik bevestigd zoals gepland.`
+    );
+  };
+
   const handleSaveEditor = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editorState || !onSaveWorkedHours) return;
@@ -717,13 +755,27 @@ export default function StaffHoursTracker({
             </p>
           </div>
 
-          <div className="flex items-center gap-3 text-[11px] font-bold text-slate-600 shrink-0">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Zelf opgegeven
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-orange-400 inline-block" /> Planning (fallback)
-            </span>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onSaveWorkedHours && unconfirmedScheduledDayIndices.length > 0 && (
+              <button
+                type="button"
+                onClick={handleQuickConfirmAllScheduledDays}
+                className="min-h-[38px] px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <CheckCheck size={14} />
+                <span>
+                  Bevestig alle {unconfirmedScheduledDayIndices.length} dagen zoals gepland
+                </span>
+              </button>
+            )}
+            <div className="flex items-center gap-3 text-[11px] font-bold text-slate-600">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Zelf opgegeven
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-orange-400 inline-block" /> Planning (fallback)
+              </span>
+            </div>
           </div>
         </div>
 
