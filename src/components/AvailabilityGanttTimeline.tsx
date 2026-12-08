@@ -54,7 +54,9 @@ import {
   getComparable2025StatusForDepartment,
   getDecember2026DayForecast,
   getDecember2026WeekComparable2025Summary,
+  getForecastHoursForDepartment,
   getHoursStatusBadgeMeta,
+  getReferenceShortTag,
   getWeekDayBelgianHolidayInfo,
   getWeekDayComparablePreviousYear
 } from '../utils/december2026Forecast';
@@ -331,6 +333,9 @@ export default function AvailabilityGanttTimeline({
       const lastYearHours = ref2025
         ? getComparable2025HoursForDepartment(ref2025, selectedDeptFilter)
         : null;
+      const predictedHours = ref2025
+        ? getForecastHoursForDepartment(ref2025, selectedDeptFilter)
+        : null;
       const lastYearStatus = ref2025
         ? getComparable2025StatusForDepartment(ref2025, selectedDeptFilter)
         : null;
@@ -353,6 +358,7 @@ export default function AvailabilityGanttTimeline({
         holidayInfo,
         comparablePrevDay,
         lastYearHours,
+        predictedHours,
         lastYearStatus,
         lastYearScope,
         lastYearRevPerHour
@@ -388,10 +394,25 @@ export default function AvailabilityGanttTimeline({
         draftHours,
         publishedHours,
         hasLastYear: week2025.daysCovered > 0,
-        lastYearLabel: week2025.daysCovered < 7 ? `Dec 2025 (${week2025.daysCovered}d)` : 'Vergelijkbare week 2025',
+        referenceShortTag: week2025.referenceShortTag,
+        referencePeriodLabel: week2025.referencePeriodLabel,
+        hasMultiYearJanReference: week2025.hasMultiYearJanReference,
+        lastYearHeading: week2025.hasMultiYearJanReference
+          ? `Vergelijkbare week (${week2025.referencePeriodLabel})`
+          : 'Vorig jaar ingepland / gewerkt (2025)',
+        lastYearLabel:
+          week2025.daysCovered < 7
+            ? `Ref. ${week2025.referencePeriodLabel} (${week2025.daysCovered}d)`
+            : week2025.hasMultiYearJanReference
+            ? `Gem. gewerkt (${week2025.referencePeriodLabel})`
+            : 'Vergelijkbare week 2025',
         lastYearHours: week2025.daysCovered > 0 ? week2025.filteredHours : null,
         lastYearZaalHours: week2025.zaalHours,
         lastYearKeukenHours: week2025.keukenHours,
+        predictedHours: week2025.daysCovered > 0 ? week2025.predictedFilteredHours : null,
+        predictedZaalHours: week2025.predictedZaalHours,
+        predictedKeukenHours: week2025.predictedKeukenHours,
+        multiYearReference: null,
         lastYearStatus: null,
         lastYearScope: null,
         lastYearStatusZaal: null,
@@ -405,6 +426,9 @@ export default function AvailabilityGanttTimeline({
 
     const dayComp = dailyHoursComparison[selectedDay];
     const dayDate = getDayDateInfo(selectedWeek, selectedDay);
+    const refTag = dayComp.ref2025 ? getReferenceShortTag(dayComp.ref2025) : "'25";
+    const isMultiYearJan = Boolean(dayComp.ref2025?.multiYearReference);
+
     return {
       label: `${DAYS_OF_WEEK[selectedDay]} ${dayDate.shortDate}`,
       zaalHours: dayComp.zaalHours,
@@ -413,6 +437,12 @@ export default function AvailabilityGanttTimeline({
       draftHours: dayComp.draftHours,
       publishedHours: dayComp.publishedHours,
       hasLastYear: Boolean(dayComp.ref2025),
+      referenceShortTag: refTag,
+      referencePeriodLabel: dayComp.ref2025?.referencePeriodLabel || 'dec 2025',
+      hasMultiYearJanReference: isMultiYearJan,
+      lastYearHeading: isMultiYearJan
+        ? 'Vergelijkbare dag (jan 2025 & 2026)'
+        : 'Vorig jaar ingepland / gewerkt (2025)',
       lastYearLabel:
         dayComp.ref2025?.comparable2025LabelFull ||
         dayComp.comparablePrevDay?.comparableLabelFull ||
@@ -420,6 +450,10 @@ export default function AvailabilityGanttTimeline({
       lastYearHours: dayComp.lastYearHours,
       lastYearZaalHours: dayComp.ref2025?.comparable2025ZaalHours ?? null,
       lastYearKeukenHours: dayComp.ref2025?.comparable2025KeukenHours ?? null,
+      predictedHours: dayComp.predictedHours,
+      predictedZaalHours: dayComp.ref2025?.predictedZaalHours ?? null,
+      predictedKeukenHours: dayComp.ref2025?.predictedKeukenHours ?? null,
+      multiYearReference: dayComp.ref2025?.multiYearReference ?? null,
       lastYearStatus: dayComp.lastYearStatus,
       lastYearScope: dayComp.lastYearScope,
       lastYearStatusZaal: dayComp.ref2025?.comparable2025StatusZaal ?? null,
@@ -680,30 +714,47 @@ export default function AvailabilityGanttTimeline({
                     {dayHoursComp.filteredHours}u
                   </span>
                 </div>
-                {dayHoursComp.lastYearHours !== null && (
-                  <>
-                    <div
-                      className="flex items-center justify-between gap-2"
-                      title={`Vorig jaar (${dayHoursComp.ref2025?.comparable2025LabelFull}): ${dayHoursComp.ref2025?.comparable2025ZaalHours}u zaal + ${dayHoursComp.ref2025?.comparable2025KeukenHours}u keuken`}
-                    >
-                      <span className={isSelected ? 'text-amber-300' : 'text-amber-700'}>Vorig jaar:</span>
-                      <span className={`font-black ${isSelected ? 'text-amber-200' : 'text-amber-900'}`}>
-                        {dayHoursComp.lastYearHours}u
-                      </span>
-                    </div>
-                    {dayHoursComp.lastYearScope && (
+                {dayHoursComp.lastYearHours !== null && (() => {
+                  const refTag = dayHoursComp.ref2025 ? getReferenceShortTag(dayHoursComp.ref2025) : "'25";
+                  const isMultiYear = Boolean(dayHoursComp.ref2025?.multiYearReference);
+                  return (
+                    <>
                       <div
-                        className={`mt-0.5 text-[8.5px] font-black px-1.5 py-0.5 rounded border text-center leading-tight ${dayHoursComp.lastYearScope.badgeMeta.compactClass}`}
-                        title={`${dayHoursComp.lastYearScope.fullText}${dayHoursComp.lastYearRevPerHour ? ` (€${dayHoursComp.lastYearRevPerHour.toFixed(0)}/u)` : ''}`}
+                        className="flex items-center justify-between gap-2"
+                        title={`${isMultiYear ? 'Gemiddelde jan 2025 & 2026' : 'Vorig jaar'} (${dayHoursComp.ref2025?.comparable2025LabelFull}): ${dayHoursComp.ref2025?.comparable2025ZaalHours}u zaal + ${dayHoursComp.ref2025?.comparable2025KeukenHours}u keuken${isMultiYear && dayHoursComp.predictedHours !== null ? ` • Norm-richturen '27: ${dayHoursComp.predictedHours}u` : ''}`}
                       >
-                        <div className="truncate">&apos;25: {dayHoursComp.lastYearScope.compactText}</div>
-                        {dayHoursComp.lastYearScope.subNote && (
-                          <div className="text-[7.5px] font-bold opacity-85 truncate">{dayHoursComp.lastYearScope.subNote}</div>
-                        )}
+                        <span className={isSelected ? 'text-amber-300' : 'text-amber-700'}>
+                          {isMultiYear ? "Ref '25/'26:" : 'Vorig jaar:'}
+                        </span>
+                        <span className={`font-black ${isSelected ? 'text-amber-200' : 'text-amber-900'}`}>
+                          {dayHoursComp.lastYearHours}u
+                        </span>
                       </div>
-                    )}
-                  </>
-                )}
+                      {isMultiYear && dayHoursComp.predictedHours !== null && (
+                        <div
+                          className="flex items-center justify-between gap-2"
+                          title={`Norm-richturen 2027 (basisnorm €124/€140 keuken & €162 zaal): ${dayHoursComp.ref2025?.predictedZaalHours}u zaal + ${dayHoursComp.ref2025?.predictedKeukenHours}u keuken`}
+                        >
+                          <span className={isSelected ? 'text-sky-300' : 'text-sky-700'}>Norm &apos;27:</span>
+                          <span className={`font-black ${isSelected ? 'text-sky-200' : 'text-sky-900'}`}>
+                            {dayHoursComp.predictedHours}u
+                          </span>
+                        </div>
+                      )}
+                      {dayHoursComp.lastYearScope && (
+                        <div
+                          className={`mt-0.5 text-[8.5px] font-black px-1.5 py-0.5 rounded border text-center leading-tight ${dayHoursComp.lastYearScope.badgeMeta.compactClass}`}
+                          title={`${dayHoursComp.lastYearScope.fullText}${dayHoursComp.lastYearRevPerHour ? ` (€${dayHoursComp.lastYearRevPerHour.toFixed(0)}/u)` : ''}`}
+                        >
+                          <div className="truncate">{refTag}: {dayHoursComp.lastYearScope.compactText}</div>
+                          {dayHoursComp.lastYearScope.subNote && (
+                            <div className="text-[7.5px] font-bold opacity-85 truncate">{dayHoursComp.lastYearScope.subNote}</div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </button>
           );
@@ -737,10 +788,20 @@ export default function AvailabilityGanttTimeline({
                   <span className="font-black">{weekScheduled}u</span>
                 </div>
                 {week2025.daysCovered > 0 && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={selectedDay === 'week' ? 'text-amber-300' : 'text-amber-800'}>Vorig jaar:</span>
-                    <span className="font-black">{week2025.filteredHours}u</span>
-                  </div>
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={selectedDay === 'week' ? 'text-amber-300' : 'text-amber-800'}>
+                        {week2025.hasMultiYearJanReference ? "Ref '25/'26:" : 'Vorig jaar:'}
+                      </span>
+                      <span className="font-black">{week2025.filteredHours}u</span>
+                    </div>
+                    {week2025.hasMultiYearJanReference && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={selectedDay === 'week' ? 'text-sky-300' : 'text-sky-800'}>Norm &apos;27:</span>
+                        <span className="font-black">{week2025.predictedFilteredHours}u</span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             );
@@ -888,7 +949,7 @@ export default function AvailabilityGanttTimeline({
           <div className="min-w-0 space-y-1">
             <div className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1.5 flex-wrap">
               <TrendingUp size={12} className="text-amber-700 shrink-0" />
-              <span>Vorig jaar ingepland / gewerkt (2025)</span>
+              <span>{activeHoursComparison.lastYearHeading}</span>
               {activeHoursComparison.holidayInfo?.badgeLabel && (
                 <span className="px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[9.5px] font-black normal-case">
                   🏫 {activeHoursComparison.holidayInfo.fullLabel || activeHoursComparison.holidayInfo.badgeLabel} (BE)
@@ -907,6 +968,45 @@ export default function AvailabilityGanttTimeline({
                       </span>
                     )}
                 </div>
+                {activeHoursComparison.multiYearReference && (() => {
+                  const mr = activeHoursComparison.multiYearReference;
+                  const h25 =
+                    selectedDeptFilter === 'zaal'
+                      ? mr.year2025.zaalHours
+                      : selectedDeptFilter === 'keuken'
+                      ? mr.year2025.keukenHours
+                      : mr.year2025.totalHours;
+                  const h26 =
+                    selectedDeptFilter === 'zaal'
+                      ? mr.year2026.zaalHours
+                      : selectedDeptFilter === 'keuken'
+                      ? mr.year2026.keukenHours
+                      : mr.year2026.totalHours;
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-bold text-amber-900/90 tabular-nums">
+                      <span>
+                        📅 {mr.label2025Short}: <strong>{h25}u</strong>
+                        {selectedDeptFilter === 'all' && ` (🍽️ ${mr.year2025.zaalHours}u / 🍳 ${mr.year2025.keukenHours}u)`}
+                      </span>
+                      <span>
+                        📅 {mr.label2026Short}: <strong>{h26}u</strong>
+                        {selectedDeptFilter === 'all' && ` (🍽️ ${mr.year2026.zaalHours}u / 🍳 ${mr.year2026.keukenHours}u)`}
+                      </span>
+                    </div>
+                  );
+                })()}
+                {activeHoursComparison.hasMultiYearJanReference && activeHoursComparison.predictedHours !== null && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-black text-sky-950 bg-sky-50/90 border border-sky-200 rounded-lg px-2 py-0.5 w-fit tabular-nums">
+                    <span>🎯 Norm-richturen 2027: {activeHoursComparison.predictedHours}u</span>
+                    {selectedDeptFilter === 'all' &&
+                      activeHoursComparison.predictedZaalHours !== null &&
+                      activeHoursComparison.predictedKeukenHours !== null && (
+                        <span className="font-bold text-sky-800">
+                          (🍽️ Zaal {activeHoursComparison.predictedZaalHours}u • 🍳 Keuken {activeHoursComparison.predictedKeukenHours}u)
+                        </span>
+                      )}
+                  </div>
+                )}
                 {activeHoursComparison.lastYearScope && (() => {
                   const scopeSummary = activeHoursComparison.lastYearScope;
                   const zaalMeta = activeHoursComparison.lastYearStatusZaal
@@ -919,9 +1019,9 @@ export default function AvailabilityGanttTimeline({
                     <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                       <span
                         className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[10px] font-black ${scopeSummary.badgeMeta.badgeClass}`}
-                        title={`${scopeSummary.fullText}${activeHoursComparison.lastYearRevPerHour ? ` — Omzet/uur 2025: €${activeHoursComparison.lastYearRevPerHour.toFixed(2)}/u` : ''}`}
+                        title={`${scopeSummary.fullText}${activeHoursComparison.lastYearRevPerHour ? ` — Omzet/uur ${activeHoursComparison.referenceShortTag}: €${activeHoursComparison.lastYearRevPerHour.toFixed(2)}/u` : ''}`}
                       >
-                        Beoordeling &apos;25: {scopeSummary.fullText}
+                        Beoordeling {activeHoursComparison.referenceShortTag}: {scopeSummary.fullText}
                       </span>
                       {selectedDeptFilter === 'all' && zaalMeta && keukenMeta && (
                         <span className="text-[10px] font-bold text-slate-600">
@@ -966,10 +1066,10 @@ export default function AvailabilityGanttTimeline({
                     {activeHoursComparison.comparablePrevDay.matchedBySchoolHoliday && (
                       <span className="text-sky-800 font-bold"> (schoolvakantie-koppeling)</span>
                     )}
-                    <span className="block text-[10px] text-slate-500">Geen geüploade 2025-uren voor deze week.</span>
+                    <span className="block text-[10px] text-slate-500">Geen geüploade referentie-uren voor deze week.</span>
                   </>
                 ) : (
-                  'Geen 2025-referentiedata beschikbaar voor deze week.'
+                  'Geen referentiedata beschikbaar voor deze week.'
                 )}
               </div>
             )}
@@ -990,7 +1090,7 @@ export default function AvailabilityGanttTimeline({
                         diff >= 0 ? 'text-emerald-700' : 'text-amber-800'
                       }`}
                     >
-                      {diff > 0 ? `+${diff}u` : `${diff}u`} t.o.v. 2025
+                      {diff > 0 ? `+${diff}u` : `${diff}u`} t.o.v. {activeHoursComparison.referenceShortTag}
                     </div>
                   );
                 })()}

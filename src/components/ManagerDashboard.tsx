@@ -125,7 +125,9 @@ import {
   getEffectiveEmployeeAvailability, 
   isRecurringApplicableToWeek, 
   SPECIAL_DAYS_WEEK_NUMBER,
-  SPECIAL_DAYS_LIST
+  SPECIAL_DAYS_LIST,
+  addISOWeeks,
+  getWeekOrderWeight
 } from '../utils/weekUtils';
 import { generateShiftsForWeek, generateSixUpcomingWeeksShifts, generateSmartAutoPlan } from '../utils/roosterGenerator';
 import { 
@@ -425,8 +427,10 @@ export default function ManagerDashboard({
     };
   }, [showMoreActionsMenu]);
 
-  // Dynamic active weeks
-  const [extraWeekNumbers, setExtraWeekNumbers] = useState<number[]>([]);
+  // Dynamic active weeks (inclusief alle weken van januari 2027 zodra we in december zitten)
+  const [extraWeekNumbers, setExtraWeekNumbers] = useState<number[]>(() =>
+    CURRENT_WEEK_NUMBER >= 48 ? [1, 2, 3, 4] : []
+  );
 
   // In-app confirmation dialog states (no window.confirm or alert)
   const [showClearWeekModal, setShowClearWeekModal] = useState(false);
@@ -669,12 +673,15 @@ export default function ManagerDashboard({
   const publishedShiftsCount = activeWeekShifts.filter(s => s.status === 'published').length;
   const confirmationRate = publishedShiftsCount > 0 ? Math.round((confirmedShiftsCount / publishedShiftsCount) * 100) : 0;
 
-  // Action: Add Next Week dynamically
+  // Action: Add Next Week dynamically (wraps cleanly across ISO year boundary)
   const handleAddNewWeek = () => {
     const allActiveNums = activeWeeks.map(w => w.weekNumber).filter(n => n !== SPECIAL_DAYS_WEEK_NUMBER);
-    const maxWeek = Math.max(...allActiveNums, CURRENT_WEEK_NUMBER + 6);
-    const nextW = maxWeek + 1;
-    setExtraWeekNumbers(prev => [...prev, nextW]);
+    const latestWeek = allActiveNums.reduce(
+      (best, cur) => (getWeekOrderWeight(cur) > getWeekOrderWeight(best) ? cur : best),
+      CURRENT_WEEK_NUMBER
+    );
+    const nextW = addISOWeeks(latestWeek, 1);
+    setExtraWeekNumbers(prev => (prev.includes(nextW) ? prev : [...prev, nextW]));
     setSelectedManagerWeek(nextW);
     setAutoPlanWeek(nextW);
     setSixWeeksSuccessMsg(

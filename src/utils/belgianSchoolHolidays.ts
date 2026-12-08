@@ -11,7 +11,7 @@ export interface BelgianSchoolHolidayPeriod {
   key: 'herfst' | 'kerst' | 'krokus' | 'pasen' | 'zomer';
   name: string;
   shortName: string;
-  schoolYear: '2025-2026' | '2026-2027';
+  schoolYear: '2024-2025' | '2025-2026' | '2026-2027';
   startDate: string; // YYYY-MM-DD (inclusief)
   endDate: string;   // YYYY-MM-DD (inclusief)
 }
@@ -47,6 +47,17 @@ const FULL_MONTHS_NL = [
  * Officiële Vlaamse / Belgische schoolvakanties (onderwijs.vlaanderen.be)
  */
 export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
+  // Schooljaar 2024–2025 (Kerstvakantie relevant voor januari 2025)
+  {
+    id: 'kerst-2024',
+    key: 'kerst',
+    name: 'Kerstvakantie',
+    shortName: 'Kerstvak.',
+    schoolYear: '2024-2025',
+    startDate: '2024-12-23',
+    endDate: '2025-01-05'
+  },
+
   // Schooljaar 2025–2026
   {
     id: 'herfst-2025',
@@ -147,6 +158,7 @@ export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
  */
 export const BELGIAN_PUBLIC_HOLIDAYS: Record<string, string> = {
   // 2025
+  '2025-01-01': 'Nieuwjaar',
   '2025-11-01': 'Allerheiligen',
   '2025-11-11': 'Wapenstilstand',
   '2025-12-06': 'Sinterklaas',
@@ -294,7 +306,12 @@ export function getComparablePreviousYearDay(isoDate: string): ComparablePreviou
 
   // 2. Belgische schoolvakantie: match met exact dezelfde dag binnen dezelfde vakantie vorig schooljaar
   if (info.schoolHoliday && info.schoolHolidayDayIndex !== undefined) {
-    const prevSchoolYear = info.schoolHoliday.schoolYear === '2026-2027' ? '2025-2026' : null;
+    const prevSchoolYear =
+      info.schoolHoliday.schoolYear === '2026-2027'
+        ? '2025-2026'
+        : info.schoolHoliday.schoolYear === '2025-2026'
+        ? '2024-2025'
+        : null;
     const prevPeriod = prevSchoolYear
       ? BELGIAN_SCHOOL_HOLIDAYS.find(
           p => p.key === info.schoolHoliday!.key && p.schoolYear === prevSchoolYear

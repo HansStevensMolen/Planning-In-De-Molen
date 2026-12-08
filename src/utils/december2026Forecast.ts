@@ -11,6 +11,23 @@ import {
   getBelgianHolidayInfoForDate,
   getComparablePreviousYearDay
 } from './belgianSchoolHolidays';
+import {
+  JANUARY_2025_ACTUALS,
+  JANUARY_2026_ACTUALS,
+  JANUARY_2027_FORECAST,
+  JANUARY_2027_FORECAST_BY_DATE,
+  JANUARY_2027_WEEK_NUMBERS,
+  MultiYearComparableReference
+} from './january2027Forecast';
+
+export {
+  JANUARY_2025_ACTUALS,
+  JANUARY_2026_ACTUALS,
+  JANUARY_2027_FORECAST,
+  JANUARY_2027_FORECAST_BY_DATE,
+  JANUARY_2027_WEEK_NUMBERS
+};
+export type { MultiYearComparableReference };
 
 /**
  * Beoordeling van gepresteerde uren op basis van de geüploade Horeca-omzet/uur normen (2025):
@@ -122,13 +139,13 @@ export const DECEMBER_2025_ACTUALS_BY_DATE: Record<string, December2025ActualDay
   }, {} as Record<string, December2025ActualDay>);
 
 export interface December2026DayForecast {
-  isoDate: string; // YYYY-MM-DD in december 2026
+  isoDate: string; // YYYY-MM-DD in december 2026 of januari 2027
   predictedKeukenHours: number;
   predictedZaalHours: number;
   predictedTotalHours: number;
-  comparable2025IsoDate: string; // YYYY-MM-DD in december 2025
-  comparable2025LabelShort: string; // bvb. "Zo 7 dec 2025"
-  comparable2025LabelFull: string; // bvb. "zondag 7 december 2025"
+  comparable2025IsoDate: string; // YYYY-MM-DD referentiedatum
+  comparable2025LabelShort: string; // bvb. "Zo 7 dec 2025" of "Ma 6/5 jan '25/'26"
+  comparable2025LabelFull: string; // bvb. "zondag 7 december 2025" of "Ma 6 jan 2025 & Ma 5 jan 2026"
   comparable2025KeukenHours: number;
   comparable2025ZaalHours: number;
   comparable2025TotalHours: number;
@@ -141,6 +158,12 @@ export interface December2026DayForecast {
   isSchoolHoliday: boolean;
   schoolHolidayLabel?: string;
   holidayNote?: string;
+  /** Korte jaaraanduiding voor badges ("'25" voor december, "'25/'26" voor januari 2027) */
+  referenceShortTag?: string;
+  /** Leesbare referentieperiode ("dec 2025" of "jan 2025 & 2026") */
+  referencePeriodLabel?: string;
+  /** Detailcijfers per afzonderlijk referentiejaar (januari 2025 & januari 2026) */
+  multiYearReference?: MultiYearComparableReference;
 }
 
 export interface December2026WeekForecastSummary {
@@ -149,6 +172,13 @@ export interface December2026WeekForecastSummary {
   keukenHours: number;
   totalHours: number;
   filteredHours: number;
+  predictedZaalHours: number;
+  predictedKeukenHours: number;
+  predictedTotalHours: number;
+  predictedFilteredHours: number;
+  referencePeriodLabel: string;
+  referenceShortTag: string;
+  hasMultiYearJanReference: boolean;
 }
 
 interface RawDecember2026Entry {
@@ -484,7 +514,9 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = RAW_DECEMBER_20
     comparable2025RevenuePerHourKeuken: actual2025?.revenuePerHourKeuken ?? 0,
     comparable2025RevenuePerHourZaal: actual2025?.revenuePerHourZaal ?? 0,
     isSchoolHoliday: holidayInfo.isSchoolHoliday,
-    schoolHolidayLabel: holidayInfo.schoolHoliday?.name
+    schoolHolidayLabel: holidayInfo.schoolHoliday?.name,
+    referenceShortTag: "'25",
+    referencePeriodLabel: 'dec 2025'
   };
 });
 
@@ -495,9 +527,23 @@ export const DECEMBER_2026_FORECAST_BY_DATE: Record<string, December2026DayForec
   }, {} as Record<string, December2026DayForecast>);
 
 /**
+ * Gecombineerde opzoektabel voor zowel december 2026 (op basis van dec 2025)
+ * als januari 2027 (op basis van jan 2025 én jan 2026).
+ */
+export const ALL_FORECAST_BY_DATE: Record<string, December2026DayForecast> = {
+  ...DECEMBER_2026_FORECAST_BY_DATE,
+  ...JANUARY_2027_FORECAST_BY_DATE
+};
+
+/**
  * ISO weken waarin december 2026 dagen vallen (Week 49 t/m Week 53).
  */
 export const DECEMBER_2026_WEEK_NUMBERS = [49, 50, 51, 52, 53];
+
+/**
+ * Alle ISO weken waarvoor historische referentiedata beschikbaar is (december 2026 + januari 2027).
+ */
+export const FORECAST_WEEK_NUMBERS = [49, 50, 51, 52, 53, 1, 2, 3, 4];
 
 /**
  * Berekent exact YYYY-MM-DD voor (weekNumber, dayIndex).
@@ -508,6 +554,8 @@ export function resolveWeekDayIsoDate(weekNumber: number, dayIndex: number): str
   }
   const year = DECEMBER_2026_WEEK_NUMBERS.includes(weekNumber)
     ? 2026
+    : weekNumber >= 1 && weekNumber <= 4
+    ? 2027
     : getISOYearForWeek(weekNumber);
   const mon = getDateOfISOWeek(weekNumber, year);
   const d = new Date(mon.getTime() + dayIndex * 86400000);
@@ -530,8 +578,8 @@ export function getWeekDayBelgianHolidayInfo(
 }
 
 /**
- * Geeft de overeenkomstige dag vorig jaar voor elke willekeurige week & dag
- * (met voorrang voor de december-koppeling en Belgische schoolvakanties).
+ * Geeft de overeenkomstige dag(en) uit het referentiejaar voor elke willekeurige week & dag
+ * (met voorrang voor de december 2025 en januari 2025/2026 koppelingen én Belgische schoolvakanties).
  */
 export function getWeekDayComparablePreviousYear(
   weekNumber: number,
@@ -539,23 +587,23 @@ export function getWeekDayComparablePreviousYear(
 ): ComparablePreviousYearDay | null {
   const isoDate = resolveWeekDayIsoDate(weekNumber, dayIndex);
   if (!isoDate) return null;
-  const decMatch = DECEMBER_2026_FORECAST_BY_DATE[isoDate];
-  if (decMatch) {
+  const matched = ALL_FORECAST_BY_DATE[isoDate];
+  if (matched) {
     return {
       targetIsoDate: isoDate,
-      comparableIsoDate: decMatch.comparable2025IsoDate,
-      comparableLabelShort: decMatch.comparable2025LabelShort,
-      comparableLabelFull: decMatch.comparable2025LabelFull,
-      matchedBySchoolHoliday: decMatch.isSchoolHoliday,
-      holidayContext: decMatch.schoolHolidayLabel || decMatch.holidayNote
+      comparableIsoDate: matched.comparable2025IsoDate,
+      comparableLabelShort: matched.comparable2025LabelShort,
+      comparableLabelFull: matched.comparable2025LabelFull,
+      matchedBySchoolHoliday: matched.isSchoolHoliday,
+      holidayContext: matched.schoolHolidayLabel || matched.holidayNote
     };
   }
   return getComparablePreviousYearDay(isoDate);
 }
 
 /**
- * Zoekt de december 2026 koppeling + vergelijkbare 2025-dag (incl. bezettingsstatus uit 2025)
- * voor een specifieke week en dagindex.
+ * Zoekt de vergelijkbare referentiedag + gewerkte uren, norm-richturen en bezettingsstatus
+ * voor een specifieke week en dagindex (december 2026 via dec 2025; januari 2027 via jan 2025 & jan 2026).
  */
 export function getDecember2026DayForecast(
   weekNumber: number,
@@ -563,7 +611,15 @@ export function getDecember2026DayForecast(
 ): December2026DayForecast | null {
   const isoDate = resolveWeekDayIsoDate(weekNumber, dayIndex);
   if (!isoDate) return null;
-  return DECEMBER_2026_FORECAST_BY_DATE[isoDate] || null;
+  return ALL_FORECAST_BY_DATE[isoDate] || null;
+}
+
+export function getReferenceShortTag(forecast: December2026DayForecast): string {
+  return forecast.referenceShortTag || "'25";
+}
+
+export function getReferencePeriodLabel(forecast: December2026DayForecast): string {
+  return forecast.referencePeriodLabel || 'dec 2025';
 }
 
 /**
@@ -790,7 +846,8 @@ export function getComparable2025ScopeSummary(
 }
 
 /**
- * Sommeert de werkelijk gewerkte uren uit december 2025 (vergelijkbare dagen) voor alle decemberdagen in de geselecteerde week.
+ * Sommeert de referentie-uren (dec 2025 of gemiddelde jan 2025 & 2026) én norm-richturen
+ * voor alle gedekte dagen in de geselecteerde week.
  */
 export function getDecember2026WeekComparable2025Summary(
   weekNumber: number,
@@ -800,6 +857,11 @@ export function getDecember2026WeekComparable2025Summary(
   let zaalHours = 0;
   let keukenHours = 0;
   let totalHours = 0;
+  let predictedZaalHours = 0;
+  let predictedKeukenHours = 0;
+  let predictedTotalHours = 0;
+  let hasDec2025 = false;
+  let hasJan2526 = false;
 
   for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
     const f = getDecember2026DayForecast(weekNumber, dayIdx);
@@ -808,11 +870,22 @@ export function getDecember2026WeekComparable2025Summary(
     zaalHours += f.comparable2025ZaalHours;
     keukenHours += f.comparable2025KeukenHours;
     totalHours += f.comparable2025TotalHours;
+    predictedZaalHours += f.predictedZaalHours;
+    predictedKeukenHours += f.predictedKeukenHours;
+    predictedTotalHours += f.predictedTotalHours;
+    if (f.multiYearReference) {
+      hasJan2526 = true;
+    } else {
+      hasDec2025 = true;
+    }
   }
 
   zaalHours = Math.round(zaalHours * 100) / 100;
   keukenHours = Math.round(keukenHours * 100) / 100;
   totalHours = Math.round(totalHours * 100) / 100;
+  predictedZaalHours = Math.round(predictedZaalHours * 100) / 100;
+  predictedKeukenHours = Math.round(predictedKeukenHours * 100) / 100;
+  predictedTotalHours = Math.round(predictedTotalHours * 100) / 100;
 
   const filteredHours =
     departmentFilter === 'zaal'
@@ -821,17 +894,40 @@ export function getDecember2026WeekComparable2025Summary(
       ? keukenHours
       : totalHours;
 
+  const predictedFilteredHours =
+    departmentFilter === 'zaal'
+      ? predictedZaalHours
+      : departmentFilter === 'keuken'
+      ? predictedKeukenHours
+      : predictedTotalHours;
+
+  const referencePeriodLabel =
+    hasDec2025 && hasJan2526
+      ? "dec '25 & jan '25/'26"
+      : hasJan2526
+      ? 'jan 2025 & 2026'
+      : 'dec 2025';
+
+  const referenceShortTag = hasJan2526 ? "'25/'26" : "'25";
+
   return {
     daysCovered,
     zaalHours,
     keukenHours,
     totalHours,
-    filteredHours
+    filteredHours,
+    predictedZaalHours,
+    predictedKeukenHours,
+    predictedTotalHours,
+    predictedFilteredHours,
+    referencePeriodLabel,
+    referenceShortTag,
+    hasMultiYearJanReference: hasJan2526
   };
 }
 
 /**
- * Geeft de voorspelde uren voor het gekozen afdelingsfilter ('all' | 'zaal' | 'keuken').
+ * Geeft de voorspelde / norm-richturen voor het gekozen afdelingsfilter ('all' | 'zaal' | 'keuken').
  */
 export function getForecastHoursForDepartment(
   forecast: December2026DayForecast,
@@ -843,42 +939,18 @@ export function getForecastHoursForDepartment(
 }
 
 /**
- * Sommeert de voorspelde december 2026 uren voor alle decemberdagen in de geselecteerde week.
+ * Sommeert de norm-richturen voor alle gedekte dagen in de geselecteerde week.
  */
 export function getDecember2026WeekForecastSummary(
   weekNumber: number,
   departmentFilter: 'all' | Department
 ): December2026WeekForecastSummary {
-  let daysCovered = 0;
-  let zaalHours = 0;
-  let keukenHours = 0;
-  let totalHours = 0;
-
-  for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
-    const f = getDecember2026DayForecast(weekNumber, dayIdx);
-    if (!f) continue;
-    daysCovered += 1;
-    zaalHours += f.predictedZaalHours;
-    keukenHours += f.predictedKeukenHours;
-    totalHours += f.predictedTotalHours;
-  }
-
-  zaalHours = Math.round(zaalHours * 100) / 100;
-  keukenHours = Math.round(keukenHours * 100) / 100;
-  totalHours = Math.round(totalHours * 100) / 100;
-
-  const filteredHours =
-    departmentFilter === 'zaal'
-      ? zaalHours
-      : departmentFilter === 'keuken'
-      ? keukenHours
-      : totalHours;
-
+  const summary = getDecember2026WeekComparable2025Summary(weekNumber, departmentFilter);
   return {
-    daysCovered,
-    zaalHours,
-    keukenHours,
-    totalHours,
-    filteredHours
+    ...summary,
+    zaalHours: summary.predictedZaalHours,
+    keukenHours: summary.predictedKeukenHours,
+    totalHours: summary.predictedTotalHours,
+    filteredHours: summary.predictedFilteredHours
   };
 }

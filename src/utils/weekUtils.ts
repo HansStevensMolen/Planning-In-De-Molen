@@ -18,8 +18,34 @@ export function getCurrentISOWeek(d: Date = new Date()): { year: number; week: n
 }
 
 export const CURRENT_WEEK_INFO = getCurrentISOWeek();
-export const CURRENT_WEEK_NUMBER = CURRENT_WEEK_INFO.week; // Week 38
-export const NEXT_WEEK_NUMBER = CURRENT_WEEK_NUMBER + 1; // Week 39
+export const CURRENT_WEEK_NUMBER = CURRENT_WEEK_INFO.week;
+
+export function getISOWeeksInYear(year: number): number {
+  return getCurrentISOWeek(new Date(Date.UTC(year, 11, 28))).week;
+}
+
+/**
+ * Adds `offset` ISO weeks to `startWeek`, wrapping cleanly across the ISO year boundary
+ * (e.g. Week 53 of 2026 + 1 week -> Week 1 of 2027).
+ */
+export function addISOWeeks(
+  startWeek: number,
+  offset: number,
+  baseYear: number = CURRENT_WEEK_INFO.year
+): number {
+  const maxWeeks = getISOWeeksInYear(baseYear);
+  const raw = startWeek + offset;
+  if (raw > maxWeeks) {
+    return raw - maxWeeks;
+  }
+  if (raw < 1) {
+    const prevMax = getISOWeeksInYear(baseYear - 1);
+    return prevMax + raw;
+  }
+  return raw;
+}
+
+export const NEXT_WEEK_NUMBER = addISOWeeks(CURRENT_WEEK_NUMBER, 1, CURRENT_WEEK_INFO.year);
 
 export const MONTHS_NL = [
   'januari', 'februari', 'maart', 'april', 'mei', 'juni',
@@ -32,10 +58,6 @@ export const MONTHS_SHORT_NL = [
 ];
 
 export const DAYS_SHORT_NL = ['Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za', 'Zo'];
-
-export function getISOWeeksInYear(year: number): number {
-  return getCurrentISOWeek(new Date(Date.UTC(year, 11, 28))).week;
-}
 
 /**
  * Resolves the target calendar year for an ISO week number relative to the current week.
@@ -345,7 +367,7 @@ export function generateWeekMeta(
  * Voorbeeld voor Week 38: Week 38 (huidig), Week 39, Week 40, Week 41, Week 42, Week 43.
  */
 export const AVAILABLE_WEEKS: WeekMeta[] = Array.from({ length: 6 }, (_, i) =>
-  generateWeekMeta(CURRENT_WEEK_NUMBER + i)
+  generateWeekMeta(addISOWeeks(CURRENT_WEEK_NUMBER, i, CURRENT_WEEK_INFO.year))
 );
 
 export const AVAILABILITY_WEEKS = AVAILABLE_WEEKS;
@@ -418,9 +440,9 @@ export function getAutoActiveWeeks(
 ): WeekMeta[] {
   const activeWeekSet = new Set<number>();
 
-  // Default horizon: current week + 5 weeks (6 active weeks total)
+  // Default horizon: current week + 5 weeks (6 active weeks total, wrapping cleanly across year-end)
   for (let i = 0; i < 6; i++) {
-    activeWeekSet.add(currentWeek + i);
+    activeWeekSet.add(addISOWeeks(currentWeek, i, CURRENT_WEEK_INFO.year));
   }
 
   // Extra future weeks
@@ -446,11 +468,11 @@ export function getAutoActiveWeeks(
 
 /**
  * The 6 upcoming weeks from next week for the 6-weeks auto-planner
- * (e.g. Weeks 39, 40, 41, 42, 43, 44)
+ * (e.g. Weeks 39, 40, 41, 42, 43, 44 — wrapping cleanly across New Year)
  */
 export const UPCOMING_SIX_WEEKS_FROM_NEXT: number[] = Array.from(
   { length: 6 },
-  (_, i) => NEXT_WEEK_NUMBER + i
+  (_, i) => addISOWeeks(NEXT_WEEK_NUMBER, i, CURRENT_WEEK_INFO.year)
 );
 
 /**
@@ -458,7 +480,7 @@ export const UPCOMING_SIX_WEEKS_FROM_NEXT: number[] = Array.from(
  */
 export const UPCOMING_SIX_WEEKS_FROM_CURRENT: number[] = Array.from(
   { length: 6 },
-  (_, i) => CURRENT_WEEK_NUMBER + i
+  (_, i) => addISOWeeks(CURRENT_WEEK_NUMBER, i, CURRENT_WEEK_INFO.year)
 );
 
 export function getWeekMeta(weekNumber: number): WeekMeta {
@@ -525,7 +547,7 @@ export function isWeekAvailabilityLocked(
   }
 
   // 2. Gearchiveerde weken uit het verleden zijn altijd vergrendeld
-  if (targetWeekNumber < currentWeekNumber) {
+  if (isWeekArchived(targetWeekNumber, currentWeekNumber)) {
     return true;
   }
 
@@ -536,7 +558,8 @@ export function isWeekAvailabilityLocked(
 
   // 4. Standaard fallback indien nog geen instellingen zijn opgeslagen:
   // Huidige week en volgende week zijn standaard vergrendeld
-  return targetWeekNumber <= currentWeekNumber + 1;
+  const weightDiff = getWeekOrderWeight(targetWeekNumber, currentWeekNumber) - getWeekOrderWeight(currentWeekNumber, currentWeekNumber);
+  return weightDiff <= 1;
 }
 
 /**
@@ -549,7 +572,7 @@ export function toggleWeekInLockedList(
   if (currentLockedWeeks.includes(weekNumber)) {
     return currentLockedWeeks.filter(w => w !== weekNumber);
   } else {
-    return [...currentLockedWeeks, weekNumber].sort((a, b) => a - b);
+    return [...currentLockedWeeks, weekNumber].sort((a, b) => getWeekOrderWeight(a) - getWeekOrderWeight(b));
   }
 }
 
@@ -570,8 +593,8 @@ export function getAvailabilityDeadlineInfo(
   settings?: AppSettings
 ) {
   const isLocked = isWeekAvailabilityLocked(targetWeekNumber, currentWeekNumber, settings);
-  const diff = targetWeekNumber - currentWeekNumber;
-  const isPast = diff < 0;
+  const diff = getWeekOrderWeight(targetWeekNumber, currentWeekNumber) - getWeekOrderWeight(currentWeekNumber, currentWeekNumber);
+  const isPast = isWeekArchived(targetWeekNumber, currentWeekNumber);
   const isCurrent = diff === 0;
   const isNext = diff === 1;
 
