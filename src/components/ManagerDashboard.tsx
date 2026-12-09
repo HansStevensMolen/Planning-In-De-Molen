@@ -4708,6 +4708,22 @@ export default function ManagerDashboard({
               onOpenShiftModal={(shiftOrNew) => {
                 if (shiftOrNew && 'id' in shiftOrNew && shiftOrNew.id) {
                   handleOpenEditShift(shiftOrNew as Shift);
+                } else if (shiftOrNew?.isOpenShift || shiftOrNew?.employeeId === 'open_shift') {
+                  const targetDept: Department = isKitchenMode ? 'keuken' : (shiftOrNew.department || 'zaal');
+                  setSelectedShift({
+                    isNew: true,
+                    isOpenShift: true,
+                    weekNumber: shiftOrNew.weekNumber ?? selectedManagerWeek,
+                    department: targetDept,
+                    employeeId: 'open_shift',
+                    startTime: shiftOrNew.startTime || (targetDept === 'keuken' ? '16u00' : '16:00'),
+                    endTime: targetDept === 'keuken' ? '' : (shiftOrNew.endTime || '01:00'),
+                    day: shiftOrNew.day ?? 4,
+                    status: 'published',
+                    acknowledged: false,
+                    notes: shiftOrNew.notes || t('Openstaande dienst: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Sign up now!')
+                  });
+                  setShowShiftModal(true);
                 } else if (shiftOrNew?.employeeId && shiftOrNew?.day !== undefined) {
                   handleOpenAddShift(shiftOrNew.employeeId, shiftOrNew.day, {
                     startTime: shiftOrNew.startTime,
@@ -4770,6 +4786,22 @@ export default function ManagerDashboard({
               onOpenShiftModal={(shiftOrNew) => {
                 if (shiftOrNew && 'id' in shiftOrNew && shiftOrNew.id) {
                   handleOpenEditShift(shiftOrNew as Shift);
+                } else if (shiftOrNew?.isOpenShift || shiftOrNew?.employeeId === 'open_shift') {
+                  const targetDept: Department = isKitchenMode ? 'keuken' : (shiftOrNew.department || 'zaal');
+                  setSelectedShift({
+                    isNew: true,
+                    isOpenShift: true,
+                    weekNumber: shiftOrNew.weekNumber ?? selectedManagerWeek,
+                    department: targetDept,
+                    employeeId: 'open_shift',
+                    startTime: shiftOrNew.startTime || (targetDept === 'keuken' ? '16u00' : '16:00'),
+                    endTime: targetDept === 'keuken' ? '' : (shiftOrNew.endTime || '01:00'),
+                    day: shiftOrNew.day ?? 4,
+                    status: 'published',
+                    acknowledged: false,
+                    notes: shiftOrNew.notes || t('Openstaande dienst: wie kan er inspringen? Schrijf je direct in!', 'Open shift: who can cover? Sign up now!')
+                  });
+                  setShowShiftModal(true);
                 } else if (shiftOrNew?.employeeId && shiftOrNew?.day !== undefined) {
                   handleOpenAddShift(shiftOrNew.employeeId, shiftOrNew.day, {
                     startTime: shiftOrNew.startTime,

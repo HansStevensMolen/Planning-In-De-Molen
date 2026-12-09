@@ -43,10 +43,11 @@ import {
   UserX,
   AlertTriangle,
   Info,
-  CalendarCheck2
+  CalendarCheck2,
+  Megaphone
 } from 'lucide-react';
 import { Employee, Shift, Department, EmployeeStatuut, EmployeeAvailability, DayAvailability } from '../types';
-import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeAvailability } from '../utils/weekUtils';
+import { getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getEffectiveEmployeeAvailability, addISOWeeks } from '../utils/weekUtils';
 import {
   getComparable2025HoursForDepartment,
   getComparable2025RevenuePerHourForDepartment,
@@ -589,7 +590,7 @@ export default function AvailabilityGanttTimeline({
             <div className="flex items-center bg-slate-100 rounded-xl p-1 text-slate-700">
               <button
                 type="button"
-                onClick={() => onSelectWeek(Math.max(1, selectedWeek - 1))}
+                onClick={() => onSelectWeek(addISOWeeks(selectedWeek, -1))}
                 className="p-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-900 transition cursor-pointer"
                 title="Vorige week"
               >
@@ -600,7 +601,7 @@ export default function AvailabilityGanttTimeline({
               </span>
               <button
                 type="button"
-                onClick={() => onSelectWeek(selectedWeek + 1)}
+                onClick={() => onSelectWeek(addISOWeeks(selectedWeek, 1))}
                 className="p-1 rounded-lg hover:bg-white text-slate-600 hover:text-slate-900 transition cursor-pointer"
                 title="Volgende week"
               >
@@ -625,6 +626,32 @@ export default function AvailabilityGanttTimeline({
             <button
               type="button"
               onClick={() => {
+                const dept: Department = selectedDeptFilter === 'keuken' ? 'keuken' : 'zaal';
+                const day = typeof selectedDay === 'number' ? selectedDay : 4;
+                onOpenShiftModal({
+                  isOpenShift: true,
+                  employeeId: 'open_shift',
+                  weekNumber: selectedWeek,
+                  day,
+                  department: dept,
+                  startTime: dept === 'keuken' ? '16u00' : '16:00',
+                  endTime: dept === 'keuken' ? '' : '01:00',
+                  status: 'published',
+                  acknowledged: false
+                });
+              }}
+              className="px-3 py-2 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              title="Plaats een openstaande shift op de tijdlijn waarop personeel zich direct kan inschrijven"
+            >
+              <Megaphone size={14} className="stroke-[2.5]" />
+              <span>Open Shift</span>
+            </button>
+          )}
+
+          {onOpenShiftModal && (
+            <button
+              type="button"
+              onClick={() => {
                 onOpenShiftModal({
                   weekNumber: selectedWeek,
                   day: typeof selectedDay === 'number' ? selectedDay : 4,
@@ -633,7 +660,7 @@ export default function AvailabilityGanttTimeline({
                   acknowledged: false
                 });
               }}
-              className="px-3.5 py-2 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Plus size={16} className="stroke-[3]" />
               <span>Handmatig Inplannen</span>
@@ -1261,6 +1288,143 @@ export default function AvailabilityGanttTimeline({
                 ))}
               </div>
             </div>
+
+            {/* OPENSTAANDE SHIFTEN RIJ (Klik op een uur of '+ Open' om direct een open shift aan te maken) */}
+            {onOpenShiftModal && (() => {
+              const targetDay = typeof selectedDay === 'number' ? selectedDay : 4;
+              const openDayShifts = weekShifts.filter(s => {
+                if (!s.isOpenShift && s.employeeId !== 'open_shift') return false;
+                if (selectedDay !== 'week' && s.day !== selectedDay) return false;
+                if (selectedDeptFilter !== 'all' && (s.department || 'zaal') !== selectedDeptFilter) return false;
+                return true;
+              });
+              const openDayHours = Math.round(
+                openDayShifts.reduce(
+                  (acc, s) =>
+                    acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek, s.department || 'zaal'),
+                  0
+                ) * 10
+              ) / 10;
+
+              const triggerOpenShiftAtHour = (startHour?: number) => {
+                const dept: Department = selectedDeptFilter === 'keuken' ? 'keuken' : 'zaal';
+                const normalizedHour = startHour !== undefined ? (startHour >= 24 ? startHour - 24 : startHour) : 16;
+                const startTime =
+                  dept === 'keuken'
+                    ? `${String(normalizedHour).padStart(2, '0')}u00`
+                    : `${String(normalizedHour).padStart(2, '0')}:00`;
+                onOpenShiftModal({
+                  isOpenShift: true,
+                  employeeId: 'open_shift',
+                  weekNumber: selectedWeek,
+                  day: targetDay,
+                  department: dept,
+                  startTime,
+                  endTime: dept === 'keuken' ? '' : '01:00',
+                  status: 'published',
+                  acknowledged: false
+                });
+              };
+
+              return (
+                <div className="flex items-stretch border-b-2 border-amber-300 bg-amber-50/70">
+                  {/* Sticky Left Column 1 */}
+                  <div className="sticky left-0 z-10 w-[236px] min-w-[236px] max-w-[236px] p-2.5 border-r border-amber-200 shrink-0 bg-amber-100/95 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                        <Megaphone size={13} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-black text-amber-950 truncate leading-tight">
+                          Open Shiften
+                        </div>
+                        <div className="text-[9.5px] font-semibold text-amber-800 truncate">
+                          Klik op uur om te plaatsen
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => triggerOpenShiftAtHour()}
+                      className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black cursor-pointer shrink-0 flex items-center gap-0.5"
+                      title="Nieuwe openstaande shift aanmaken"
+                    >
+                      <Plus size={11} className="stroke-[3]" />
+                      <span>Open</span>
+                    </button>
+                  </div>
+
+                  {/* Sticky Left Column 2: Count & Hours */}
+                  <div className="sticky left-[236px] z-10 w-[96px] min-w-[96px] max-w-[96px] px-2.5 py-2 border-r-2 border-amber-300 shrink-0 bg-amber-50/95 shadow-[2px_0_4px_-1px_rgba(0,0,0,0.06)] flex flex-col justify-center text-right tabular-nums">
+                    <span className="text-xs font-black text-amber-950">
+                      {openDayShifts.length} open
+                    </span>
+                    <span className="text-[9.5px] font-bold text-amber-800">
+                      {openDayHours > 0 ? `${openDayHours}u` : 'Geen'}
+                    </span>
+                  </div>
+
+                  {/* Right: Clickable Hour Grid + Open Shift Bars */}
+                  <div className="flex-1 relative min-h-[54px] flex items-center">
+                    <div className="absolute inset-0 grid grid-cols-17">
+                      {RULER_HOURS.map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => triggerOpenShiftAtHour(h)}
+                          className="h-full border-r border-amber-200/70 last:border-r-0 hover:bg-amber-200/50 transition cursor-pointer flex items-center justify-center group/slot"
+                          title={`Klik om een openstaande shift vanaf ${formatHourLabel(h)} aan te maken`}
+                        >
+                          <Plus size={11} className="text-amber-700 opacity-0 group-hover/slot:opacity-100 transition" />
+                        </button>
+                      ))}
+                    </div>
+
+                    {openDayShifts.map((shift, idx) => {
+                      const startDec = timeStringToDecimalHours(shift.startTime, false, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                      const endDec = timeStringToDecimalHours(shift.endTime, true, shift.day, shift.notes, shift.weekNumber ?? selectedWeek);
+                      const clampedStart = Math.max(TIMELINE_START, startDec);
+                      const clampedEnd = Math.min(TIMELINE_END, endDec);
+                      const durationHours = Math.max(0.5, clampedEnd - clampedStart);
+                      const leftPct = ((clampedStart - TIMELINE_START) / TOTAL_HOURS) * 100;
+                      const widthPct = Math.max(4, (durationHours / TOTAL_HOURS) * 100);
+                      const isKeuken = shift.department === 'keuken';
+                      const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal');
+                      const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek, shift.department || 'zaal') * 10) / 10;
+
+                      return (
+                        <div
+                          key={shift.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenShiftModal(shift);
+                          }}
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            zIndex: 10 + idx
+                          }}
+                          className="absolute h-8 rounded-xl bg-white text-amber-950 border-2 border-dashed border-amber-500 hover:bg-amber-100 shadow-xs px-2 flex items-center justify-between gap-1 cursor-pointer select-none"
+                          title={`📢 Openstaande shift (${isKeuken ? 'Keuken' : 'Zaal'}): ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} — Klik om te bewerken of toe te wijzen`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+                            <span className="text-[10px] font-black text-amber-700 shrink-0">📢</span>
+                            <span className="text-[10.5px] font-black truncate leading-none">
+                              {isKeuken ? 'Keuken' : 'Zaal'} · {shiftTimeText}
+                            </span>
+                          </div>
+                          {shiftDurationHrs > 0 && (
+                            <span className="text-[9.5px] font-black text-amber-800 shrink-0 tabular-nums">
+                              {shiftDurationHrs}u
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Gantt Rows */}
             {ganttRows.length === 0 ? (
