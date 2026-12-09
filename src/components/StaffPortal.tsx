@@ -1999,18 +1999,20 @@ export default function StaffPortal({
           <span>{t("Collega's", 'Team')}</span>
         </button>
 
-        <button
-          type="button"
-          id="staff-btn-richtlijnen"
-          onClick={() => {
-            setHandbookInitialSection('all');
-            setShowHandbookModal(true);
-          }}
-          className="flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-slate-600 hover:text-slate-900 hover:bg-white/70 whitespace-nowrap"
-        >
-          <BookOpen size={15} />
-          <span>{t('Richtlijnen', 'Guidelines')}</span>
-        </button>
+        {!isEffectiveKitchenPortal && !isKitchenMode && (
+          <button
+            type="button"
+            id="staff-btn-richtlijnen"
+            onClick={() => {
+              setHandbookInitialSection('all');
+              setShowHandbookModal(true);
+            }}
+            className="flex-1 min-w-[105px] py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-slate-600 hover:text-slate-900 hover:bg-white/70 whitespace-nowrap"
+          >
+            <BookOpen size={15} />
+            <span>{t('Richtlijnen', 'Guidelines')}</span>
+          </button>
+        )}
       </nav>
 
       {/* SUBPAGE CONTENT */}
@@ -6842,12 +6844,14 @@ export default function StaffPortal({
         />
       )}
 
-      {/* Praktische Richtlijnen & Werkafspraken Handboek Modal voor personeel */}
-      <StaffHandbookModal
-        isOpen={showHandbookModal}
-        onClose={() => setShowHandbookModal(false)}
-        initialSection={handbookInitialSection}
-      />
+      {/* Praktische Richtlijnen & Werkafspraken Handboek Modal voor zaalpersoneel */}
+      {!isEffectiveKitchenPortal && !isKitchenMode && (
+        <StaffHandbookModal
+          isOpen={showHandbookModal}
+          onClose={() => setShowHandbookModal(false)}
+          initialSection={handbookInitialSection}
+        />
+      )}
 
       {/* Persoonlijke Notificatie- & Communicatievoorkeuren Modal */}
       {showNotificationSettingsModal && currentEmployee && (
@@ -6951,7 +6955,9 @@ export default function StaffPortal({
                   {t('Extra Opties', 'More Options')} • {currentEmployee.name}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  {t("Berichten, ruilen, collega's, richtlijnen & profiel", 'Messages, swaps, colleagues, handbook & profile')}
+                  {isEffectiveKitchenPortal || isKitchenMode
+                    ? t("Berichten, ruilen, collega's & profiel", 'Messages, swaps, colleagues & profile')
+                    : t("Berichten, ruilen, collega's, richtlijnen & profiel", 'Messages, swaps, colleagues, handbook & profile')}
                 </p>
               </div>
               <button
@@ -7064,21 +7070,23 @@ export default function StaffPortal({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowStaffMobileMoreSheet(false);
-                  setHandbookInitialSection('all');
-                  setShowHandbookModal(true);
-                }}
-                className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer"
-              >
-                <BookOpen size={18} className="text-emerald-600 shrink-0" />
-                <div>
-                  <div className="text-xs font-black uppercase">{t('Richtlijnen', 'Handbook')}</div>
-                  <div className="text-[10px] text-slate-500">{t('Werkafspraken', 'Team guidelines')}</div>
-                </div>
-              </button>
+              {!isEffectiveKitchenPortal && !isKitchenMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowStaffMobileMoreSheet(false);
+                    setHandbookInitialSection('all');
+                    setShowHandbookModal(true);
+                  }}
+                  className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer"
+                >
+                  <BookOpen size={18} className="text-emerald-600 shrink-0" />
+                  <div>
+                    <div className="text-xs font-black uppercase">{t('Richtlijnen', 'Handbook')}</div>
+                    <div className="text-[10px] text-slate-500">{t('Werkafspraken', 'Team guidelines')}</div>
+                  </div>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -7086,7 +7094,9 @@ export default function StaffPortal({
                   setShowStaffMobileMoreSheet(false);
                   setShowNotificationSettingsModal(true);
                 }}
-                className="p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer"
+                className={`${
+                  isEffectiveKitchenPortal || isKitchenMode ? 'col-span-2 ' : ''
+                }p-3.5 rounded-2xl border-2 bg-slate-50 border-slate-200 text-slate-800 text-left flex items-center gap-2.5 cursor-pointer`}
               >
                 <BellRing size={18} className="text-amber-600 shrink-0" />
                 <div>
