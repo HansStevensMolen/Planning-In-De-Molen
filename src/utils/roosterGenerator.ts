@@ -367,13 +367,12 @@ export function generateSmartAutoPlan(
           score += 50;
         }
 
-        // Wetgeving controle voor minderjarigen (<18): mag niet na 23u00 & max 8u/dag
-        if (isEmpMinor) {
-          if (slot.department !== 'keuken' && isShiftEndingAfter23(candidateEnd, day, slot.notes, weekNumber)) {
+        // Wetgeving controle voor minderjarigen (<18): mag niet na 23u00 & max 8u/dag (geen uurlimiet in keukenplanner)
+        if (isEmpMinor && slot.department !== 'keuken') {
+          if (isShiftEndingAfter23(candidateEnd, day, slot.notes, weekNumber)) {
             candidateEnd = '23u00';
           }
-          const effectiveEnd = slot.department === 'keuken' ? '' : candidateEnd;
-          const duration = calculateShiftDurationHours(candidateStart, effectiveEnd, day, slot.notes, weekNumber, slot.department);
+          const duration = calculateShiftDurationHours(candidateStart, candidateEnd, day, slot.notes, weekNumber, slot.department);
           if (duration > 8) {
             continue; // Overschrijdt 8 uur per dag limiet
           }

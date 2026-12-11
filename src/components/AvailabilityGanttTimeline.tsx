@@ -84,6 +84,7 @@ export interface AvailabilityGanttTimelineProps {
   onQuickCreateShift?: (shiftData: Partial<Shift>) => void;
   onDeleteShift?: (shiftId: string) => void;
   onSwitchToScheduleView?: () => void;
+  isKitchenMode?: boolean;
 }
 
 const DAYS_OF_WEEK = [
@@ -123,7 +124,8 @@ export default function AvailabilityGanttTimeline({
   onOpenShiftModal,
   onQuickCreateShift,
   onDeleteShift,
-  onSwitchToScheduleView
+  onSwitchToScheduleView,
+  isKitchenMode = false
 }: AvailabilityGanttTimelineProps) {
   const employees = useMemo(() => deduplicateEmployees(rawEmployees), [rawEmployees]);
   
@@ -1448,7 +1450,10 @@ export default function AvailabilityGanttTimeline({
                   // Total planned weekly hours & compliance for this employee
                   const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedWeek, shifts, emp.department);
                   const empWeekShiftCount = weekShifts.filter(s => s.employeeId === emp.id && !s.isOpenShift).length;
-                  const empComp = checkWeeklyHoursCompliance(emp, empWeekHours, 'nl');
+                  const empComp = checkWeeklyHoursCompliance(emp, empWeekHours, 'nl', {
+                    ignoreMaxWeeklyLimit: isKitchenMode || selectedDeptFilter === 'keuken' || emp.department === 'keuken',
+                    department: emp.department
+                  });
                   const isVastEmp = emp.statuut === 'Vast';
                   const barMax = isVastEmp ? HORECA_LEGAL_MAX_WEEKLY_HOURS : empComp.maxWeeklyLimit;
                   const fillPct = Math.min(100, Math.round((empWeekHours / barMax) * 100));

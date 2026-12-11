@@ -63,6 +63,7 @@ export interface ScheduleGanttTimelineProps {
   onDeleteShift?: (shiftId: string) => void;
   availabilities?: EmployeeAvailability[];
   onSwitchToAvailabilityView?: () => void;
+  isKitchenMode?: boolean;
 }
 
 const DAYS_OF_WEEK = [
@@ -101,7 +102,8 @@ export default function ScheduleGanttTimeline({
   onOpenShiftModal,
   onDeleteShift,
   availabilities = [],
-  onSwitchToAvailabilityView
+  onSwitchToAvailabilityView,
+  isKitchenMode = false
 }: ScheduleGanttTimelineProps) {
   const employees = useMemo(() => deduplicateEmployees(rawEmployees), [rawEmployees]);
   const [selectedDay, setSelectedDay] = useState<number | 'week'>(() => {
@@ -850,7 +852,10 @@ export default function ScheduleGanttTimeline({
                     empShifts.reduce((acc, s) => acc + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? selectedWeek, s.department || emp.department), 0) * 10
                   ) / 10;
                   const totalWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedWeek, shifts, emp.department);
-                  const empComp = checkWeeklyHoursCompliance(emp, totalWeekHours, 'nl');
+                  const empComp = checkWeeklyHoursCompliance(emp, totalWeekHours, 'nl', {
+                    ignoreMaxWeeklyLimit: isKitchenMode || selectedDeptFilter === 'keuken' || emp.department === 'keuken',
+                    department: emp.department
+                  });
                   const isVastEmp = emp.statuut === 'Vast';
                   const barMax = isVastEmp ? HORECA_LEGAL_MAX_WEEKLY_HOURS : empComp.maxWeeklyLimit;
                   const fillPct = Math.min(100, Math.round((totalWeekHours / barMax) * 100));

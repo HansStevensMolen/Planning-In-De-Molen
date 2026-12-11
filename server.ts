@@ -259,7 +259,8 @@ BEZETTINGSNORMEN VAN IN DE MOLEN (STRIKT TE VOLGEN):
    - 'preferred': geef deze medewerker prioriteit om ingepland te worden op die dag.
    - 'available': medewerker is beschikbaar.
    - Respecteer start- en eindtijden vermeld in de beschikbaarheid (bijv. pas vanaf 17u00 beschikbaar).
-   - Vast personeel: 38 uur per week basiscontract + het wettelijk contingent overuren in de Belgische horeca (PC 302: max 360 overuren/jaar, wettelijk maximum 50u/week). Plan vaste krachten dus minstens op 38u/week (en indien druk bijkomende overuren binnen het wettelijk contingent, max 50u/week).
+   - Vast personeel (Zaal): 38 uur per week basiscontract + het wettelijk contingent overuren in de Belgische horeca (PC 302: max 360 overuren/jaar, wettelijk maximum 50u/week). Plan vaste krachten dus minstens op 38u/week (en indien druk bijkomende overuren binnen het wettelijk contingent, max 50u/week).
+   - KEUKENPLANNER UITZONDERING: Voor keukenpersoneel (department: 'keuken') moet er GEEN rekening gehouden worden met maximumuren per dag of per week — plan keukenpersoneel puur op basis van beschikbaarheid en benodigde bezetting zonder uurlimieten.
    - Studenten en Flexi: gemiddeld 1 tot 3 diensten per week, vooral piekdagen (vr, za, zo avond).
    - Maximaal 1 dienst per medewerker per kalenderdag.
    - Wijs zaalmedewerkers toe aan zaaldiensten en keukenmedewerkers aan keukendiensten.`;

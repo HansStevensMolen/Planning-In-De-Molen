@@ -81,32 +81,35 @@ export default function PrePublishCheckModal({
     const empById = new Map<string, Employee>();
     employees.forEach(e => empById.set(e.id, e));
 
-    // 1. Overtime & weekly legal max check
+    // 1. Overtime & weekly legal max check (niet van toepassing in de keukenplanner)
     const hoursPerEmp = new Map<string, number>();
     weekShifts.forEach(s => {
       const emp = empById.get(s.employeeId);
       const dept = (s.department || emp?.department || 'zaal') as Department;
+      if (dept === 'keuken' || emp?.department === 'keuken') return;
       const hrs = calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, weekNumber, dept);
       hoursPerEmp.set(s.employeeId, Math.round(((hoursPerEmp.get(s.employeeId) || 0) + hrs) * 100) / 100);
     });
 
     const overtimeIssues: CheckIssue[] = [];
-    hoursPerEmp.forEach((totalHrs, empId) => {
-      const emp = empById.get(empId);
-      if (!emp) return;
-      if (totalHrs > HORECA_LEGAL_MAX_WEEKLY_HOURS) {
-        overtimeIssues.push({
-          severity: 'error',
-          text: `${emp.name}: ${totalHrs}u ingepland (overschrijdt wettelijk maximum van ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).`
-        });
-      } else if (emp.statuut === 'Vast' && totalHrs > VAST_CONTRACT_WEEKLY_HOURS) {
-        const ot = Math.round((totalHrs - VAST_CONTRACT_WEEKLY_HOURS) * 100) / 100;
-        overtimeIssues.push({
-          severity: 'warning',
-          text: `${emp.name} (Vast): ${totalHrs}u ingepland (${VAST_CONTRACT_WEEKLY_HOURS}u basis + ${ot}u overuren).`
-        });
-      }
-    });
+    if (departmentFilter !== 'keuken') {
+      hoursPerEmp.forEach((totalHrs, empId) => {
+        const emp = empById.get(empId);
+        if (!emp || emp.department === 'keuken') return;
+        if (totalHrs > HORECA_LEGAL_MAX_WEEKLY_HOURS) {
+          overtimeIssues.push({
+            severity: 'error',
+            text: `${emp.name}: ${totalHrs}u ingepland (overschrijdt wettelijk maximum van ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).`
+          });
+        } else if (emp.statuut === 'Vast' && totalHrs > VAST_CONTRACT_WEEKLY_HOURS) {
+          const ot = Math.round((totalHrs - VAST_CONTRACT_WEEKLY_HOURS) * 100) / 100;
+          overtimeIssues.push({
+            severity: 'warning',
+            text: `${emp.name} (Vast): ${totalHrs}u ingepland (${VAST_CONTRACT_WEEKLY_HOURS}u basis + ${ot}u overuren).`
+          });
+        }
+      });
+    }
 
     // 2. Closing staff (sluitkracht) coverage in Zaal per scheduled day
     const closingIssues: CheckIssue[] = [];
@@ -169,18 +172,21 @@ export default function PrePublishCheckModal({
         issues: minorIssues
       },
       {
-        id: 'overtime',
-        title: t('Weekuren & overuren (38u / max 50u)', 'Weekly hours & overtime (38h / max 50h)'),
-        okSummary: t('Alle medewerkers zitten binnen de reguliere weekgrenzen.', 'All staff are within regular weekly limits.'),
-        issues: overtimeIssues
-      },
-      {
         id: 'avail',
         title: t('Beschikbaarheidsconflicten', 'Availability conflicts'),
         okSummary: t('Niemand is ingepland op een niet-beschikbare dag.', 'No one is scheduled on an unavailable day.'),
         issues: availIssues
       }
     ];
+
+    if (departmentFilter !== 'keuken') {
+      list.splice(1, 0, {
+        id: 'overtime',
+        title: t('Weekuren & overuren (38u / max 50u)', 'Weekly hours & overtime (38h / max 50h)'),
+        okSummary: t('Alle medewerkers zitten binnen de reguliere weekgrenzen.', 'All staff are within regular weekly limits.'),
+        issues: overtimeIssues
+      });
+    }
 
     if (!departmentFilter || departmentFilter === 'zaal') {
       list.splice(1, 0, {

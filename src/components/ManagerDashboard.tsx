@@ -2557,13 +2557,15 @@ export default function ManagerDashboard({
             minorAlertCount += 1;
           }
         });
-        hoursByEmp.forEach((totalHrs, empId) => {
-          const emp = scopedEmployees.find(e => e.id === empId);
-          if (!emp) return;
-          if (totalHrs > HORECA_LEGAL_MAX_WEEKLY_HOURS || (emp.statuut === 'Vast' && totalHrs > VAST_CONTRACT_WEEKLY_HOURS)) {
-            overtimeAlertCount += 1;
-          }
-        });
+        if (!isKitchenMode && activeSubTab !== 'keuken') {
+          hoursByEmp.forEach((totalHrs, empId) => {
+            const emp = scopedEmployees.find(e => e.id === empId);
+            if (!emp || getEmployeeDepartment(emp) === 'keuken') return;
+            if (totalHrs > HORECA_LEGAL_MAX_WEEKLY_HOURS || (emp.statuut === 'Vast' && totalHrs > VAST_CONTRACT_WEEKLY_HOURS)) {
+              overtimeAlertCount += 1;
+            }
+          });
+        }
 
         return (
           <ManagerActionStrip
@@ -2897,10 +2899,13 @@ export default function ManagerDashboard({
             const scheduledStaff = teamStaff.filter(e => scheduledStaffIds.has(e.id));
             const unscheduledStaff = teamStaff.filter(e => !scheduledStaffIds.has(e.id));
 
-            // Compliance check
+            // Compliance check (in de keukenplanner geen maximumuren)
             const empComplianceList = deptEmployees.map(emp => {
               const hours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, deptShifts, emp.department);
-              const compliance = checkWeeklyHoursCompliance(emp, hours, lang);
+              const compliance = checkWeeklyHoursCompliance(emp, hours, lang, {
+                ignoreMaxWeeklyLimit: activeDept === 'keuken' || isKitchenMode,
+                department: activeDept
+              });
               return { emp, ...compliance };
             });
             const overtimeList = empComplianceList.filter(c => c.isOvertime);
@@ -3493,7 +3498,10 @@ export default function ManagerDashboard({
                         if (!emp) return null;
                         const isDraft = sh.status === 'draft';
                         const empTotalWkHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, allHoursShiftsSource, emp.department);
-                        const empWkComp = checkWeeklyHoursCompliance(emp, empTotalWkHours, lang);
+                        const empWkComp = checkWeeklyHoursCompliance(emp, empTotalWkHours, lang, {
+                          ignoreMaxWeeklyLimit: activeDept === 'keuken' || isKitchenMode,
+                          department: activeDept
+                        });
                         return (
                           <div
                             key={`mob_sh_${sh.id}`}
@@ -3641,7 +3649,10 @@ export default function ManagerDashboard({
                         const isPref = dayAvail?.status === 'preferred';
                         const isUnavail = dayAvail?.status === 'unavailable';
                         const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, allHoursShiftsSource, emp.department);
-                        const empWkComp = checkWeeklyHoursCompliance(emp, empWeekHours, lang);
+                        const empWkComp = checkWeeklyHoursCompliance(emp, empWeekHours, lang, {
+                          ignoreMaxWeeklyLimit: activeDept === 'keuken' || isKitchenMode,
+                          department: activeDept
+                        });
                         const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
 
                         return (
@@ -4080,9 +4091,12 @@ export default function ManagerDashboard({
                       const empShiftCount = allHoursShiftsSource.filter(
                         s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && !s.isOpenShift
                       ).length;
-                      const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
+                      const compliance = checkWeeklyHoursCompliance(emp, empHours, lang, {
+                        ignoreMaxWeeklyLimit: activeDept === 'keuken' || isKitchenMode,
+                        department: activeDept
+                      });
                       const { isOvertime, isVastUnderhours, isVastOptimal, isWithinOvertimeQuota, overtimeQuotaHours, maxWeeklyLimit, excessHours, shortageHours } = compliance;
-                      const yearlyOvertimeInfo = emp.statuut === 'Vast'
+                      const yearlyOvertimeInfo = emp.statuut === 'Vast' && !compliance.ignoreMaxWeeklyLimit
                         ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, emp.department)
                         : null;
                       const lastSchedFormatted = formatLastScheduledLabels(lastScheduledMap[emp.id], lang);
@@ -4632,14 +4646,16 @@ export default function ManagerDashboard({
               <span>{t('Nog niet bevestigd', 'Not confirmed yet')}</span>
             </span>
 
-            {/* Weeklimiet Legenda (> 50u Vast / > 45u Overig) */}
-            <span className="flex items-center space-x-1.5 font-bold text-[11px] text-rose-900 border-l border-orange-200 pl-3">
-              <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-rose-100 text-rose-950 border border-rose-300 shadow-2xs">
-                <AlertTriangle size={10} className="text-rose-600" />
-                <span>&gt;{HORECA_LEGAL_MAX_WEEKLY_HOURS}{hoursUnit} / &gt;{NON_VAST_MAX_WEEKLY_HOURS}{hoursUnit}</span>
+            {/* Weeklimiet Legenda (> 50u Vast / > 45u Overig) — alleen buiten keukenplanner */}
+            {activeDept !== 'keuken' && !isKitchenMode && (
+              <span className="flex items-center space-x-1.5 font-bold text-[11px] text-rose-900 border-l border-orange-200 pl-3">
+                <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full bg-rose-100 text-rose-950 border border-rose-300 shadow-2xs">
+                  <AlertTriangle size={10} className="text-rose-600" />
+                  <span>&gt;{HORECA_LEGAL_MAX_WEEKLY_HOURS}{hoursUnit} / &gt;{NON_VAST_MAX_WEEKLY_HOURS}{hoursUnit}</span>
+                </span>
+                <span>{t(`Boven weeklimiet (Vast max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u • Overig ${NON_VAST_MAX_WEEKLY_HOURS}u)`, `Above weekly max (Perm ${HORECA_LEGAL_MAX_WEEKLY_HOURS}h • Other ${NON_VAST_MAX_WEEKLY_HOURS}h)`)}</span>
               </span>
-              <span>{t(`Boven weeklimiet (Vast max ${HORECA_LEGAL_MAX_WEEKLY_HOURS}u • Overig ${NON_VAST_MAX_WEEKLY_HOURS}u)`, `Above weekly max (Perm ${HORECA_LEGAL_MAX_WEEKLY_HOURS}h • Other ${NON_VAST_MAX_WEEKLY_HOURS}h)`)}</span>
-            </span>
+            )}
 
             {/* Vaste Kracht Onder Norm Legenda (< 38u) */}
             <span className="flex items-center space-x-1.5 font-bold text-[11px] text-amber-900 border-l border-orange-200 pl-3">
@@ -4647,7 +4663,11 @@ export default function ManagerDashboard({
                 <CircleAlert size={10} className="text-amber-700" />
                 <span>&lt;{VAST_CONTRACT_WEEKLY_HOURS}{hoursUnit} {t('Vast', 'Fixed')}</span>
               </span>
-              <span>{t(`Vast contract: ${VAST_CONTRACT_WEEKLY_HOURS}u/week + contingent overuren (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/j)`, `Permanent: ${VAST_CONTRACT_WEEKLY_HOURS}h/wk + legal overtime (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr)`)}</span>
+              <span>
+                {activeDept === 'keuken' || isKitchenMode
+                  ? t(`Vast contract: ${VAST_CONTRACT_WEEKLY_HOURS}u/week (geen maximumuren in keukenplanner)`, `Permanent: ${VAST_CONTRACT_WEEKLY_HOURS}h/wk (no max hours in kitchen planner)`)
+                  : t(`Vast contract: ${VAST_CONTRACT_WEEKLY_HOURS}u/week + contingent overuren (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/j)`, `Permanent: ${VAST_CONTRACT_WEEKLY_HOURS}h/wk + legal overtime (${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/yr)`)}
+              </span>
             </span>
           </div>
         </div>
@@ -4704,6 +4724,7 @@ export default function ManagerDashboard({
               employees={isKitchenMode ? scopedEmployees : employees}
               selectedWeek={selectedManagerWeek}
               availabilities={availabilities}
+              isKitchenMode={isKitchenMode}
               onSelectWeek={(wk) => setSelectedManagerWeek(wk)}
               onOpenShiftModal={(shiftOrNew) => {
                 if (shiftOrNew && 'id' in shiftOrNew && shiftOrNew.id) {
@@ -4782,6 +4803,7 @@ export default function ManagerDashboard({
               shifts={isKitchenMode ? scopedShifts : shifts}
               employees={isKitchenMode ? scopedEmployees : employees}
               selectedWeek={selectedManagerWeek}
+              isKitchenMode={isKitchenMode}
               onSelectWeek={(wk) => setSelectedManagerWeek(wk)}
               onOpenShiftModal={(shiftOrNew) => {
                 if (shiftOrNew && 'id' in shiftOrNew && shiftOrNew.id) {
@@ -5550,7 +5572,10 @@ export default function ManagerDashboard({
                       const mobEmpWeekShiftCount = availAllHoursShifts.filter(
                         s => s.employeeId === emp.id && (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek && !s.isOpenShift
                       ).length;
-                      const mobEmpComp = checkWeeklyHoursCompliance(emp, mobEmpWeekHours, lang);
+                      const mobEmpComp = checkWeeklyHoursCompliance(emp, mobEmpWeekHours, lang, {
+                        ignoreMaxWeeklyLimit: isKitchenMode || getEmployeeDepartment(emp) === 'keuken',
+                        department: getEmployeeDepartment(emp)
+                      });
                       const isPref = dAvail?.status === 'preferred';
                       const isAvail = dAvail?.status === 'available';
                       const isUnavail = dAvail?.status === 'unavailable';
@@ -5860,7 +5885,10 @@ export default function ManagerDashboard({
                         );
                         const empWeekHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, availAllHoursShifts, emp.department);
                         const isScheduledThisWeek = empWeekShifts.length > 0;
-                        const availCompliance = checkWeeklyHoursCompliance(emp, empWeekHours, lang);
+                        const availCompliance = checkWeeklyHoursCompliance(emp, empWeekHours, lang, {
+                          ignoreMaxWeeklyLimit: isKitchenMode || getEmployeeDepartment(emp) === 'keuken',
+                          department: getEmployeeDepartment(emp)
+                        });
                         const isVastEmp = emp.statuut === 'Vast';
                         const availBarMax = isVastEmp ? HORECA_LEGAL_MAX_WEEKLY_HOURS : availCompliance.maxWeeklyLimit;
                         const availFillPct = Math.min(100, Math.round((empWeekHours / availBarMax) * 100));
@@ -6374,7 +6402,10 @@ export default function ManagerDashboard({
                                     isKitchenMode ? scopedShifts : shifts,
                                     candEmp?.department
                                   );
-                                  const candComp = checkWeeklyHoursCompliance(candEmp, candWeekHours, lang);
+                                  const candComp = checkWeeklyHoursCompliance(candEmp, candWeekHours, lang, {
+                                    ignoreMaxWeeklyLimit: isKitchenMode || shift.department === 'keuken' || candEmp?.department === 'keuken',
+                                    department: shift.department || candEmp?.department
+                                  });
                                   return (
                                     <div 
                                       key={cand.employeeId}
@@ -7513,8 +7544,11 @@ export default function ManagerDashboard({
                               {renderExperienceBadge(emp.experience)}
                               {(() => {
                                 const empHours = calculateEmployeeWeeklyHours(emp.id, selectedManagerWeek, scopedShifts, emp.department);
-                                const compliance = checkWeeklyHoursCompliance(emp, empHours, lang);
-                                const yearlyOt = emp.statuut === 'Vast'
+                                const compliance = checkWeeklyHoursCompliance(emp, empHours, lang, {
+                                  ignoreMaxWeeklyLimit: isKitchenMode || getEmployeeDepartment(emp) === 'keuken',
+                                  department: getEmployeeDepartment(emp)
+                                });
+                                const yearlyOt = emp.statuut === 'Vast' && !compliance.ignoreMaxWeeklyLimit
                                   ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, emp.department)
                                   : null;
                                 if (compliance.isOvertime) {
@@ -8605,7 +8639,10 @@ export default function ManagerDashboard({
           department: effectiveModalDept
         });
         const projectedWeekHours = Math.round((existingWeekHours + currentShiftDuration) * 10) / 10;
-        const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours, lang);
+        const projectedCompliance = checkWeeklyHoursCompliance(currentAssignedEmp, projectedWeekHours, lang, {
+          ignoreMaxWeeklyLimit: isKitchenShiftModal,
+          department: effectiveModalDept
+        });
 
         // Ensure all weeks including current week, upcoming weeks, archived weeks, and modalWeek are available
         const modalWeeks = (() => {
@@ -8636,7 +8673,7 @@ export default function ManagerDashboard({
               </div>
 
               {/* Wettelijke waarschuwingen voor minderjarigen & studenten */}
-              {isSelectedEmpMissingDob && (
+              {isSelectedEmpMissingDob && !isKitchenShiftModal && (
                 <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-3 text-xs text-amber-900 flex items-start gap-2">
                   <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   <div>
@@ -8648,7 +8685,7 @@ export default function ManagerDashboard({
                 </div>
               )}
 
-              {isSelectedEmpMinor && (
+              {isSelectedEmpMinor && !isKitchenShiftModal && (
                 <div className="bg-rose-50 border-2 border-rose-300 rounded-2xl p-3 text-xs text-rose-950 flex items-start gap-2">
                   <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                   <div>
@@ -8712,9 +8749,15 @@ export default function ManagerDashboard({
                   <Check className={`w-4 h-4 shrink-0 stroke-[3] ${projectedCompliance.isWithinOvertimeQuota ? 'text-sky-600' : 'text-emerald-600'}`} />
                   <span className="font-bold text-[11px]">
                     {projectedCompliance.isWithinOvertimeQuota ? (
-                      <>
-                        ✓ <strong>{currentAssignedEmp.name}</strong> zit op <strong>{projectedWeekHours} uur</strong> ({VAST_CONTRACT_WEEKLY_HOURS}u vast contract + <strong>{projectedCompliance.overtimeQuotaHours}u</strong> uit het wettelijk contingent overuren van {HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar, max {HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).
-                      </>
+                      isKitchenShiftModal ? (
+                        <>
+                          ✓ <strong>{currentAssignedEmp.name}</strong> zit op <strong>{projectedWeekHours} uur</strong> ({VAST_CONTRACT_WEEKLY_HOURS}u vast contract + <strong>{projectedCompliance.overtimeQuotaHours}u</strong> extra — geen maximumuren in de keukenplanner).
+                        </>
+                      ) : (
+                        <>
+                          ✓ <strong>{currentAssignedEmp.name}</strong> zit op <strong>{projectedWeekHours} uur</strong> ({VAST_CONTRACT_WEEKLY_HOURS}u vast contract + <strong>{projectedCompliance.overtimeQuotaHours}u</strong> uit het wettelijk contingent overuren van {HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar, max {HORECA_LEGAL_MAX_WEEKLY_HOURS}u/week).
+                        </>
+                      )
                     ) : (
                       <>
                         ✓ <strong>{currentAssignedEmp.name}</strong> zit met deze dienst precies op het vast contract van <strong>{VAST_CONTRACT_WEEKLY_HOURS} uur/week</strong>.
@@ -10086,11 +10129,19 @@ export default function ManagerDashboard({
                 <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-bold text-slate-600 pt-1">
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>
-                    <span><strong>Vast personeel:</strong> 38u/week basiscontract + wettelijk contingent overuren (360u/jaar PC 302, max 50u/week)</span>
+                    {isKitchenMode ? (
+                      <span><strong>Vast personeel (Keuken):</strong> 38u/week basiscontract zonder maximumuren-limiet in de keukenplanner</span>
+                    ) : (
+                      <span><strong>Vast personeel:</strong> 38u/week basiscontract + wettelijk contingent overuren (360u/jaar PC 302, max 50u/week voor Zaal; geen max in Keuken)</span>
+                    )}
                   </li>
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>
-                    <span><strong>Overig personeel:</strong> Flexi, Student &amp; Extra op basis van beschikbaarheid (max 45u/week)</span>
+                    {isKitchenMode ? (
+                      <span><strong>Overig personeel (Keuken):</strong> Flexi, Student &amp; Extra op basis van beschikbaarheid zonder maximumuren</span>
+                    ) : (
+                      <span><strong>Overig personeel:</strong> Flexi, Student &amp; Extra op basis van beschikbaarheid (max 45u/week voor Zaal; geen max in Keuken)</span>
+                    )}
                   </li>
                   <li className="flex items-center gap-2">
                     <span className="text-emerald-500 font-black">✓</span>

@@ -87,8 +87,11 @@ export default function WeeklyHoursDrawer({
           .reduce((sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, selectedWeek, 'keuken'), 0) * 10
       ) / 10;
 
-      const compliance = checkWeeklyHoursCompliance(emp, totalHours, lang);
-      const yearlyOT = emp.statuut === 'Vast'
+      const compliance = checkWeeklyHoursCompliance(emp, totalHours, lang, {
+        ignoreMaxWeeklyLimit: isKitchenMode || empDept === 'keuken',
+        department: empDept
+      });
+      const yearlyOT = emp.statuut === 'Vast' && !compliance.ignoreMaxWeeklyLimit
         ? calculateEmployeeYearlyPlannedOvertime(emp.id, shifts, empDept)
         : null;
 
@@ -311,11 +314,18 @@ export default function WeeklyHoursDrawer({
                 : compliance.isVastUnderhours
                   ? t(`Tekort ${compliance.shortageHours}${hoursUnit} onder 38${hoursUnit}`, `Short ${compliance.shortageHours}${hoursUnit} below 38${hoursUnit}`)
                   : compliance.isWithinOvertimeQuota
-                    ? t(`38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} overuren`, `38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} OT`)
+                    ? (compliance.ignoreMaxWeeklyLimit
+                        ? t(`38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} extra`, `38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} extra`)
+                        : t(`38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} overuren`, `38${hoursUnit} + ${compliance.overtimeQuotaHours}${hoursUnit} OT`))
                     : compliance.isVastOptimal
                       ? t(`Op norm (38${hoursUnit})`, `On target (38${hoursUnit})`)
                       : totalHours > 0
-                        ? t(`Max ${compliance.maxWeeklyLimit}${hoursUnit}/wk`, `Max ${compliance.maxWeeklyLimit}${hoursUnit}/wk`)
+                        ? (compliance.ignoreMaxWeeklyLimit
+                            ? t(
+                                `${empWeekShifts.length} ${empWeekShifts.length === 1 ? 'dienst' : 'diensten'}`,
+                                `${empWeekShifts.length} ${empWeekShifts.length === 1 ? 'shift' : 'shifts'}`
+                              )
+                            : t(`Max ${compliance.maxWeeklyLimit}${hoursUnit}/wk`, `Max ${compliance.maxWeeklyLimit}${hoursUnit}/wk`))
                         : t('Nog niet ingepland', 'Not yet scheduled');
 
               return (

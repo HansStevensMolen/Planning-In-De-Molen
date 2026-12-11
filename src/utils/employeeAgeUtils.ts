@@ -425,38 +425,40 @@ export function validateMinorShift(
     };
   }
 
-  // 2. Restriction: May not work more than 8 hours per day
-  if (shiftHours > 8) {
-    return {
-      valid: false,
-      isMinor: true,
-      age,
-      shiftHours,
-      error: lang === 'en'
-        ? `Legal restriction: ${employee.name} is ${age} (< 18) and may work a maximum of 8 hours per day (this shift is ${shiftHours}h).`
-        : `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag maximaal 8 uur per dag werken (deze dienst duurt ${shiftHours}u).`
-    };
-  }
+  // 2. Restriction: May not work more than 8 hours per day (not enforced in kitchen planner)
+  if (effectiveDept !== 'keuken') {
+    if (shiftHours > 8) {
+      return {
+        valid: false,
+        isMinor: true,
+        age,
+        shiftHours,
+        error: lang === 'en'
+          ? `Legal restriction: ${employee.name} is ${age} (< 18) and may work a maximum of 8 hours per day (this shift is ${shiftHours}h).`
+          : `Wettelijke overtreding: ${employee.name} is ${age} jaar (< 18) en mag maximaal 8 uur per dag werken (deze dienst duurt ${shiftHours}u).`
+      };
+    }
 
-  // 3. Restriction: Total hours across multiple shifts on the same day may not exceed 8 hours
-  const otherShiftsToday = existingShiftsOnSameDay.filter(
-    s => s.employeeId === employee.id && s.day === day && (!currentShiftId || s.id !== currentShiftId)
-  );
-  const otherHoursToday = otherShiftsToday.reduce(
-    (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? shift?.weekNumber, s.department || employee.department),
-    0
-  );
+    // 3. Restriction: Total hours across multiple shifts on the same day may not exceed 8 hours
+    const otherShiftsToday = existingShiftsOnSameDay.filter(
+      s => s.employeeId === employee.id && s.day === day && (!currentShiftId || s.id !== currentShiftId)
+    );
+    const otherHoursToday = otherShiftsToday.reduce(
+      (sum, s) => sum + calculateShiftDurationHours(s.startTime, s.endTime, s.day, s.notes, s.weekNumber ?? shift?.weekNumber, s.department || employee.department),
+      0
+    );
 
-  if (otherHoursToday + shiftHours > 8) {
-    return {
-      valid: false,
-      isMinor: true,
-      age,
-      shiftHours,
-      error: lang === 'en'
-        ? `Legal restriction: ${employee.name} already has ${otherHoursToday}h scheduled on this day. Adding ${shiftHours}h exceeds the 8h/day limit (${otherHoursToday + shiftHours}h).`
-        : `Wettelijke overtreding: ${employee.name} heeft reeds ${otherHoursToday}u gepland op deze dag. Met deze dienst erbij (${shiftHours}u) wordt de wettelijke limiet van 8u/dag overschreden (${otherHoursToday + shiftHours}u).`
-    };
+    if (otherHoursToday + shiftHours > 8) {
+      return {
+        valid: false,
+        isMinor: true,
+        age,
+        shiftHours,
+        error: lang === 'en'
+          ? `Legal restriction: ${employee.name} already has ${otherHoursToday}h scheduled on this day. Adding ${shiftHours}h exceeds the 8h/day limit (${otherHoursToday + shiftHours}h).`
+          : `Wettelijke overtreding: ${employee.name} heeft reeds ${otherHoursToday}u gepland op deze dag. Met deze dienst erbij (${shiftHours}u) wordt de wettelijke limiet van 8u/dag overschreden (${otherHoursToday + shiftHours}u).`
+      };
+    }
   }
 
   return { valid: true, isMinor: true, age, shiftHours };
@@ -471,10 +473,11 @@ export interface WeeklyHoursComplianceResult {
   hours: number;
   contractHours: number; // 38u voor Vast, 0 voor niet-vast
   maxWeeklyLimit: number; // 50u voor Vast (wettelijke weekgrens incl. overuren), 45u voor niet-vast
-  isOvertime: boolean; // > maxWeeklyLimit (> 50u voor Vast, > 45u voor niet-vast)
+  ignoreMaxWeeklyLimit: boolean; // true in keukenplanner: geen rekening houden met maximumuren
+  isOvertime: boolean; // > maxWeeklyLimit (> 50u voor Vast, > 45u voor niet-vast; altijd false als ignoreMaxWeeklyLimit)
   isVastUnderhours: boolean; // statuut === 'Vast' && < 38u
-  isVastOptimal: boolean; // statuut === 'Vast' && >= 38u && <= 50u
-  isWithinOvertimeQuota: boolean; // statuut === 'Vast' && > 38u && <= 50u
+  isVastOptimal: boolean; // statuut === 'Vast' && >= 38u (en <= 50u buiten keukenplanner)
+  isWithinOvertimeQuota: boolean; // statuut === 'Vast' && > 38u && !isOvertime
   overtimeQuotaHours: number; // uren boven 38u voor Vast (telt mee op het wettelijk contingent van 360u/jaar)
   excessHours: number; // uren boven maxWeeklyLimit
   shortageHours: number; // 38 - hours voor Vast
@@ -560,15 +563,21 @@ export function calculateEmployeeYearlyPlannedOvertime(
 export function checkWeeklyHoursCompliance(
   employee: Employee | null | undefined,
   weeklyHours: number,
-  lang: 'nl' | 'en' = 'nl'
+  lang: 'nl' | 'en' = 'nl',
+  options?: { ignoreMaxWeeklyLimit?: boolean; department?: Department }
 ): WeeklyHoursComplianceResult {
   const roundedHours = Math.round(weeklyHours * 10) / 10;
   const isVast = employee?.statuut === 'Vast';
+  const ignoreMaxWeeklyLimit = Boolean(
+    options?.ignoreMaxWeeklyLimit ||
+    options?.department === 'keuken' ||
+    employee?.department === 'keuken'
+  );
   const contractHours = isVast ? VAST_CONTRACT_WEEKLY_HOURS : 0;
   const maxWeeklyLimit = isVast ? HORECA_LEGAL_MAX_WEEKLY_HOURS : NON_VAST_MAX_WEEKLY_HOURS;
-  const isOvertime = roundedHours > maxWeeklyLimit;
+  const isOvertime = !ignoreMaxWeeklyLimit && roundedHours > maxWeeklyLimit;
   const isVastUnderhours = isVast && roundedHours < VAST_CONTRACT_WEEKLY_HOURS;
-  const isVastOptimal = isVast && roundedHours >= VAST_CONTRACT_WEEKLY_HOURS && roundedHours <= HORECA_LEGAL_MAX_WEEKLY_HOURS;
+  const isVastOptimal = isVast && roundedHours >= VAST_CONTRACT_WEEKLY_HOURS && (ignoreMaxWeeklyLimit || roundedHours <= HORECA_LEGAL_MAX_WEEKLY_HOURS);
   const overtimeQuotaHours = isVast && roundedHours > VAST_CONTRACT_WEEKLY_HOURS
     ? Math.round((roundedHours - VAST_CONTRACT_WEEKLY_HOURS) * 10) / 10
     : 0;
@@ -590,9 +599,13 @@ export function checkWeeklyHoursCompliance(
       ? `Contract hours warning: ${employee?.name || 'Permanent staff'} has ${roundedHours}h scheduled and is below the ${VAST_CONTRACT_WEEKLY_HOURS}h/week contract norm (${shortageHours}h short).`
       : `Contractnorm waarschuwing: ${employee?.name || 'Vaste medewerker'} heeft ${roundedHours}u ingepland en geraakt nog niet aan het vast contract van ${VAST_CONTRACT_WEEKLY_HOURS}u per week (tekort van ${shortageHours}u).`;
   } else if (isWithinOvertimeQuota) {
-    message = lang === 'en'
-      ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h statutory overtime, quota ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/year).`
-      : `${employee?.name || 'Vaste medewerker'} zit op ${roundedHours}u (${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u uit het wettelijk contingent overuren van ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar).`;
+    message = ignoreMaxWeeklyLimit
+      ? (lang === 'en'
+          ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h extra).`
+          : `${employee?.name || 'Vaste medewerker'} zit op ${roundedHours}u (${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u extra).`)
+      : (lang === 'en'
+          ? `${employee?.name || 'Permanent staff'} is at ${roundedHours}h (${VAST_CONTRACT_WEEKLY_HOURS}h contract + ${overtimeQuotaHours}h statutory overtime, quota ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}h/year).`
+          : `${employee?.name || 'Vaste medewerker'} zit op ${roundedHours}u (${VAST_CONTRACT_WEEKLY_HOURS}u vast contract + ${overtimeQuotaHours}u uit het wettelijk contingent overuren van ${HORECA_LEGAL_OVERTIME_YEARLY_QUOTA}u/jaar).`);
   } else if (isVastOptimal) {
     message = lang === 'en'
       ? `${employee?.name || 'Permanent staff'} is on the ${VAST_CONTRACT_WEEKLY_HOURS}h/week contract norm (${roundedHours}h).`
@@ -603,6 +616,7 @@ export function checkWeeklyHoursCompliance(
     hours: roundedHours,
     contractHours,
     maxWeeklyLimit,
+    ignoreMaxWeeklyLimit,
     isOvertime,
     isVastUnderhours,
     isVastOptimal,
