@@ -111,6 +111,7 @@ import ShiftReminderModal from './ShiftReminderModal';
 import StaffAvailabilityChart from './StaffAvailabilityChart';
 import WeeklyHoursDrawer from './WeeklyHoursDrawer';
 import ManagerActionStrip from './ManagerActionStrip';
+import ManagerAlertsPanel from './ManagerAlertsPanel';
 import PrePublishCheckModal from './PrePublishCheckModal';
 import {
   getComparable2025HoursForDepartment,
@@ -235,7 +236,14 @@ interface ManagerDashboardProps {
   onToggleManagerTimerPause?: () => void;
   onSaveManagerWorkLog?: (entry: ManagerWorkLogEntry) => void;
   onDeleteManagerWorkLog?: (logId: string) => void;
-  externalNavigate?: { tab: 'uren_analyse'; urenView: 'app_tijd'; nonce: number } | null;
+  onDismissManagerAlert?: (noticeId: string) => void;
+  onDismissAllManagerAlerts?: (noticeIds: string[]) => void;
+  externalNavigate?: {
+    tab: 'zaal' | 'keuken' | 'verzoeken' | 'berichten' | 'uren_analyse';
+    urenView?: 'dagoverzicht' | 'vier_weken' | 'app_tijd';
+    weekNumber?: number;
+    nonce: number;
+  } | null;
   appMode?: AppMode;
 }
 
@@ -297,6 +305,8 @@ export default function ManagerDashboard({
   onToggleManagerTimerPause,
   onSaveManagerWorkLog,
   onDeleteManagerWorkLog,
+  onDismissManagerAlert,
+  onDismissAllManagerAlerts,
   externalNavigate,
   appMode: propAppMode
 }: ManagerDashboardProps) {
@@ -384,7 +394,12 @@ export default function ManagerDashboard({
   useEffect(() => {
     if (externalNavigate) {
       setActiveSubTab(externalNavigate.tab);
-      setUrenSubView(externalNavigate.urenView);
+      if (externalNavigate.urenView) {
+        setUrenSubView(externalNavigate.urenView);
+      }
+      if (externalNavigate.weekNumber) {
+        setSelectedManagerWeek(externalNavigate.weekNumber);
+      }
     }
   }, [externalNavigate]);
 
@@ -607,6 +622,33 @@ export default function ManagerDashboard({
     if (!isKitchenMode) return notices;
     return notices.filter(n => isKitchenRelatedNotice(n, shifts, employees));
   }, [notices, isKitchenMode, shifts, employees]);
+
+  const unreadManagerAlerts = useMemo(() => {
+    return scopedNotices
+      .filter(
+        n =>
+          n.targetEmployeeId === 'beheerder' &&
+          !n.readBy?.includes('beheerder') &&
+          !n.dismissedBy?.includes('beheerder')
+      )
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [scopedNotices]);
+
+  const handleInspectManagerAlert = (alert: Notice) => {
+    onDismissManagerAlert?.(alert.id);
+    const isSwapReview =
+      alert.managerAlertType === 'swap_requested' ||
+      alert.managerAlertType === 'open_shift_signup';
+    if (isSwapReview) {
+      setActiveSubTab('verzoeken');
+      return;
+    }
+    const targetTab = (alert.department === 'keuken' || isKitchenMode) ? 'keuken' : 'zaal';
+    setActiveSubTab(targetTab);
+    if (alert.weekNumber) {
+      setSelectedManagerWeek(alert.weekNumber);
+    }
+  };
 
   const toggleKitchenTaskInList = (currentTasks: KitchenTask[], task: KitchenTask): KitchenTask[] => {
     const clean = sanitizeKitchenTasks(currentTasks);
@@ -1891,7 +1933,7 @@ export default function ManagerDashboard({
             {(() => {
               const isPlanningGroup = activeSubTab === 'zaal' || activeSubTab === 'keuken' || activeSubTab === 'tijdlijn';
               const isInboxGroup = activeSubTab === 'verzoeken' || activeSubTab === 'berichten';
-              const inboxBadgeCount = loggedPendingSwapsCount;
+              const inboxBadgeCount = loggedPendingSwapsCount + unreadManagerAlerts.length;
 
               const navItems: Array<{
                 id: string;
@@ -1925,7 +1967,16 @@ export default function ManagerDashboard({
                   active: isInboxGroup,
                   badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
                   badgeTone: 'rose',
-                  onClick: () => setActiveSubTab(loggedPendingSwapsCount > 0 ? 'verzoeken' : isInboxGroup ? activeSubTab : 'verzoeken')
+                  onClick: () =>
+                    setActiveSubTab(
+                      loggedPendingSwapsCount > 0
+                        ? 'verzoeken'
+                        : unreadManagerAlerts.length > 0
+                          ? 'berichten'
+                          : isInboxGroup
+                            ? activeSubTab
+                            : 'verzoeken'
+                    )
                 },
                 {
                   id: 'team',
@@ -2514,11 +2565,28 @@ export default function ManagerDashboard({
           >
             <Megaphone size={13} />
             <span>{t('Berichten & Meldingen', 'Notices & Alerts')}</span>
-            <span className="px-1.5 py-0.2 rounded-md bg-slate-200 text-slate-700 text-[10px] font-black tabular-nums">
-              {scopedNotices.length}
-            </span>
+            {unreadManagerAlerts.length > 0 ? (
+              <span className="px-1.5 py-0.2 rounded-md bg-rose-600 text-white text-[10px] font-black tabular-nums">
+                {unreadManagerAlerts.length}
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.2 rounded-md bg-slate-200 text-slate-700 text-[10px] font-black tabular-nums">
+                {scopedNotices.length}
+              </span>
+            )}
           </button>
         </div>
+      )}
+
+      {/* Duidelijke beheerder-meldingen bij ingenomen open shiften en shiftwissels */}
+      {unreadManagerAlerts.length > 0 && (
+        <ManagerAlertsPanel
+          alerts={unreadManagerAlerts}
+          lang={lang}
+          onInspectAlert={handleInspectManagerAlert}
+          onDismissAlert={(noticeId) => onDismissManagerAlert?.(noticeId)}
+          onDismissAll={(noticeIds) => onDismissAllManagerAlerts?.(noticeIds)}
+        />
       )}
 
       {/* Actielijst voor vandaag */}
@@ -6814,6 +6882,14 @@ export default function ManagerDashboard({
                                     ? `🍽️ ${t('Zaal', 'Floor')}`
                                     : `🌐 ${t('Alle', 'All')}`}
                               </span>
+                              {not.targetEmployeeId === 'beheerder' && (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border bg-orange-100 text-orange-950 border-orange-300 inline-flex items-center gap-1">
+                                  {!not.readBy?.includes('beheerder') && !not.dismissedBy?.includes('beheerder') && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                                  )}
+                                  <span>🔔 {t('Melding Beheerder', 'Manager Alert')}</span>
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <span className="text-[10px] text-slate-400 font-bold uppercase">{not.date}</span>

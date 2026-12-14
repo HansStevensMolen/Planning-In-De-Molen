@@ -5,6 +5,7 @@ import {
   Check, 
   ExternalLink, 
   MessageSquare, 
+  Mail,
   ShieldCheck, 
   Cloud, 
   Smartphone, 
@@ -46,6 +47,7 @@ export default function ShareTeamModal({
     initialMode === 'keuken' ? (lang === 'en' ? 'keuken_en' : 'keuken_nl') : 'zaal'
   );
   const [copied, setCopied] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [syncingManual, setSyncingManual] = useState(false);
   const [syncSuccessMsg, setSyncSuccessMsg] = useState<string | null>(null);
   const [showSmartphoneModal, setShowSmartphoneModal] = useState(false);
@@ -60,31 +62,57 @@ export default function ShareTeamModal({
       ? `${cleanBase}/?app=keuken`
       : cleanBase;
 
-  const handleCopyLink = async () => {
+  const copyToClipboard = async (text: string, onSuccess: () => void) => {
     try {
-      await navigator.clipboard.writeText(targetUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      await navigator.clipboard.writeText(text);
+      onSuccess();
     } catch {
-      const input = document.createElement('input');
-      input.value = targetUrl;
-      document.body.appendChild(input);
-      input.select();
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
       document.execCommand('copy');
-      document.body.removeChild(input);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      document.body.removeChild(textarea);
+      onSuccess();
     }
   };
 
+  const handleCopyLink = async () => {
+    await copyToClipboard(targetUrl, () => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    });
+  };
+
   const whatsappText =
-    shareTarget === 'keuken_en' || shareTarget === 'keuken_nl'
-      ? `🍳 *In De Molen — Keuken / Kitchen Staff Portal*\n\nNL: Bekijk je keukenrooster, uren en geef je beschikbaarheid door:\nEN: View your kitchen schedule, hours & submit your availability:\n👉 ${targetUrl}\n\nGroeten / Best,\nHans`
+    shareTarget === 'keuken_en'
+      ? `Hi Kitchen Team! 🍳\n\nYou are invited to use our new In De Molen Kitchen Schedule Portal.\n\n👉 Open your schedule here:\n${targetUrl}\n\nHow to get started:\n1. Open the link on your phone (it opens directly in English).\n2. Select your name and log in with PIN 1234 (you can change your PIN afterwards).\n3. Check your upcoming shifts and mark them as "Seen".\n4. Submit your availability on time, claim open shifts, or swap a shift with a colleague.\n\nTip: Save the link to your phone's home screen for quick access!\n\nBest regards,\nHans — In De Molen`
+      : shareTarget === 'keuken_nl'
+      ? `🍳 *In De Molen — Keuken / Kitchen Staff Portal*\n\nNL: Bekijk je keukenrooster, bevestig je shifts en geef je beschikbaarheid door (standaard pincode: 1234).\nEN: View your kitchen schedule, confirm your shifts & submit your availability (default PIN: 1234).\n👉 ${targetUrl}\n\nGroeten / Best,\nHans`
       : lang === 'en'
       ? `Hi In De Molen team! ☕\n\nHere is the link to our digital schedule and staff portal:\n${targetUrl}\n\n👉 View your upcoming shifts.\n👉 Confirm your shifts as 'Seen'.\n👉 Submit your availability on time!\n\nBest,\nHans`
       : `Hallo team In De Molen! ☕\n\nHier is de link naar ons digitale weekrooster en personeelsportaal:\n${targetUrl}\n\n👉 Bekijk je ingeplande diensten voor de komende weken.\n👉 Bevestig je diensten als 'Gezien'.\n👉 Geef je beschikbaarheden tijdig door!\n\nGroeten,\nHans`;
 
+  const handleCopyInvite = async () => {
+    await copyToClipboard(whatsappText, () => {
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2500);
+    });
+  };
+
+  const emailSubject =
+    shareTarget === 'keuken_en'
+      ? 'Invitation: In De Molen Kitchen Schedule Portal'
+      : shareTarget === 'keuken_nl'
+      ? 'Uitnodiging: In De Molen Keukenplanning / Kitchen Schedule'
+      : lang === 'en'
+      ? 'Invitation: In De Molen Staff Schedule Portal'
+      : 'Uitnodiging: In De Molen Personeelsplanning';
+
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
+  const mailtoUrl = `mailto:?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(whatsappText)}`;
 
   const handleManualSync = async () => {
     if (!onForceCloudSync) return;
@@ -225,7 +253,7 @@ export default function ShareTeamModal({
         </div>
 
         {/* Share Link Section */}
-        <div className="space-y-2 mb-6">
+        <div className="space-y-2 mb-5">
           <label className="text-xs font-black uppercase text-slate-600 tracking-wider flex items-center justify-between">
             <span>{t('Deelbare Team-Link (Directe Toegang)', 'Shareable Team Link (Direct Access)')}</span>
             <span className="text-[11px] font-normal text-slate-400">{t('Voor smartphone, tablet & pc', 'For phone, tablet & desktop')}</span>
@@ -257,17 +285,49 @@ export default function ShareTeamModal({
           </div>
         </div>
 
-        {/* WhatsApp Instant Share Button & Smartphone PWA Guide */}
+        {/* Ready-to-Send Invitation Preview */}
+        <div className="bg-slate-50 border-2 border-slate-200 rounded-2xl p-4 mb-5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-700">
+              {shareTarget === 'keuken_en'
+                ? t('Kant-en-klare Engelse uitnodiging (Keuken)', 'Ready-to-send English invitation (Kitchen)')
+                : t('Uitnodigingstekst met korte instructie', 'Invitation message with short instructions')}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-black uppercase rounded-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0"
+            >
+              {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copiedInvite ? t('Tekst gekopieerd!', 'Copied!') : t('Kopieer bericht', 'Copy message')}</span>
+            </button>
+          </div>
+          <pre className="text-xs text-slate-700 bg-white border border-slate-200 rounded-xl p-3 whitespace-pre-wrap font-sans leading-relaxed max-h-44 overflow-y-auto select-all">
+            {whatsappText}
+          </pre>
+        </div>
+
+        {/* WhatsApp, Email & Smartphone PWA Guide */}
         <div className="mb-6 space-y-3">
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm uppercase rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition active:scale-95"
-          >
-            <MessageSquare size={18} />
-            <span>{t('Deel direct in de Team WhatsApp-Groep 💬', 'Share directly in Team WhatsApp Group 💬')}</span>
-          </a>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm uppercase rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition active:scale-95"
+            >
+              <MessageSquare size={17} />
+              <span>{t('Verstuur via WhatsApp', 'Send via WhatsApp')}</span>
+            </a>
+
+            <a
+              href={mailtoUrl}
+              className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs sm:text-sm uppercase rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-indigo-600/20 transition active:scale-95"
+            >
+              <Mail size={17} />
+              <span>{t('Verstuur via E-mail', 'Send via Email')}</span>
+            </a>
+          </div>
 
           <button
             type="button"

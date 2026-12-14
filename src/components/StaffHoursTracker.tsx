@@ -58,8 +58,6 @@ interface DayEditorState {
   department: Department;
   actualStartTime: string;
   actualEndTime: string;
-  breakMinutes: number;
-  manualHoursOverride: string;
   notes: string;
   shiftId?: string;
   existingEntryId?: string;
@@ -215,11 +213,9 @@ export default function StaffHoursTracker({
     if (existing) {
       setEditorState({
         day: dayIdx,
-        department: existing.department || currentEmployee.department || 'zaal',
+        department: existing.department || firstShift?.department || currentEmployee.department || 'zaal',
         actualStartTime: existing.actualStartTime || '16:00',
         actualEndTime: existing.actualEndTime || '23:00',
-        breakMinutes: existing.breakMinutes ?? 0,
-        manualHoursOverride: String(existing.hours),
         notes: existing.notes || '',
         shiftId: existing.shiftId || firstShift?.id,
         existingEntryId: existing.id
@@ -229,14 +225,11 @@ export default function StaffHoursTracker({
 
     if (firstShift) {
       const resolved = resolveShiftClockTimes(firstShift);
-      const calcHours = calculateNetWorkedHours(resolved.startTime, resolved.endTime, 0, dayIdx, firstShift.notes);
       setEditorState({
         day: dayIdx,
         department: firstShift.department || currentEmployee.department || 'zaal',
         actualStartTime: resolved.startTime,
         actualEndTime: resolved.endTime,
-        breakMinutes: 0,
-        manualHoursOverride: String(calcHours),
         notes: firstShift.notes || '',
         shiftId: firstShift.id
       });
@@ -246,14 +239,11 @@ export default function StaffHoursTracker({
     // Unscheduled day default
     const defaultStart = dayIdx === 6 ? '11:00' : '17:00';
     const defaultEnd = '23:00';
-    const calcHours = calculateNetWorkedHours(defaultStart, defaultEnd, 0, dayIdx);
     setEditorState({
       day: dayIdx,
       department: currentEmployee.department || 'zaal',
       actualStartTime: defaultStart,
       actualEndTime: defaultEnd,
-      breakMinutes: 0,
-      manualHoursOverride: String(calcHours),
       notes: ''
     });
   };
@@ -328,16 +318,12 @@ export default function StaffHoursTracker({
     e.preventDefault();
     if (!editorState || !onSaveWorkedHours) return;
 
-    const parsedManual = parseFloat(editorState.manualHoursOverride.replace(',', '.'));
-    const calculated = calculateNetWorkedHours(
+    const finalHours = calculateNetWorkedHours(
       editorState.actualStartTime,
       editorState.actualEndTime,
-      editorState.breakMinutes,
+      0,
       editorState.day
     );
-    const finalHours = !isNaN(parsedManual) && parsedManual >= 0
-      ? Math.round(parsedManual * 10) / 10
-      : calculated;
 
     const entry: WorkedHoursEntry = {
       id: editorState.existingEntryId || buildWorkedHoursEntryId(selectedWeek, editorState.day, currentEmployee.id),
@@ -349,7 +335,7 @@ export default function StaffHoursTracker({
       shiftId: editorState.shiftId,
       actualStartTime: editorState.actualStartTime,
       actualEndTime: editorState.actualEndTime,
-      breakMinutes: editorState.breakMinutes,
+      breakMinutes: 0,
       hours: finalHours,
       notes: editorState.notes.trim() || undefined,
       updatedAt: Date.now(),
@@ -1057,104 +1043,45 @@ export default function StaffHoursTracker({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-black uppercase text-slate-600 mb-1 text-[10px]">
-                    Begintijd (Effectief)
+                    Begintijd
                   </label>
                   <input
                     type="time"
                     required
                     value={editorState.actualStartTime}
                     onChange={(e) => {
-                      const nextStart = e.target.value;
-                      const autoH = calculateNetWorkedHours(nextStart, editorState.actualEndTime, editorState.breakMinutes, editorState.day);
                       setEditorState({
                         ...editorState,
-                        actualStartTime: nextStart,
-                        manualHoursOverride: String(autoH)
+                        actualStartTime: e.target.value
                       });
                     }}
-                    className="w-full border-2 border-slate-200 rounded-xl px-3 py-2 font-bold text-slate-800 focus:outline-none focus:border-orange-500"
+                    className="w-full border-2 border-slate-200 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-800 focus:outline-none focus:border-orange-500"
                   />
                 </div>
                 <div>
                   <label className="block font-black uppercase text-slate-600 mb-1 text-[10px]">
-                    Eindtijd (Effectief)
+                    Eindtijd
                   </label>
                   <input
                     type="time"
                     required
                     value={editorState.actualEndTime}
                     onChange={(e) => {
-                      const nextEnd = e.target.value;
-                      const autoH = calculateNetWorkedHours(editorState.actualStartTime, nextEnd, editorState.breakMinutes, editorState.day);
                       setEditorState({
                         ...editorState,
-                        actualEndTime: nextEnd,
-                        manualHoursOverride: String(autoH)
+                        actualEndTime: e.target.value
                       });
                     }}
-                    className="w-full border-2 border-slate-200 rounded-xl px-3 py-2 font-bold text-slate-800 focus:outline-none focus:border-orange-500"
+                    className="w-full border-2 border-slate-200 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-800 focus:outline-none focus:border-orange-500"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block font-black uppercase text-slate-600 mb-1 text-[10px]">
-                  Pauze aftrekken (minuten)
-                </label>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {[0, 15, 30, 45, 60].map(mins => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => {
-                        const autoH = calculateNetWorkedHours(editorState.actualStartTime, editorState.actualEndTime, mins, editorState.day);
-                        setEditorState({
-                          ...editorState,
-                          breakMinutes: mins,
-                          manualHoursOverride: String(autoH)
-                        });
-                      }}
-                      className={`px-2.5 py-1.5 rounded-xl font-black text-[11px] border transition cursor-pointer ${
-                        editorState.breakMinutes === mins
-                          ? 'bg-orange-500 text-white border-orange-500'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-orange-50'
-                      }`}
-                    >
-                      {mins === 0 ? 'Geen' : `${mins}m`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-black uppercase text-slate-600 mb-1 text-[10px]">
-                    Afdeling
-                  </label>
-                  <select
-                    value={editorState.department}
-                    onChange={(e) => setEditorState({ ...editorState, department: e.target.value as Department })}
-                    className="w-full border-2 border-slate-200 rounded-xl px-3 py-2 font-bold text-slate-800 focus:outline-none focus:border-orange-500"
-                  >
-                    <option value="zaal">Zaal</option>
-                    <option value="keuken">Keuken</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-black uppercase text-slate-600 mb-1 text-[10px]">
-                    Netto Uren Totaal
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="24"
-                    required
-                    value={editorState.manualHoursOverride}
-                    onChange={(e) => setEditorState({ ...editorState, manualHoursOverride: e.target.value })}
-                    className="w-full border-2 border-emerald-300 bg-emerald-50/40 rounded-xl px-3 py-2 font-black text-emerald-900 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                <span className="font-bold text-emerald-900">Berekende uren</span>
+                <span className="text-sm font-black text-emerald-800 tabular-nums">
+                  {calculateNetWorkedHours(editorState.actualStartTime, editorState.actualEndTime, 0, editorState.day)}u
+                </span>
               </div>
 
               <div>

@@ -149,6 +149,7 @@ interface StaffPortalProps {
   availabilities: EmployeeAvailability[];
   onAcknowledgeShift: (shiftId: string) => void;
   onAddSwapRequest: (request: Omit<SwapRequest, 'id' | 'status' | 'date'>) => void;
+  onColleagueAcceptSwap?: (requestId: string, employeeId: string) => void;
   onUpdateEmployee: (employee: Employee) => void;
   onAddEmployee?: (employee: Omit<Employee, 'id'>) => Employee | void;
   onUpdateAvailability: (employeeId: string, weekNumber: number, days: DayAvailability[]) => void;
@@ -336,6 +337,7 @@ export default function StaffPortal({
   availabilities,
   onAcknowledgeShift,
   onAddSwapRequest,
+  onColleagueAcceptSwap,
   onUpdateEmployee,
   onAddEmployee,
   onUpdateAvailability,
@@ -4103,6 +4105,46 @@ export default function StaffPortal({
                           <p className="text-[11px] text-slate-600 italic bg-orange-50/5 p-2.5 rounded-xl border border-orange-50/80">
                             &ldquo;{req.reason}&rdquo;
                           </p>
+
+                          {!isOwnRequest &&
+                            req.status === 'pending' &&
+                            (!req.targetEmployeeId || req.targetEmployeeId === activeEmployeeId) &&
+                            onColleagueAcceptSwap && (() => {
+                              const isKitchenShift = (shift.department || 'zaal') === 'keuken';
+                              const minorBlocked =
+                                !isKitchenShift &&
+                                currentEmployee &&
+                                isMinorStudent(currentEmployee) &&
+                                isShiftEndingAfter23(shift.endTime);
+
+                              if (minorBlocked) {
+                                return (
+                                  <div className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                                    {t('Minderjarigen (-18) mogen geen zaalshift na 23:00 overnemen.', 'Minors (-18) cannot take over floor shifts ending after 23:00.')}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onColleagueAcceptSwap(req.id, activeEmployeeId);
+                                    setSuccessMsg(
+                                      t(
+                                        `✅ Shift van ${requester.name} overgenomen! Het rooster is aangepast en de beheerder heeft een melding ontvangen.`,
+                                        `✅ Shift taken over from ${requester.name}! The schedule is updated and the manager has been notified.`
+                                      )
+                                    );
+                                    setTimeout(() => setSuccessMsg(null), 6000);
+                                  }}
+                                  className="w-full py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+                                >
+                                  <ArrowLeftRight size={14} />
+                                  <span>{t('Shift overnemen / wisselen', 'Take over / swap shift')}</span>
+                                </button>
+                              );
+                            })()}
                         </div>
                       );
                     })}

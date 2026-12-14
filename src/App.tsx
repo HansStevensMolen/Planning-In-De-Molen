@@ -254,14 +254,16 @@ export default function App() {
   const [isManagerTimerPaused, setIsManagerTimerPaused] = useState<boolean>(false);
   const [isManagerActivelyTracking, setIsManagerActivelyTracking] = useState<boolean>(false);
   const [externalManagerNav, setExternalManagerNav] = useState<{
-    tab: 'uren_analyse';
-    urenView: 'app_tijd';
+    tab: 'zaal' | 'keuken' | 'verzoeken' | 'berichten' | 'uren_analyse';
+    urenView?: 'dagoverzicht' | 'vier_weken' | 'app_tijd';
+    weekNumber?: number;
     nonce: number;
   } | null>(null);
   const lastManagerInteractionRef = React.useRef<number>(Date.now());
   const sessionStartedGapRef = React.useRef<boolean>(true);
   const latestManagerLogsRef = React.useRef<ManagerWorkLogEntry[]>(managerWorkLogs);
   latestManagerLogsRef.current = managerWorkLogs;
+  const seenManagerAlertIdsRef = React.useRef<Set<string> | null>(null);
 
   // Current main tab active: 'beheerder' (Manager) or 'personeel' (Staff) - defaults to 'personeel'
   const [activeTab, setActiveTab] = useState<'beheerder' | 'personeel'>('personeel');
@@ -1869,6 +1871,57 @@ export default function App() {
     saveNoticesToCloud(nextNotices);
   };
 
+  // Action: Dismiss multiple manager alerts at once
+  const handleDismissAllManagerAlerts = (noticeIds: string[]) => {
+    if (noticeIds.length === 0) return;
+    const idSet = new Set(noticeIds);
+    const nextNotices = notices.map(n => {
+      if (!idSet.has(n.id)) return n;
+      const readBy = Array.from(new Set([...(n.readBy || []), 'beheerder']));
+      const dismissedBy = Array.from(new Set([...(n.dismissedBy || []), 'beheerder']));
+      return { ...n, readBy, dismissedBy };
+    });
+    setNotices(nextNotices);
+    saveNoticesToCloud(nextNotices);
+  };
+
+  // Real-time browser notification when a new manager alert arrives via cloud sync
+  useEffect(() => {
+    const unreadAlerts = notices.filter(
+      n =>
+        n.targetEmployeeId === 'beheerder' &&
+        !n.readBy?.includes('beheerder') &&
+        !n.dismissedBy?.includes('beheerder') &&
+        (appMode !== 'keuken' || isKitchenRelatedNotice(n, shifts, employees))
+    );
+
+    if (seenManagerAlertIdsRef.current === null) {
+      seenManagerAlertIdsRef.current = new Set(unreadAlerts.map(a => a.id));
+      return;
+    }
+
+    const newlyArrived = unreadAlerts.filter(a => !seenManagerAlertIdsRef.current!.has(a.id));
+    unreadAlerts.forEach(a => seenManagerAlertIdsRef.current!.add(a.id));
+
+    if (
+      managerLoggedIn &&
+      newlyArrived.length > 0 &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'granted'
+    ) {
+      const latest = newlyArrived[0];
+      try {
+        new window.Notification(latest.title, {
+          body: latest.content,
+          tag: latest.id
+        });
+      } catch {
+        // Ignore browser notification restrictions in sandboxed contexts
+      }
+    }
+  }, [notices, managerLoggedIn, appMode, shifts, employees]);
+
   // Action: Employee or Manager marks shift as acknowledged/unacknowledged
   const handleAcknowledgeShift = (shiftId: string, confirmed: boolean = true, by?: string) => {
     const nextShifts = shifts.map(s => {
@@ -2128,22 +2181,56 @@ export default function App() {
     setSwapRequests(nextSwaps);
     saveSwapRequestsToCloud(nextSwaps);
     
-    const requester = employees.find(e => e.id === swapData.requesterId)?.name || 'Onbekend';
+    const requesterEmp = employees.find(e => e.id === swapData.requesterId);
+    const requester = requesterEmp?.name || 'Onbekend';
+    const targetEmp = swapData.targetEmployeeId ? employees.find(e => e.id === swapData.targetEmployeeId) : null;
     const shift = shifts.find(s => s.id === swapData.shiftId);
     addLog(
       'Ruilverzoek Ingediend',
       `${requester} vraagt om zijn dienst op ${shift ? DAYS_OF_WEEK[shift.day] : '?' } te ruilen`
     );
 
-    // Stuur direct een bericht/notificatie naar beschikbare personen met niet-ingeplande beschikbaarheden
+    const newNoticesToAdd: Notice[] = [];
+
+    // Duidelijke melding voor de beheerder over het nieuwe ruilverzoek
     if (shift) {
+      const shiftDept = shift.department || requesterEmp?.department || 'zaal';
+      const weekNum = shift.weekNumber || CURRENT_WEEK_NUMBER;
+      const dayInfo = getDayDateInfo(weekNum, shift.day);
+      const dayLabel = isSpecialDaysWeek(weekNum) ? dayInfo.formattedWithDay : `${DAYS_OF_WEEK[shift.day]} (${dayInfo.shortDate})`;
+      const rangeStr = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shiftDept);
+      const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+      const targetPart = targetEmp ? ` met ${targetEmp.name}` : ' (aangeboden aan collega’s)';
+      const reasonPart = swapData.reason?.trim() ? ` — Reden: "${swapData.reason.trim()}"` : '';
+
+      const managerSwapAlert: Notice = {
+        id: `notice_mgr_swapreq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: `🔄 Ruilverzoek: ${requester}${targetEmp ? ` → ${targetEmp.name}` : ''}`,
+        content: `${requester} wil de ${shiftDept === 'keuken' ? 'Keuken' : 'Zaal'}-shift op ${dayLabel} (${rangeStr}, ${weekLabel}) ruilen${targetPart}${reasonPart}.`,
+        date: new Date().toISOString().split('T')[0],
+        category: 'belangrijk',
+        department: shiftDept,
+        targetEmployeeId: 'beheerder',
+        managerAlertType: 'swap_requested',
+        shiftId: shift.id,
+        weekNumber: weekNum,
+        createdAt: Date.now(),
+        author: 'Systeem'
+      };
+      newNoticesToAdd.push(managerSwapAlert);
+
+      // Stuur direct een bericht/notificatie naar beschikbare personen met niet-ingeplande beschikbaarheden
       const availableStaff = findAvailableUnscheduledStaffForShift(shift, employees, shifts, availabilities);
       if (availableStaff.length > 0) {
         const freedNotices = generateFreedShiftNotices(shift, availableStaff);
-        const nextNotices = [...freedNotices, ...notices];
-        setNotices(nextNotices);
-        saveNoticesToCloud(nextNotices);
+        newNoticesToAdd.push(...freedNotices);
       }
+    }
+
+    if (newNoticesToAdd.length > 0) {
+      const nextNotices = [...newNoticesToAdd, ...notices];
+      setNotices(nextNotices);
+      saveNoticesToCloud(nextNotices);
     }
   };
 
@@ -2329,6 +2416,8 @@ export default function App() {
       signedUpAt: Date.now(),
       note
     };
+    const targetSwap = swapRequests.find(r => r.id === swapId);
+    const alreadySignedUp = Boolean(targetSwap?.candidates?.some(c => c.employeeId === employeeId));
     const nextSwaps = swapRequests.map(r => {
       if (r.id !== swapId) return r;
       const existing = r.candidates || [];
@@ -2341,6 +2430,37 @@ export default function App() {
     setSwapRequests(nextSwaps);
     saveSwapRequestsToCloud(nextSwaps);
     addLog('Intekening op Open Dienst', `${employeeName} heeft zich ingetekend als kandidaat voor een openstaande shift`);
+
+    if (!alreadySignedUp && targetSwap) {
+      const shift = shifts.find(s => s.id === targetSwap.shiftId);
+      const emp = employees.find(e => e.id === employeeId);
+      const shiftDept = shift?.department || emp?.department || 'zaal';
+      const weekNum = shift?.weekNumber || CURRENT_WEEK_NUMBER;
+      const dayInfo = shift ? getDayDateInfo(weekNum, shift.day) : null;
+      const dayLabel = shift && dayInfo
+        ? (isSpecialDaysWeek(weekNum) ? dayInfo.formattedWithDay : `${DAYS_OF_WEEK[shift.day]} (${dayInfo.shortDate})`)
+        : 'open shift';
+      const rangeStr = shift ? formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shiftDept) : '';
+      const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+
+      const signupManagerAlert: Notice = {
+        id: `notice_mgr_signup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: `🙋 Kandidaat voor open shift: ${employeeName}`,
+        content: `${employeeName} heeft zich aangemeld voor de openstaande ${shiftDept === 'keuken' ? 'Keuken' : 'Zaal'}-shift op ${dayLabel}${rangeStr ? ` (${rangeStr}, ${weekLabel})` : ''}.`,
+        date: new Date().toISOString().split('T')[0],
+        category: 'belangrijk',
+        department: shiftDept,
+        targetEmployeeId: 'beheerder',
+        managerAlertType: 'open_shift_signup',
+        shiftId: shift?.id,
+        weekNumber: weekNum,
+        createdAt: Date.now(),
+        author: 'Systeem'
+      };
+      const nextNotices = [signupManagerAlert, ...notices];
+      setNotices(nextNotices);
+      saveNoticesToCloud(nextNotices);
+    }
   };
 
   // Action: Employee cancels their signup for an open shift
@@ -2389,26 +2509,142 @@ export default function App() {
     saveSwapRequestsToCloud(nextSwaps);
 
     const dayName = DAYS_OF_WEEK[targetShift.day];
-    const deptName = targetShift.department === 'keuken' ? 'Keuken' : 'Zaal';
-    const claimRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', targetShift.department || emp.department || 'zaal');
+    const shiftDept = targetShift.department || emp.department || 'zaal';
+    const deptName = shiftDept === 'keuken' ? 'Keuken' : 'Zaal';
+    const claimRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', shiftDept);
+    const weekNum = targetShift.weekNumber || CURRENT_WEEK_NUMBER;
+    const dayInfo = getDayDateInfo(weekNum, targetShift.day);
+    const dayLabel = isSpecialDaysWeek(weekNum) ? dayInfo.formattedWithDay : `${dayName} (${dayInfo.shortDate})`;
+    const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+    const nowTs = Date.now();
 
     addLog(
       'Zelf Ingevuld op Open Dienst',
-      `${emp.name} heeft zichzelf ingeroosterd op ${dayName} (${claimRange}) [${deptName}]`
+      `${emp.name} heeft zichzelf ingeroosterd op ${dayLabel} (${claimRange}) [${deptName}, ${weekLabel}]`
     );
+
+    // Duidelijke melding specifiek voor de beheerder
+    const managerClaimAlert: Notice = {
+      id: `notice_mgr_claimed_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+      title: `✅ Open shift ingenomen door ${emp.name}`,
+      content: `${emp.name} heeft zojuist de openstaande ${deptName}-shift op ${dayLabel} (${claimRange}, ${weekLabel}) overgenomen en staat nu direct in het rooster.`,
+      date: new Date().toISOString().split('T')[0],
+      category: 'belangrijk',
+      department: shiftDept,
+      targetEmployeeId: 'beheerder',
+      managerAlertType: 'open_shift_claimed',
+      shiftId: targetShift.id,
+      weekNumber: weekNum,
+      createdAt: nowTs,
+      author: 'Systeem'
+    };
 
     // Automatic Notice Board announcement to celebrate and keep everyone in sync
     const claimNotice: Notice = {
-      id: `notice_claimed_${Date.now()}`,
+      id: `notice_claimed_${nowTs}`,
       title: `🎉 Open dienst ingevuld door ${emp.name}!`,
-      content: `${emp.name} heeft zich zojuist ingeschreven op de openstaande ${deptName}-dienst voor ${dayName} (${claimRange}). Bedankt voor het inspringen!`,
+      content: `${emp.name} heeft zich zojuist ingeschreven op de openstaande ${deptName}-dienst voor ${dayLabel} (${claimRange}). Bedankt voor het inspringen!`,
       date: new Date().toISOString().split('T')[0],
       category: 'planning',
-      department: targetShift.department || emp.department || 'zaal',
+      department: shiftDept,
       shiftId: targetShift.id,
+      weekNumber: weekNum,
+      createdAt: nowTs,
+      readBy: ['beheerder'],
+      dismissedBy: ['beheerder'],
       author: 'Systeem'
     };
-    const nextNotices = [claimNotice, ...notices];
+    const nextNotices = [managerClaimAlert, claimNotice, ...notices];
+    setNotices(nextNotices);
+    saveNoticesToCloud(nextNotices);
+  };
+
+  // Action: A colleague directly accepts/takes over another colleague's swap request (peer-to-peer shift swap)
+  const handleColleagueAcceptSwap = (requestId: string, acceptingEmployeeId: string) => {
+    const req = swapRequests.find(r => r.id === requestId);
+    if (!req || req.status !== 'pending') return;
+
+    const targetShift = shifts.find(s => s.id === req.shiftId);
+    const newOwner = employees.find(e => e.id === acceptingEmployeeId);
+    if (!targetShift || !newOwner) return;
+
+    const oldOwner = employees.find(e => e.id === (req.requesterId || targetShift.employeeId));
+    const oldOwnerName = oldOwner?.name || 'Collega';
+
+    // Transfer shift ownership immediately
+    const nextShifts = shifts.map(s => s.id === targetShift.id ? {
+      ...s,
+      employeeId: acceptingEmployeeId,
+      isOpenShift: false,
+      status: 'published' as const,
+      acknowledged: true,
+      acknowledgedBy: newOwner.name,
+      acknowledgedAt: Date.now(),
+      updatedAt: Date.now()
+    } : s);
+    setShifts(nextShifts);
+    saveShiftsToCloud(nextShifts);
+
+    // Mark swap request as approved with accepting colleague as target
+    const nextSwaps = swapRequests.map(r => r.id === requestId ? {
+      ...r,
+      status: 'approved' as const,
+      targetEmployeeId: acceptingEmployeeId
+    } : r);
+    setSwapRequests(nextSwaps);
+    saveSwapRequestsToCloud(nextSwaps);
+
+    const shiftDept = targetShift.department || newOwner.department || oldOwner?.department || 'zaal';
+    const deptName = shiftDept === 'keuken' ? 'Keuken' : 'Zaal';
+    const weekNum = targetShift.weekNumber || CURRENT_WEEK_NUMBER;
+    const dayInfo = getDayDateInfo(weekNum, targetShift.day);
+    const dayLabel = isSpecialDaysWeek(weekNum) ? dayInfo.formattedWithDay : `${DAYS_OF_WEEK[targetShift.day]} (${dayInfo.shortDate})`;
+    const weekLabel = isSpecialDaysWeek(weekNum) ? 'Speciale dagen' : `Week ${weekNum}`;
+    const swapRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, 'nl', shiftDept);
+    const nowTs = Date.now();
+
+    addLog(
+      'Onderlinge Shiftwissel',
+      `${newOwner.name} heeft de ${deptName}-shift van ${oldOwnerName} op ${dayLabel} (${swapRange}, ${weekLabel}) overgenomen`
+    );
+
+    // 1. Duidelijke melding voor de beheerder over de onderlinge shiftwissel
+    const managerSwapAlert: Notice = {
+      id: `notice_mgr_swapped_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+      title: `🔄 Shiftwissel: ${oldOwnerName} → ${newOwner.name}`,
+      content: `${newOwner.name} heeft de ${deptName}-shift van ${oldOwnerName} op ${dayLabel} (${swapRange}, ${weekLabel}) overgenomen. Het rooster is automatisch bijgewerkt.`,
+      date: new Date().toISOString().split('T')[0],
+      category: 'belangrijk',
+      department: shiftDept,
+      targetEmployeeId: 'beheerder',
+      managerAlertType: 'shift_swapped',
+      shiftId: targetShift.id,
+      weekNumber: weekNum,
+      createdAt: nowTs,
+      author: 'Systeem'
+    };
+
+    const nextNoticesToAdd: Notice[] = [managerSwapAlert];
+
+    // 2. Bevestiging voor de collega die zijn/haar shift aanbood
+    if (oldOwner && oldOwner.id !== 'beheerder' && oldOwner.id !== newOwner.id) {
+      const oldOwnerConfirmation: Notice = {
+        id: `notice_swap_done_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+        title: `✅ Jouw shift is overgenomen door ${newOwner.name}`,
+        content: `${newOwner.name} heeft jouw ${deptName}-shift op ${dayLabel} (${swapRange}, ${weekLabel}) overgenomen. De beheerder is automatisch op de hoogte gebracht.`,
+        date: new Date().toISOString().split('T')[0],
+        category: 'wijziging',
+        department: shiftDept,
+        targetEmployeeId: oldOwner.id,
+        shiftId: targetShift.id,
+        weekNumber: weekNum,
+        createdAt: nowTs,
+        author: 'Systeem'
+      };
+      nextNoticesToAdd.push(oldOwnerConfirmation);
+    }
+
+    const nextNotices = [...nextNoticesToAdd, ...notices];
     setNotices(nextNotices);
     saveNoticesToCloud(nextNotices);
   };
@@ -2939,6 +3175,8 @@ export default function App() {
                 onToggleManagerTimerPause={() => setIsManagerTimerPaused(prev => !prev)}
                 onSaveManagerWorkLog={handleSaveManagerWorkLog}
                 onDeleteManagerWorkLog={handleDeleteManagerWorkLog}
+                onDismissManagerAlert={(noticeId) => handleDismissNotice(noticeId, 'beheerder')}
+                onDismissAllManagerAlerts={handleDismissAllManagerAlerts}
                 externalNavigate={externalManagerNav}
               />
             </div>
@@ -2958,6 +3196,7 @@ export default function App() {
               appSettings={appSettings}
               onAcknowledgeShift={handleAcknowledgeShift}
               onAddSwapRequest={handleAddSwapRequest}
+              onColleagueAcceptSwap={handleColleagueAcceptSwap}
               onUpdateEmployee={handleUpdateEmployee}
               onAddEmployee={handleAddEmployee}
               onUpdateAvailability={handleUpdateAvailability}
@@ -3064,6 +3303,7 @@ export default function App() {
           : notices;
 
         let bannerNotice: Notice | null = null;
+        let isManagerBanner = false;
         if (activeTab === 'personeel') {
           if (activeStaffEmployee) {
             const visibleForStaff = scopedBannerPool.filter(n => {
@@ -3082,21 +3322,59 @@ export default function App() {
             const personalFirst = visibleForStaff.find(n => n.targetEmployeeId === activeStaffEmployee.id);
             bannerNotice = personalFirst || visibleForStaff[0] || null;
           }
-        } else {
-          const generalNotices = scopedBannerPool.filter(n => !n.targetEmployeeId && n.category !== 'wijziging');
-          bannerNotice = generalNotices.length > 0 ? generalNotices[0] : null;
+        } else if (managerLoggedIn) {
+          const unreadManagerAlerts = scopedBannerPool
+            .filter(
+              n =>
+                n.targetEmployeeId === 'beheerder' &&
+                !n.readBy?.includes('beheerder') &&
+                !n.dismissedBy?.includes('beheerder')
+            )
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+          if (unreadManagerAlerts.length > 0) {
+            bannerNotice = unreadManagerAlerts[0];
+            isManagerBanner = true;
+          }
         }
 
         return (
           <InAppNotificationBanner
             latestNotice={bannerNotice}
-            employeeId={activeStaffEmployee?.id}
-            employeeName={activeStaffEmployee?.name}
-            onViewSchedule={() => {
-              setActiveTab('personeel');
+            employeeId={isManagerBanner ? 'beheerder' : activeStaffEmployee?.id}
+            employeeName={isManagerBanner ? t('Beheerder', 'Manager') : activeStaffEmployee?.name}
+            isManagerAlert={isManagerBanner}
+            onDismissNotice={(notice) => {
+              if (isManagerBanner) {
+                handleDismissNotice(notice.id, 'beheerder');
+              } else if (activeStaffEmployee) {
+                handleDismissNotice(notice.id, activeStaffEmployee.id);
+              }
             }}
-            onViewNotice={() => {
-              setActiveTab('personeel');
+            onViewSchedule={() => {
+              if (!isManagerBanner) {
+                setActiveTab('personeel');
+              }
+            }}
+            onViewNotice={(notice) => {
+              if (isManagerBanner) {
+                handleDismissNotice(notice.id, 'beheerder');
+                const isSwapReview =
+                  notice.managerAlertType === 'swap_requested' ||
+                  notice.managerAlertType === 'open_shift_signup';
+                const targetTab: 'zaal' | 'keuken' | 'verzoeken' = isSwapReview
+                  ? 'verzoeken'
+                  : (notice.department === 'keuken' || appMode === 'keuken')
+                    ? 'keuken'
+                    : 'zaal';
+                setExternalManagerNav({
+                  tab: targetTab,
+                  weekNumber: notice.weekNumber,
+                  nonce: Date.now()
+                });
+              } else {
+                setActiveTab('personeel');
+              }
             }}
           />
         );

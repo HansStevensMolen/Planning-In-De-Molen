@@ -122,6 +122,9 @@ export interface Notice {
   reactions?: { [emoji: string]: string[] }; // emoji -> array of employeeIds who reacted
   readBy?: string[]; // Medewerkers die dit bericht hebben bekeken / gelezen
   dismissedBy?: string[]; // Medewerkers die deze melding hebben weggeduwd / gesloten
+  managerAlertType?: 'open_shift_claimed' | 'open_shift_signup' | 'shift_swapped' | 'swap_requested';
+  weekNumber?: number;
+  createdAt?: number;
 }
 
 export interface SwapCandidate {
