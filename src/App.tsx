@@ -115,6 +115,7 @@ import {
   getShiftDepartment,
   isManagerRole
 } from './utils/accessControl';
+import { stripOpenShiftPromoNote, sanitizeClaimedOpenShiftNotes } from './utils/openShiftNoteUtils';
 
 const DAYS_OF_WEEK = [
   'Maandag',
@@ -858,7 +859,11 @@ export default function App() {
         }
 
         if (currentShifts && currentShifts.length > 0) {
-          setShifts(currentShifts);
+          const { shifts: sanitizedBootShifts, changedCount } = sanitizeClaimedOpenShiftNotes(currentShifts);
+          setShifts(sanitizedBootShifts);
+          if (changedCount > 0 && cloudShifts) {
+            saveShiftsToCloud(sanitizedBootShifts);
+          }
           if (cloudShifts) hasDataInCloud = true;
         }
 
@@ -947,7 +952,8 @@ export default function App() {
     // Subscribe to live cloud changes across all connected devices (phones, tablets, PC)
     const unsubShifts = subscribeToCloudShifts((updatedShifts) => {
       if (isMounted && updatedShifts && updatedShifts.length > 0) {
-        setShifts(updatedShifts);
+        const { shifts: sanitizedLiveShifts } = sanitizeClaimedOpenShiftNotes(updatedShifts);
+        setShifts(sanitizedLiveShifts);
         setLastCloudSyncTime(formatDutchDateTime());
       }
     });
@@ -1120,6 +1126,9 @@ export default function App() {
     // Als de beheerder een shift wijzigt (tijd, dag, afdeling, opmerking of toewijzing), resetten we de bevestiging
     // zodat de medewerker direct een gele indicatie ("niet bevestigd") ziet en de nieuwe uren opnieuw moet bevestigen!
     let finalShift: Shift = { ...updatedShift };
+    if (!finalShift.isOpenShift && finalShift.employeeId && finalShift.employeeId !== 'open_shift') {
+      finalShift.notes = stripOpenShiftPromoNote(finalShift.notes);
+    }
     if (hasShiftChange) {
       finalShift.acknowledged = false;
       finalShift.acknowledgedAt = undefined;
@@ -1980,19 +1989,21 @@ export default function App() {
       days
     };
 
-    const existingIdx = availabilities.findIndex(a => a.employeeId === employeeId && a.weekNumber === weekNumber);
-    let nextAvails: EmployeeAvailability[];
-    if (existingIdx > -1) {
-      nextAvails = [...availabilities];
-      nextAvails[existingIdx] = {
-        ...nextAvails[existingIdx],
-        days
-      };
-    } else {
-      nextAvails = [...availabilities, newEntry];
-    }
-    setAvailabilities(nextAvails);
-    saveAllAvailabilitiesToCloud(nextAvails);
+    setAvailabilities(prev => {
+      const existingIdx = prev.findIndex(a => a.employeeId === employeeId && a.weekNumber === weekNumber);
+      let nextAvails: EmployeeAvailability[];
+      if (existingIdx > -1) {
+        nextAvails = [...prev];
+        nextAvails[existingIdx] = {
+          ...nextAvails[existingIdx],
+          days
+        };
+      } else {
+        nextAvails = [...prev, newEntry];
+      }
+      saveAllAvailabilitiesToCloud(nextAvails);
+      return nextAvails;
+    });
 
     const emp = employees.find(e => e.id === employeeId);
     addLog(
@@ -2024,29 +2035,40 @@ export default function App() {
   ) => {
     if (!updatedAvailabilities || updatedAvailabilities.length === 0) return;
 
-    const nextList = [...availabilities];
-    for (const item of updatedAvailabilities) {
-      const idx = nextList.findIndex(a => a.employeeId === item.employeeId && a.weekNumber === item.weekNumber);
-      const entry: EmployeeAvailability = {
-        id: idx > -1 ? nextList[idx].id : `av_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        employeeId: item.employeeId,
-        weekNumber: item.weekNumber,
-        days: item.days
-      };
-      if (idx > -1) {
-        nextList[idx] = entry;
-      } else {
-        nextList.push(entry);
+    setAvailabilities(prev => {
+      const nextList = [...prev];
+      for (const item of updatedAvailabilities) {
+        const idx = nextList.findIndex(a => a.employeeId === item.employeeId && a.weekNumber === item.weekNumber);
+        const entry: EmployeeAvailability = {
+          id: idx > -1 ? nextList[idx].id : `av_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          employeeId: item.employeeId,
+          weekNumber: item.weekNumber,
+          days: item.days
+        };
+        if (idx > -1) {
+          nextList[idx] = entry;
+        } else {
+          nextList.push(entry);
+        }
       }
-    }
-    setAvailabilities(nextList);
-    saveAllAvailabilitiesToCloud(nextList);
+      saveAllAvailabilitiesToCloud(nextList);
+      return nextList;
+    });
 
-    const targetWeek = updatedAvailabilities[0]?.weekNumber || CURRENT_WEEK_NUMBER;
-    addLog(
-      'Excel Beschikbaarheid Geüpload',
-      `${updatedAvailabilities.length} personeelsleden bijgewerkt via Excel bulk import voor Week ${targetWeek}`
-    );
+    const uniqueEmpIds = new Set(updatedAvailabilities.map(i => i.employeeId));
+    if (uniqueEmpIds.size === 1) {
+      const emp = employees.find(e => e.id === updatedAvailabilities[0].employeeId);
+      addLog(
+        'Vaste Beschikbaarheid Bijgewerkt',
+        `Beschikbaarheid van ${emp?.name || 'Medewerker'} bijgewerkt over ${updatedAvailabilities.length} weken`
+      );
+    } else {
+      const targetWeek = updatedAvailabilities[0]?.weekNumber || CURRENT_WEEK_NUMBER;
+      addLog(
+        'Excel Beschikbaarheid Geüpload',
+        `${updatedAvailabilities.length} personeelsleden bijgewerkt via Excel bulk import voor Week ${targetWeek}`
+      );
+    }
 
     // Save each to Firebase Cloud Firestore with source 'excel'
     updatedAvailabilities.forEach(item => {
@@ -2263,11 +2285,12 @@ export default function App() {
 
       const newOwner = employees.find(e => e.id === finalReceiverId);
 
-      // Mutate shift assignment and remove open shift flag
+      // Mutate shift assignment and remove open shift flag & default open-shift note
       const nextShifts = shifts.map(s => s.id === targetShift.id ? { 
         ...s, 
         employeeId: finalReceiverId!,
         isOpenShift: false,
+        notes: stripOpenShiftPromoNote(s.notes),
         acknowledged: false // new colleague needs to view and re-confirm!
       } : s);
       setShifts(nextShifts);
@@ -2482,11 +2505,12 @@ export default function App() {
     const emp = employees.find(e => e.id === employeeId);
     if (!targetShift || !emp) return;
 
-    // Mutate shift assignment: claim open shift
+    // Mutate shift assignment: claim open shift and strip open-shift call-to-action note
     const nextShifts = shifts.map(s => s.id === shiftId ? {
       ...s,
       employeeId,
       isOpenShift: false,
+      notes: stripOpenShiftPromoNote(s.notes),
       status: 'published' as const,
       acknowledged: true, // Auto-acknowledged since employee claimed it themselves
       updatedAt: Date.now()
@@ -2571,11 +2595,12 @@ export default function App() {
     const oldOwner = employees.find(e => e.id === (req.requesterId || targetShift.employeeId));
     const oldOwnerName = oldOwner?.name || 'Collega';
 
-    // Transfer shift ownership immediately
+    // Transfer shift ownership immediately and strip any leftover open-shift note
     const nextShifts = shifts.map(s => s.id === targetShift.id ? {
       ...s,
       employeeId: acceptingEmployeeId,
       isOpenShift: false,
+      notes: stripOpenShiftPromoNote(s.notes),
       status: 'published' as const,
       acknowledged: true,
       acknowledgedBy: newOwner.name,

@@ -232,8 +232,27 @@ export function formatShiftRangeDisplay(
   const isEn = lang === 'en';
   if (department === 'keuken') {
     const raw = (startTime || '').trim();
+    const rawEnd = (endTime || '').trim();
     const lower = raw.toLowerCase();
-    if (!raw || lower.startsWith('open') || lower === 'de hele dag' || lower === 'hele dag' || lower === 'the whole day' || lower === 'whole day') {
+    const isFullDay =
+      !raw ||
+      lower.startsWith('open') ||
+      lower === 'de hele dag' ||
+      lower === 'hele dag' ||
+      lower === 'the whole day' ||
+      lower === 'whole day';
+
+    if (rawEnd) {
+      const endDisp = formatShiftTimeDisplay(rawEnd, lang);
+      if (isFullDay) {
+        return isEn ? `Whole day (until ${endDisp})` : `De hele dag (tot ${endDisp})`;
+      }
+      const strippedStart = raw.replace(/^(?:vanaf|from)\s+/i, '').trim();
+      const startDisp = formatShiftTimeDisplay(strippedStart, lang);
+      return `${startDisp} - ${endDisp}`;
+    }
+
+    if (isFullDay) {
       return isEn ? 'The whole day' : 'De hele dag';
     }
     if (lower === '12u00' || lower === '12:00' || lower === 'vanaf 12u00') return isEn ? 'From 12:00' : 'Vanaf 12u00';

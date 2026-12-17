@@ -21,6 +21,17 @@
           }
           origWarn.apply(console, arguments);
         };
+        window.addEventListener('unhandledrejection', function(event) {
+          var reason = event && event.reason;
+          var message = typeof reason === 'string' ? reason : (reason && reason.message) || '';
+          var stack = (reason && reason.stack) || '';
+          if (
+            message.indexOf('WebSocket closed without opened') !== -1 ||
+            (stack.indexOf('/@vite/client') !== -1 && message.indexOf('WebSocket') !== -1)
+          ) {
+            event.preventDefault();
+          }
+        });
       })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />

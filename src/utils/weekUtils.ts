@@ -653,9 +653,21 @@ export interface EffectiveAvailabilityResult {
 }
 
 /**
+ * Returns true when the given (weekNumber, dayIndex) falls on Kerstavond (24/12) or Oudejaarsavond (31/12),
+ * where the kitchen closes early at 15u00 (both in the Speciale dagen tab and in regular ISO calendar weeks).
+ */
+export function isKitchenEarlyCloseDay(weekNumber: number, dayIndex: number): boolean {
+  if (weekNumber === SPECIAL_DAYS_WEEK_NUMBER) {
+    return dayIndex === 2 || dayIndex === 4;
+  }
+  const info = getDayDateInfo(weekNumber, dayIndex);
+  return info.slashDate === '24/12' || info.slashDate === '31/12';
+}
+
+/**
  * Resolves the effective availability for an employee in a given week.
  * Priority:
- * 1. An explicit weekly submission (if present in `availabilities`)
+ * 1. An explicit weekly submission (per day if present in `availabilities` — overrides recurring pattern)
  * 2. An active recurring availability pattern (repeated week-by-week for Flexi, Student, Extra, etc.)
  * 3. None
  */
@@ -686,14 +698,36 @@ export function getEffectiveEmployeeAvailability(
   const explicit = availabilities.find(a => a.employeeId === employee.id && a.weekNumber === weekNumber);
 
   // 1. Personeel met actieve vaste beschikbaarheid (Flexi, Student, Extra, Vast)
-  // In ALLE weken staan ENKEL de dag(en) van hun vaste beschikbaarheid aangeduid als beschikbaar!
-  // Alle overige dagen zijn strikt 'unavailable'.
-  // Indien een medewerker zich voor een specifieke week heeft afgemeld op een vaste dag (explicit status === 'unavailable'),
-  // dan respecteren we deze afmelding.
+  // Standaard gelden de vaste werkdagen uit hun herhalingspatroon, maar een expliciete
+  // wekelijkse aanpassing (door beheerder of medewerker) heeft altijd voorrang per dag.
   if (hasRecurring) {
     const isApplicable = isRecurringApplicableToWeek(rec!.frequency, weekNumber);
 
     const days: DayAvailability[] = Array.from({ length: 7 }, (_, dayIdx) => {
+      const explicitDay = explicit?.days?.find(x => x.day === dayIdx);
+      const rd = rec!.days.find(x => x.day === dayIdx);
+      const isFixedDay = isApplicable && Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
+
+      // Expliciete wekelijkse opgave (door beheerder aangepast of door medewerker extra/afgemeld) heeft voorrang
+      if (explicitDay) {
+        if (explicitDay.status === 'unavailable') {
+          return {
+            day: dayIdx,
+            status: 'unavailable',
+            startTime: explicitDay.startTime || 'Open',
+            endTime: explicitDay.endTime ?? 'Sluit',
+            notes: explicitDay.notes || (isFixedDay ? 'Afgemeld voor deze vaste dag' : '')
+          };
+        }
+        return {
+          day: dayIdx,
+          status: explicitDay.status,
+          startTime: explicitDay.startTime || rd?.startTime || 'Open',
+          endTime: explicitDay.endTime !== undefined ? explicitDay.endTime : (rd?.endTime || 'Sluit'),
+          notes: explicitDay.notes || ''
+        };
+      }
+
       if (!isApplicable) {
         return {
           day: dayIdx,
@@ -704,41 +738,22 @@ export function getEffectiveEmployeeAvailability(
         };
       }
 
-      const rd = rec!.days.find(x => x.day === dayIdx);
-      const isFixedDay = Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
-      const explicitDay = explicit?.days?.find(x => x.day === dayIdx);
-
-      // Als dit een vaste beschikbare dag is:
       if (isFixedDay) {
-        // Indien de medewerker zich expliciet heeft afgemeld voor deze dag in deze week:
-        if (explicitDay && explicitDay.status === 'unavailable') {
-          return {
-            day: dayIdx,
-            status: 'unavailable',
-            startTime: 'Open',
-            endTime: 'Sluit',
-            notes: explicitDay.notes || 'Afgemeld voor deze vaste dag'
-          };
-        }
-        // Anders beschikbaar volgens vaste beschikbaarheid (of eventueel aangepaste uren van medewerker)
         return {
           day: dayIdx,
-          status: (explicitDay?.status === 'preferred' || rd!.status === 'preferred') ? 'preferred' : 'available',
-          startTime: explicitDay?.startTime || rd!.startTime || 'Open',
-          endTime: explicitDay?.endTime || rd!.endTime || 'Sluit',
-          notes: explicitDay?.notes || rd!.notes || ''
+          status: rd!.status === 'preferred' ? 'preferred' : 'available',
+          startTime: rd!.startTime || 'Open',
+          endTime: rd!.endTime || 'Sluit',
+          notes: rd!.notes || ''
         };
       }
 
-      // Indien GEEN vaste dag:
-      // In alle weken staan ENKEL de dag(en) van hun vaste beschikbaarheid als beschikbaar aangeduid.
-      // Alle overige dagen zijn ALTIJD niet-beschikbaar.
       return {
         day: dayIdx,
         status: 'unavailable',
         startTime: 'Open',
         endTime: 'Sluit',
-        notes: explicitDay?.notes || ''
+        notes: ''
       };
     });
 
@@ -750,8 +765,14 @@ export function getEffectiveEmployeeAvailability(
 
     const hasAnyAfmelding = days.some((d, idx) => {
       const rd = rec!.days.find(x => x.day === idx);
-      const isFixed = Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
+      const isFixed = isApplicable && Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
       return isFixed && d.status === 'unavailable';
+    });
+
+    const hasAnyExtraDay = days.some((d, idx) => {
+      const rd = rec!.days.find(x => x.day === idx);
+      const isFixed = isApplicable && Boolean(rd && (rd.status === 'available' || rd.status === 'preferred'));
+      return !isFixed && (d.status === 'available' || d.status === 'preferred');
     });
 
     return {
@@ -762,9 +783,11 @@ export function getEffectiveEmployeeAvailability(
         days
       },
       source: explicit ? 'weekly' : 'recurring',
-      label: hasAnyAfmelding
-        ? `Vaste beschikbaarheid (met afmelding)`
-        : `Vaste beschikbaarheid (${freqLabel})`
+      label: hasAnyExtraDay
+        ? `Aangepast voor deze week (${freqLabel})`
+        : hasAnyAfmelding
+          ? `Vaste beschikbaarheid (met afmelding)`
+          : `Vaste beschikbaarheid (${freqLabel})`
     };
   }
 

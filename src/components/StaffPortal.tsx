@@ -113,6 +113,7 @@ import {
   isWeekCurrentOrUpcoming,
   getWeekOrderWeight,
   isRecurringApplicableToWeek,
+  isKitchenEarlyCloseDay,
   DAYS_SHORT_NL,
   addISOWeeks,
   getEffectiveEmployeeAvailability
@@ -1835,7 +1836,7 @@ export default function StaffPortal({
 
                     {isOngoing ? (
                       <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-600 text-white animate-pulse">
-                        {shiftDeptKey === 'keuken' || !shift.endTime
+                        {!shift.endTime
                           ? t('Nu bezig', 'Active now')
                           : t(`Nu bezig (tot ${formatShiftTimeDisplay(shift.endTime, lang)})`, `Active now (until ${formatShiftTimeDisplay(shift.endTime, lang)})`)}
                       </span>
@@ -5442,7 +5443,9 @@ export default function StaffPortal({
                             ? t('🔒 Het doorgeven van beschikbaarheden is momenteel uitgeschakeld door de beheerder.', '🔒 Submitting availability is currently disabled by the manager.')
                             : t('🔒 Beschikbaarheden voor deze week liggen vast en kunnen niet gewijzigd worden.', '🔒 Availability for this week is locked and cannot be edited.')
                           : isSpecialDays
-                            ? t('Duid per feestdag aan of je beschikbaar bent. Kerstavond en Oudejaarsavond sluiten stipt om 17u00!', 'Indicate per holiday if you are available. Christmas Eve and New Years Eve close promptly at 17:00!')
+                            ? isKitchenAvailMode
+                              ? t('Duid per feestdag aan of je beschikbaar bent. Op Kerstavond (24/12) en Oudejaarsavond (31/12) sluit de keuken stipt om 15u00!', 'Indicate per holiday if you are available. On Christmas Eve (24/12) and New Year\'s Eve (31/12) the kitchen closes promptly at 15:00!')
+                              : t('Duid per feestdag aan of je beschikbaar bent. Kerstavond en Oudejaarsavond sluiten stipt om 17u00!', 'Indicate per holiday if you are available. Christmas Eve and New Years Eve close promptly at 17:00!')
                             : isKitchenAvailMode
                               ? t('🍳 Keuken: Duid elke dag aan of je beschikbaar bent of niet en om hoe laat je kan beginnen.', '🍳 Kitchen: Indicate every day whether you are available or not and at what time you can start.')
                               : t('Maandag t/m zaterdag zijn we gewoon open • Zon- en feestdagen vanaf 10u00 open.', 'Monday to Saturday regular opening hours • Sundays and public holidays open from 10:00.')}
@@ -5603,11 +5606,15 @@ export default function StaffPortal({
                                             {t('Geen vaste dag', 'Not a fixed day')}
                                           </span>
                                         )}
-                                        {specialDayInfo?.closingNote && (
+                                        {isKitchenAvailMode && isKitchenEarlyCloseDay(selectedWeek, dayIdx) ? (
+                                          <span className="inline-block text-[9px] font-black text-rose-800 bg-rose-100 border border-rose-300 px-1.5 py-0.2 rounded-md">
+                                            ⚠️ 🍳 {t('Keuken sluit 15u00', 'Kitchen closes 15:00')}
+                                          </span>
+                                        ) : specialDayInfo?.closingNote ? (
                                           <span className="inline-block text-[9px] font-black text-rose-800 bg-rose-100 border border-rose-300 px-1.5 py-0.2 rounded-md">
                                             ⚠️ {specialDayInfo.closingNote}
                                           </span>
-                                        )}
+                                        ) : null}
                                       </div>
                                     </div>
                                     <div className="flex items-center gap-1">
@@ -5814,8 +5821,9 @@ export default function StaffPortal({
                             const safeBeginOpts = beginOpts.includes(resolvedStart) ? beginOpts : [resolvedStart, ...beginOpts];
                             const endOpts = isSpecialDays ? getSpecialDayEndTimes(dayIdx, resolvedStart) : getEndTimes(dayIdx, resolvedStart);
                             const safeEndOpts = endOpts.includes(resolvedEnd) ? endOpts : [resolvedEnd, ...endOpts];
+                            const isKitchenEarly15 = isKitchenAvailMode && isKitchenEarlyCloseDay(selectedWeek, dayIdx);
                             const kitchenChoices = isKitchenAvailMode
-                              ? getKitchenAvailabilityFormChoices(dayIdx, isSpecialDays)
+                              ? getKitchenAvailabilityFormChoices(dayIdx, isSpecialDays, isKitchenEarly15)
                               : [];
                             const isCustomKitchenActive = isKitchenAvailMode && (
                               customKitchenStartDays[dayIdx] ||
@@ -5860,7 +5868,7 @@ export default function StaffPortal({
                                                 [dayIdx]: {
                                                   ...prev[dayIdx],
                                                   startTime: choice.value,
-                                                  endTime: ''
+                                                  endTime: isKitchenEarly15 ? '15u00' : ''
                                                 }
                                               }));
                                             }}

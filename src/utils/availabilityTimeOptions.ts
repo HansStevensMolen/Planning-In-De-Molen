@@ -65,8 +65,41 @@ export const getOpenOptionLabel = (day: number, isSpecialDays = false): string =
  */
 export const getKitchenAvailabilityFormChoices = (
   day: number,
-  isSpecialDays = false
+  isSpecialDays = false,
+  isEarlyClose15 = false
 ): KitchenAvailabilityChoice[] => {
+  const closesAt15 = isEarlyClose15 || (isSpecialDays && (day === 2 || day === 4));
+  if (closesAt15) {
+    return [
+      {
+        value: 'Open (10u00)',
+        nlLabel: 'De hele dag (tot 15u00)',
+        enLabel: 'Whole day (until 15:00)',
+        isWholeDay: true
+      },
+      {
+        value: '10u00',
+        nlLabel: 'Vanaf 10u00',
+        enLabel: 'From 10:00'
+      },
+      {
+        value: '11u00',
+        nlLabel: 'Vanaf 11u00',
+        enLabel: 'From 11:00'
+      },
+      {
+        value: '12u00',
+        nlLabel: 'Vanaf 12u00',
+        enLabel: 'From 12:00'
+      },
+      {
+        value: '13u00',
+        nlLabel: 'Vanaf 13u00',
+        enLabel: 'From 1:00 PM'
+      }
+    ];
+  }
+
   const wholeDayVal = getOpenOptionLabel(day, isSpecialDays);
   const choices: KitchenAvailabilityChoice[] = [
     {
@@ -84,27 +117,26 @@ export const getKitchenAvailabilityFormChoices = (
       value: '14u00',
       nlLabel: 'Vanaf 14u00',
       enLabel: 'From 2:00 PM'
+    },
+    {
+      value: '16u00',
+      nlLabel: 'Vanaf 16u00',
+      enLabel: 'From 4:00 PM'
+    },
+    {
+      value: '18u00',
+      nlLabel: 'Vanaf 18u00',
+      enLabel: 'From 6:00 PM'
     }
   ];
 
-  // Alle reguliere dagen (en feestdagen behalve Kerstavond/Oudejaarsavond die om 17u00 sluiten): vanaf 16u00 en vanaf 18u00
-  if (!(isSpecialDays && (day === 2 || day === 4))) {
-    choices.push(
-      {
-        value: '16u00',
-        nlLabel: 'Vanaf 16u00',
-        enLabel: 'From 4:00 PM'
-      },
-      {
-        value: '18u00',
-        nlLabel: 'Vanaf 18u00',
-        enLabel: 'From 6:00 PM'
-      }
-    );
-  }
-
   return choices;
 };
+
+/**
+ * Quick end-time options for kitchen shifts on early-close days (24/12 & 31/12: kitchen closes at 15u00).
+ */
+export const getKitchenEarlyCloseEndTimes = (): string[] => ['15u00', '14u30', '14u00', '15u30', '16u00'];
 
 /**
  * Formats a start time option label depending on department & language.
@@ -177,9 +209,17 @@ export const getSpecialDayBeginTimes = (dayIndex: number, department?: Departmen
  * Eindtijden voor de 'Speciale dagen'
  * Feestdagen sluiten om 0u00 (uitgezonderd Kerstavond & Oudejaarsavond 17u00, en zaterdag 2 jan 02u00)
  */
-export const getSpecialDayEndTimes = (dayIndex: number, _startTime?: string, isMinorStudent = false): string[] => {
-  // Kerstavond & Oudejaarsavond: zaak sluit stipt om 17u00!
+export const getSpecialDayEndTimes = (
+  dayIndex: number,
+  _startTime?: string,
+  isMinorStudent = false,
+  department?: Department
+): string[] => {
+  // Kerstavond (24/12) & Oudejaarsavond (31/12): keuken sluit om 15u00, zaak (zaal) sluit om 17u00!
   if (dayIndex === 2 || dayIndex === 4) {
+    if (department === 'keuken') {
+      return ['15u00', '14u30', '14u00'];
+    }
     return ['17u00'];
   }
 

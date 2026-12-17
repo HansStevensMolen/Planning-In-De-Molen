@@ -1,5 +1,5 @@
 import { Department, Employee, Shift } from '../types';
-import { SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
+import { SPECIAL_DAYS_WEEK_NUMBER, isKitchenEarlyCloseDay } from './weekUtils';
 
 export const KITCHEN_FULL_DAY_HOURS = 13;
 export const KITCHEN_DEFAULT_END_HOUR = 23;
@@ -222,6 +222,42 @@ export function getShiftTimingDetails(
   );
 
   if (shift.department === 'keuken') {
+    const explicitEnd = (shift.endTime || '').trim();
+    const isEarlyClose15 =
+      shift.weekNumber !== undefined && isKitchenEarlyCloseDay(shift.weekNumber, day);
+
+    if (explicitEnd) {
+      return {
+        isSluit: false,
+        isHulpsluit: false,
+        calculatedEndTimeStr: explicitEnd,
+        durationHours,
+        badgeLabel: isEarlyClose15
+          ? lang === 'en'
+            ? `Kitchen closes ${explicitEnd}`
+            : `Keuken sluit ${explicitEnd}`
+          : undefined,
+        explanation:
+          lang === 'en'
+            ? `Kitchen shift ends at ${explicitEnd}.`
+            : `Keukenshift eindigt om ${explicitEnd}.`
+      };
+    }
+
+    if (isEarlyClose15) {
+      return {
+        isSluit: false,
+        isHulpsluit: false,
+        calculatedEndTimeStr: lang === 'en' ? '15:00' : '15u00',
+        durationHours,
+        badgeLabel: lang === 'en' ? 'Kitchen closes 15:00' : 'Keuken sluit 15u00',
+        explanation:
+          lang === 'en'
+            ? 'Kitchen closes at 15:00 on 24/12 & 31/12.'
+            : 'De keuken sluit op 24/12 en 31/12 om 15u00.'
+      };
+    }
+
     if (isFullDayStartTime(shift.startTime)) {
       return {
         isSluit: false,
@@ -241,11 +277,9 @@ export function getShiftTimingDetails(
       calculatedEndTimeStr: '',
       durationHours,
       explanation:
-        !shift.endTime || !shift.endTime.trim()
-          ? lang === 'en'
-            ? 'Estimated using average 23:00 kitchen end time.'
-            : 'Berekend met gemiddeld einduur van 23u00 voor de keuken.'
-          : undefined
+        lang === 'en'
+          ? 'Estimated using average 23:00 kitchen end time.'
+          : 'Berekend met gemiddeld einduur van 23u00 voor de keuken.'
     };
   }
 
@@ -299,14 +333,25 @@ export function calculateShiftDurationHours(
   department?: Department
 ): number {
   if (department === 'keuken') {
-    if (isFullDayStartTime(startTime)) {
+    const hasExplicitEnd = Boolean(endTime && endTime.trim());
+    const isEarlyClose15 =
+      weekNumber !== undefined && isKitchenEarlyCloseDay(weekNumber, day);
+
+    if (isFullDayStartTime(startTime) && !hasExplicitEnd && !isEarlyClose15) {
       return KITCHEN_FULL_DAY_HOURS;
     }
-    const start = timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
-    const hasExplicitEnd = Boolean(endTime && endTime.trim());
+
+    const startLower = (startTime || '').trim().toLowerCase();
+    const start =
+      isFullDayStartTime(startTime) && isEarlyClose15 && !startLower.includes('11')
+        ? 10.0
+        : timeStringToDecimalHours(startTime, false, day, notes, weekNumber);
+
     let end = hasExplicitEnd
       ? timeStringToDecimalHours(endTime, true, day, notes, weekNumber)
-      : KITCHEN_DEFAULT_END_HOUR;
+      : isEarlyClose15
+        ? 15.0
+        : KITCHEN_DEFAULT_END_HOUR;
 
     if (end < start) {
       if (hasExplicitEnd) {
