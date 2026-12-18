@@ -34,6 +34,7 @@ interface SendWeekScheduleModalProps {
   onPublishAllDrafts: (weekNumber?: number) => void;
   onPostNotice?: (title: string, content: string, category: 'planning' | 'wijziging' | 'algemeen') => void;
   onOpenPrintModal?: () => void;
+  onOpenSendOpenShifts?: (weekNumber: number) => void;
 }
 
 export default function SendWeekScheduleModal({
@@ -47,7 +48,8 @@ export default function SendWeekScheduleModal({
   onOpenNotificationModal,
   onPublishAllDrafts,
   onPostNotice,
-  onOpenPrintModal
+  onOpenPrintModal,
+  onOpenSendOpenShifts
 }: SendWeekScheduleModalProps) {
   const [selectedWeek, setSelectedWeek] = useState<number>(initialWeek);
   const [sentNoticeToast, setSentNoticeToast] = useState<string | null>(null);
@@ -61,6 +63,7 @@ export default function SendWeekScheduleModal({
   const weekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedWeek);
   const publishedShifts = weekShifts.filter(s => s.status === 'published');
   const draftShifts = weekShifts.filter(s => s.status === 'draft');
+  const openShiftsCount = weekShifts.filter(s => s.isOpenShift || s.employeeId === 'open_shift').length;
   const confirmedShifts = publishedShifts.filter(s => s.acknowledged);
 
   // Scheduled employees for this week
@@ -243,6 +246,21 @@ export default function SendWeekScheduleModal({
                 <div>
                   <span className="font-bold">Let op:</span> Er staan nog {draftShifts.length} diensten in ontwerp/draft voor Week {selectedWeek}. Medewerkers zien deze pas nadat je ze publiceert!
                 </div>
+              </div>
+            )}
+
+            {openShiftsCount > 0 && onOpenSendOpenShifts && (
+              <div className="bg-orange-50 border border-orange-200 rounded-xl p-3 text-xs text-orange-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>
+                  📢 Er {openShiftsCount === 1 ? 'staat 1 open shift' : `staan ${openShiftsCount} open shiften`} in Week {selectedWeek}.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenSendOpenShifts(selectedWeek)}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-[11px] uppercase tracking-tight transition cursor-pointer shrink-0 self-start sm:self-auto"
+                >
+                  Verstuur overzicht open shiften
+                </button>
               </div>
             )}
           </div>

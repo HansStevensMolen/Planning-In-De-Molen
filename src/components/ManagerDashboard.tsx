@@ -90,6 +90,7 @@ import { isKitchenRelatedNotice, resolveNoticeDepartment } from '../utils/notice
 import { getEmployeeDepartment, getShiftDepartment } from '../utils/accessControl';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
+import SendOpenShiftsModal from './SendOpenShiftsModal';
 import BackupManagerModal from './BackupManagerModal';
 import ExcelEmployeeSyncModal from './ExcelEmployeeSyncModal';
 import ExcelAvailabilityBulkModal from './ExcelAvailabilityBulkModal';
@@ -471,6 +472,8 @@ export default function ManagerDashboard({
   // Modals state
   const [showNotificationModal, setShowNotificationModal] = useState(false);
   const [showSendWeekScheduleModal, setShowSendWeekScheduleModal] = useState(false);
+  const [showSendOpenShiftsModal, setShowSendOpenShiftsModal] = useState(false);
+  const [openShiftsModalDept, setOpenShiftsModalDept] = useState<Department | 'alles'>('alles');
   const [sendTargetWeek, setSendTargetWeek] = useState<number>(selectedManagerWeek);
   const [showShiftReminderModal, setShowShiftReminderModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
@@ -2102,6 +2105,39 @@ export default function ManagerDashboard({
             <span>{t('Weekuren', 'Weekly Hours')}</span>
           </button>
 
+          {/* Snelle knop: Overzicht van Open Shiften versturen */}
+          {(() => {
+            const activeWkSet = new Set(activeWeeks.map(w => w.weekNumber));
+            const openCount = scopedShifts.filter(s => {
+              if (!(s.isOpenShift || s.employeeId === 'open_shift')) return false;
+              const wNum = s.weekNumber || CURRENT_WEEK_NUMBER;
+              if (!activeWkSet.has(wNum) && wNum !== selectedManagerWeek) return false;
+              if (planningActiveDept && getShiftDepartment(s, employees) !== planningActiveDept) return false;
+              return true;
+            }).length;
+            if (openCount === 0) return null;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenShiftsModalDept(isKitchenMode ? 'keuken' : (planningActiveDept || 'alles'));
+                  setShowSendOpenShiftsModal(true);
+                }}
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-black text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title={t(
+                  'Verstuur een overzicht van alle openstaande shiften naar het personeel',
+                  'Send an overview of all open shifts to staff'
+                )}
+              >
+                <Send size={13} className="text-amber-700 shrink-0" />
+                <span>{t('Verstuur Open Shiften', 'Send Open Shifts')}</span>
+                <span className="bg-amber-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black tabular-nums">
+                  {openCount}
+                </span>
+              </button>
+            );
+          })()}
+
           {/* Enkel Acties Dropdown Menu */}
           <div className="relative" ref={actionsDropdownRef}>
             <button
@@ -2170,6 +2206,20 @@ export default function ManagerDashboard({
                   <span>
                     {t('Open Dienst Plaatsen', 'Post Open Shift')}
                     {planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : ''}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenShiftsModalDept(isKitchenMode ? 'keuken' : (planningActiveDept || 'alles'));
+                    setShowSendOpenShiftsModal(true);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-amber-950 bg-amber-50/70 hover:bg-amber-100 flex items-center justify-between gap-2 font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Send size={15} className="text-amber-600" />
+                    <span>{t('Verstuur Overzicht Open Shiften', 'Send Open Shifts Overview')}</span>
                   </span>
                 </button>
 
@@ -4068,9 +4118,21 @@ export default function ManagerDashboard({
                           getShiftDepartment(s, employees) === activeDept
                         ).length;
                         return (
-                          <div className="leading-tight">
+                          <div className="leading-tight space-y-1">
                             <div className="text-sm font-black text-amber-950 tabular-nums">{openCount}</div>
                             <div className="text-[10px] font-semibold text-amber-800">{t('open', 'open')}</div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenShiftsModalDept(activeDept);
+                                setShowSendOpenShiftsModal(true);
+                              }}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[9.5px] font-black uppercase tracking-tight shadow-2xs transition cursor-pointer active:scale-95"
+                              title={t('Verstuur overzicht van open shiften naar personeel', 'Send open shifts overview to staff')}
+                            >
+                              <Send size={9} />
+                              <span>{t('Verstuur', 'Send')}</span>
+                            </button>
                           </div>
                         );
                       })()}
@@ -6423,14 +6485,27 @@ export default function ManagerDashboard({
             const pendingOpenShifts = openShifts.filter(r => r.status === 'pending');
             return (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
-                    <span>📢 {t('Openstaande Shiften voor Intekening', 'Open Shifts for Sign-up')}</span>
-                    <span className="text-[11px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-200">
-                      {pendingOpenShifts.length} {t('actief', 'active')}
-                    </span>
-                  </h3>
-                  <span className="text-[11px] text-slate-500 font-medium">{t('Kandidaten kunnen hierop solliciteren via het Ruilbord in hun portaal', 'Candidates can sign up via the Swap Board in their portal')}</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-800 uppercase tracking-tight flex items-center gap-2">
+                      <span>📢 {t('Openstaande Shiften voor Intekening', 'Open Shifts for Sign-up')}</span>
+                      <span className="text-[11px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-200">
+                        {pendingOpenShifts.length} {t('actief', 'active')}
+                      </span>
+                    </h3>
+                    <span className="text-[11px] text-slate-500 font-medium">{t('Kandidaten kunnen hierop solliciteren via het Ruilbord in hun portaal', 'Candidates can sign up via the Swap Board in their portal')}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenShiftsModalDept(isKitchenMode ? 'keuken' : 'alles');
+                      setShowSendOpenShiftsModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black uppercase tracking-tight shadow-xs transition active:scale-95 cursor-pointer self-start sm:self-auto shrink-0"
+                  >
+                    <Send size={13} />
+                    <span>{t('Verstuur overzicht naar personeel', 'Send overview to staff')}</span>
+                  </button>
                 </div>
 
                 {pendingOpenShifts.length === 0 ? (
@@ -10413,6 +10488,41 @@ export default function ManagerDashboard({
           }
         }}
         onOpenPrintModal={() => setShowSchedulePrintModal(true)}
+        onOpenSendOpenShifts={(week) => {
+          setSendTargetWeek(week);
+          setOpenShiftsModalDept(isKitchenMode ? 'keuken' : (planningActiveDept || 'alles'));
+          setShowSendWeekScheduleModal(false);
+          setShowSendOpenShiftsModal(true);
+        }}
+      />
+
+      {/* Modal: Overzicht van Open Shiften verzenden naar personeel */}
+      <SendOpenShiftsModal
+        isOpen={showSendOpenShiftsModal}
+        onClose={() => setShowSendOpenShiftsModal(false)}
+        shifts={scopedShifts}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        activeWeeks={activeWeeks}
+        initialWeek={selectedManagerWeek}
+        initialDepartment={openShiftsModalDept}
+        isKitchenMode={isKitchenMode}
+        lang={lang}
+        onPostNotice={(title, content, category, department) => {
+          if (onAddNotice) {
+            onAddNotice({
+              title,
+              content,
+              category,
+              department: isKitchenMode ? 'keuken' : department,
+              author: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)'
+            });
+          }
+        }}
+        onPublishDraftOpenShifts={(weekNumbers, department) => {
+          weekNumbers.forEach(wk => {
+            onPublishAllDrafts(wk, department);
+          });
+        }}
       />
 
       {/* Cloud Backup & Archief Modal */}
