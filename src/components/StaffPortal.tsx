@@ -370,6 +370,7 @@ export default function StaffPortal({
   // Handbook & Richtlijnen modal state
   const [showHandbookModal, setShowHandbookModal] = useState<boolean>(false);
   const [handbookInitialSection, setHandbookInitialSection] = useState<string>('all');
+  const [showAllMobileUpcoming, setShowAllMobileUpcoming] = useState<boolean>(false);
 
   // Authenticated Staff Member ID (Personal Login with PIN)
   const [loggedInStaffId, setLoggedInStaffId] = useState<string | null>(() => {
@@ -1610,8 +1611,140 @@ export default function StaffPortal({
         </div>
       )}
 
-      {/* Persoonlijke Profielkaart */}
-      <div className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-sm space-y-3">
+      {/* Compacte Mobiele Header (< md) voor een rustige startpagina */}
+      <div className="md:hidden bg-white rounded-2xl p-3 border border-orange-100 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-10 h-10 rounded-xl overflow-hidden flex items-center justify-center font-black text-sm text-white shadow-xs uppercase shrink-0 ring-2 ring-orange-100"
+              style={{ backgroundColor: currentEmployee.color || '#ea580c' }}
+            >
+              {currentEmployee.avatarUrl ? (
+                <img src={currentEmployee.avatarUrl} alt={currentEmployee.name} className="w-full h-full object-cover" />
+              ) : (
+                currentEmployee.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
+              )}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-black text-slate-900 tracking-tight truncate">{currentEmployee.name}</h2>
+              <div className="text-[11px] text-slate-500 font-semibold truncate">
+                {getDeptLabel(currentEmployee.department, lang, true)} • {getStatuutLabel(currentEmployee.statuut, lang)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenEditMyProfile}
+              className="w-9 h-9 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 flex items-center justify-center active:scale-95 transition cursor-pointer"
+              aria-label={t('Gegevens & PIN', 'Details & PIN')}
+              title={t('Gegevens & PIN', 'Details & PIN')}
+            >
+              <Edit3 size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNotificationSettingsModal(true)}
+              className="w-9 h-9 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 flex items-center justify-center active:scale-95 transition cursor-pointer"
+              aria-label={t('Notificaties', 'Notifications')}
+              title={t('Notificaties', 'Notifications')}
+            >
+              <BellRing size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={handleStaffLogout}
+              className="w-9 h-9 rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 flex items-center justify-center active:scale-95 transition cursor-pointer"
+              aria-label={t('Uitloggen', 'Log out')}
+              title={t('Uitloggen', 'Log out')}
+            >
+              <LogOut size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* 4 duidelijke mobiele snelkoppelingen */}
+        {!isReadOnlyKitchenView && (() => {
+          const mobileOpenShiftsCount = shifts.filter(s => {
+            if (!(s.isOpenShift || s.employeeId === 'open_shift')) return false;
+            if (s.status === 'draft') return false;
+            const shDept = s.department || 'zaal';
+            if (isEffectiveKitchenPortal || isKitchenMode) return shDept === 'keuken';
+            return shDept === currentEmployee.department;
+          }).length;
+          const mainRoosterTab = (isEffectiveKitchenPortal || isKitchenMode) && canViewKitchen ? 'keuken' : 'rooster';
+
+          return (
+            <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => { setActiveSubTab(mainRoosterTab); setSuccessMsg(null); }}
+                className={`relative py-2 px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 transition active:scale-95 cursor-pointer ${
+                  activeSubTab === 'rooster' || activeSubTab === 'keuken'
+                    ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <CalendarIcon size={15} />
+                <span className="truncate max-w-full">{t('Rooster', 'Schedule')}</span>
+                {unconfirmedShifts.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center">
+                    {unconfirmedShifts.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveSubTab('beschikbaarheid'); setSuccessMsg(null); }}
+                className={`py-2 px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 transition active:scale-95 cursor-pointer ${
+                  activeSubTab === 'beschikbaarheid'
+                    ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <Sparkles size={15} />
+                <span className="truncate max-w-full">{t('Beschikb.', 'Avail.')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveSubTab('ruilen'); setSuccessMsg(null); }}
+                className={`relative py-2 px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 transition active:scale-95 cursor-pointer ${
+                  activeSubTab === 'ruilen'
+                    ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <ArrowLeftRight size={15} />
+                <span className="truncate max-w-full">{t('Open/Ruil', 'Open/Swap')}</span>
+                {mobileOpenShiftsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center">
+                    {mobileOpenShiftsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveSubTab('uren'); setSuccessMsg(null); }}
+                className={`py-2 px-1 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 transition active:scale-95 cursor-pointer ${
+                  activeSubTab === 'uren'
+                    ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <Clock size={15} />
+                <span className="truncate max-w-full">{t('Uren', 'Hours')}</span>
+              </button>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Persoonlijke Profielkaart (Desktop/Tablet) */}
+      <div className="hidden md:block bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-sm space-y-3">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
             <div 
@@ -1714,9 +1847,9 @@ export default function StaffPortal({
         )}
       </div>
 
-      {/* Push-Notificaties Inschakelen Prompt (indien nog niet geactiveerd) */}
+      {/* Push-Notificaties Inschakelen Prompt (op mobiel enkel op startpagina/rooster) */}
       {isPushNotificationSupported() && pushStatus === 'default' && currentEmployee && (
-        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-indigo-950">
+        <div className={`${activeSubTab === 'rooster' || activeSubTab === 'keuken' ? 'flex' : 'hidden md:flex'} bg-indigo-50 border border-indigo-200 rounded-2xl p-3 sm:p-3.5 flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 sm:gap-3 text-xs text-indigo-950`}>
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
               <Bell size={16} />
@@ -1751,8 +1884,8 @@ export default function StaffPortal({
         </div>
       )}
 
-      {/* 2. DAARONDER HUN AANKOMENDE DIENSTEN */}
-      <div className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-orange-100 shadow-sm space-y-4">
+      {/* 2. DAARONDER HUN AANKOMENDE DIENSTEN (op mobiel alleen op de start/rooster-tab voor rust op subpagina's) */}
+      <div className={`${activeSubTab === 'rooster' || activeSubTab === 'keuken' ? 'block' : 'hidden md:block'} bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-orange-100 sm:border-2 shadow-xs sm:shadow-sm space-y-3 sm:space-y-4`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0 shadow-xs">
@@ -1789,8 +1922,9 @@ export default function StaffPortal({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {myUpcomingShifts.slice(0, 6).map((item) => {
+          <>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+            {myUpcomingShifts.slice(0, 6).map((item, idx) => {
               const { shift, week, durationHours, formattedDate, alert24, isOngoing } = item;
               const isUrgent = Boolean(alert24?.isWithin24Hours);
               const isConfirmed = shift.acknowledged;
@@ -1802,7 +1936,7 @@ export default function StaffPortal({
               return (
                 <div
                   key={shift.id}
-                  className={`p-4 rounded-2xl border-2 transition shadow-xs flex flex-col justify-between space-y-3 ${
+                  className={`${idx >= 2 && !showAllMobileUpcoming ? 'hidden md:flex' : 'flex'} p-3.5 sm:p-4 rounded-2xl border-2 transition shadow-xs flex-col justify-between space-y-2.5 sm:space-y-3 ${
                     isUrgent && !isConfirmed
                       ? 'bg-gradient-to-br from-amber-50 to-orange-50 border-orange-300 ring-2 ring-orange-200'
                       : isConfirmed
@@ -1904,6 +2038,21 @@ export default function StaffPortal({
               );
             })}
           </div>
+          {myUpcomingShifts.length > 2 && (
+            <button
+              type="button"
+              onClick={() => setShowAllMobileUpcoming(prev => !prev)}
+              className="md:hidden w-full py-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition cursor-pointer"
+            >
+              {showAllMobileUpcoming
+                ? t('Toon minder diensten', 'Show fewer shifts')
+                : t(
+                    `Toon alle ${Math.min(myUpcomingShifts.length, 6)} aankomende diensten`,
+                    `Show all ${Math.min(myUpcomingShifts.length, 6)} upcoming shifts`
+                  )}
+            </button>
+          )}
+          </>
         )}
       </div>
 

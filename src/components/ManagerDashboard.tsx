@@ -91,6 +91,7 @@ import { getEmployeeDepartment, getShiftDepartment } from '../utils/accessContro
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
 import SendOpenShiftsModal from './SendOpenShiftsModal';
+import ManagerFollowUpModal, { FollowUpTab } from './ManagerFollowUpModal';
 import BackupManagerModal from './BackupManagerModal';
 import ExcelEmployeeSyncModal from './ExcelEmployeeSyncModal';
 import ExcelAvailabilityBulkModal from './ExcelAvailabilityBulkModal';
@@ -422,11 +423,29 @@ export default function ManagerDashboard({
 
   // Planning overview & filter state for managers (Zaal & Keuken)
   const [planningSearch, setPlanningSearch] = useState<string>('');
-  const [planningScheduledFilter, setPlanningScheduledFilter] = useState<'all' | 'scheduled' | 'unscheduled' | 'available'>('all');
+  const [planningScheduledFilter, setPlanningScheduledFilter] = useState<'all' | 'active' | 'scheduled' | 'unscheduled' | 'available'>('all');
   const [planningSort, setPlanningSort] = useState<number | 'name' | 'scheduled_first' | 'unscheduled_first' | 'hours_desc' | 'hours_asc'>('name');
+  const [compactScheduleView, setCompactScheduleView] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('idm_compact_schedule') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showContinuityExpanded, setShowContinuityExpanded] = useState<boolean>(false);
   const [showPlanningScheduledDrawer, setShowPlanningScheduledDrawer] = useState<boolean>(false);
   const [showWeeklyHoursDrawer, setShowWeeklyHoursDrawer] = useState<boolean>(false);
   const [showPrePublishModal, setShowPrePublishModal] = useState<boolean>(false);
+
+  const toggleCompactScheduleView = () => {
+    setCompactScheduleView(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('idm_compact_schedule', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  };
 
   // Six-weeks horizon states
   const [showSixWeeksModal, setShowSixWeeksModal] = useState(false);
@@ -473,6 +492,8 @@ export default function ManagerDashboard({
   const [showNotificationModal, setShowNotificationModal] = useState(false);
   const [showSendWeekScheduleModal, setShowSendWeekScheduleModal] = useState(false);
   const [showSendOpenShiftsModal, setShowSendOpenShiftsModal] = useState(false);
+  const [showFollowUpModal, setShowFollowUpModal] = useState(false);
+  const [followUpInitialTab, setFollowUpInitialTab] = useState<FollowUpTab>('beschikbaarheid');
   const [openShiftsModalDept, setOpenShiftsModalDept] = useState<Department | 'alles'>('alles');
   const [sendTargetWeek, setSendTargetWeek] = useState<number>(selectedManagerWeek);
   const [showShiftReminderModal, setShowShiftReminderModal] = useState(false);
@@ -1088,6 +1109,83 @@ export default function ManagerDashboard({
       acknowledged: false
     });
     setShowShiftModal(true);
+  };
+
+  // 1-klik direct inplannen vanuit beschikbaarheid of continuïteit (met minderjarigen-check)
+  const handleQuickPlanShift = (
+    emp: Employee,
+    dayIdx: number,
+    dept: Department,
+    rawStartTime?: string,
+    rawEndTime?: string,
+    notes?: string
+  ) => {
+    const effectiveDept: Department = isKitchenMode ? 'keuken' : dept;
+    const isEarlyCloseKitchen =
+      effectiveDept === 'keuken' && isKitchenEarlyCloseDay(selectedManagerWeek, dayIdx);
+
+    const startTime =
+      (rawStartTime || '').trim() ||
+      (effectiveDept === 'keuken' ? (isEarlyCloseKitchen ? 'Open (10u00)' : '16u00') : '16:00');
+    const endTime =
+      effectiveDept === 'keuken'
+        ? (isEarlyCloseKitchen ? ((rawEndTime || '').trim() || '15u00') : '')
+        : ((rawEndTime || '').trim() || 'Sluit');
+
+    const minorValidation = validateMinorShift(
+      emp,
+      { startTime, endTime, day: dayIdx, weekNumber: selectedManagerWeek, department: effectiveDept },
+      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek),
+      undefined,
+      lang
+    );
+
+    if (!minorValidation.valid) {
+      setIsConfirmingDeleteShift(false);
+      setSelectedShift({
+        isNew: true,
+        employeeId: emp.id,
+        department: effectiveDept,
+        weekNumber: selectedManagerWeek,
+        day: dayIdx,
+        startTime,
+        endTime,
+        notes: notes || '',
+        status: getDefaultNewShiftStatus(selectedManagerWeek),
+        acknowledged: false
+      });
+      setShiftValidationError(
+        minorValidation.error ||
+          t(
+            'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.',
+            'This shift is not legally permitted for minor students.'
+          )
+      );
+      setShowShiftModal(true);
+      return;
+    }
+
+    onAddShift({
+      employeeId: emp.id,
+      department: effectiveDept,
+      weekNumber: selectedManagerWeek,
+      day: dayIdx,
+      startTime,
+      endTime,
+      notes: notes || '',
+      status: getDefaultNewShiftStatus(selectedManagerWeek),
+      acknowledged: false
+    });
+
+    const dayLabel = getDayName(dayIdx, lang);
+    const rangeDisp = formatShiftRangeDisplay(startTime, endTime, lang, effectiveDept);
+    setSixWeeksSuccessMsg(
+      t(
+        `⚡ ${emp.name} direct ingepland op ${dayLabel} (${rangeDisp})`,
+        `⚡ Scheduled ${emp.name} on ${dayLabel} (${rangeDisp})`
+      )
+    );
+    setTimeout(() => setSixWeeksSuccessMsg(null), 3500);
   };
 
   // Snelle Actie: Direct nieuw formulier openen voor actieve week
@@ -2105,34 +2203,92 @@ export default function ManagerDashboard({
             <span>{t('Weekuren', 'Weekly Hours')}</span>
           </button>
 
-          {/* Snelle knop: Overzicht van Open Shiften versturen */}
+          {/* Snelle knop: Overzicht van Open Shiften versturen (altijd zichtbaar in de bovenbalk) */}
           {(() => {
             const activeWkSet = new Set(activeWeeks.map(w => w.weekNumber));
-            const openCount = scopedShifts.filter(s => {
+            const allActiveOpenShifts = scopedShifts.filter(s => {
               if (!(s.isOpenShift || s.employeeId === 'open_shift')) return false;
               const wNum = s.weekNumber || CURRENT_WEEK_NUMBER;
-              if (!activeWkSet.has(wNum) && wNum !== selectedManagerWeek) return false;
-              if (planningActiveDept && getShiftDepartment(s, employees) !== planningActiveDept) return false;
-              return true;
-            }).length;
-            if (openCount === 0) return null;
+              return activeWkSet.has(wNum) || wNum === selectedManagerWeek;
+            });
+            const deptOpenCount = planningActiveDept
+              ? allActiveOpenShifts.filter(s => getShiftDepartment(s, employees) === planningActiveDept).length
+              : allActiveOpenShifts.length;
+            const totalOpenCount = allActiveOpenShifts.length;
+            const badgeCount = deptOpenCount > 0 ? deptOpenCount : totalOpenCount;
+
             return (
               <button
                 type="button"
                 onClick={() => {
-                  setOpenShiftsModalDept(isKitchenMode ? 'keuken' : (planningActiveDept || 'alles'));
+                  const defaultDept: Department | 'alles' = isKitchenMode
+                    ? 'keuken'
+                    : deptOpenCount > 0 && planningActiveDept
+                      ? planningActiveDept
+                      : 'alles';
+                  setOpenShiftsModalDept(defaultDept);
                   setShowSendOpenShiftsModal(true);
                 }}
-                className="min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-black text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className={`min-h-[42px] sm:min-h-[38px] px-3 py-2 border font-black text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  badgeCount > 0
+                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-300'
+                    : 'bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-950 border-slate-200 hover:border-amber-300'
+                }`}
                 title={t(
                   'Verstuur een overzicht van alle openstaande shiften naar het personeel',
                   'Send an overview of all open shifts to staff'
                 )}
               >
-                <Send size={13} className="text-amber-700 shrink-0" />
+                <Send size={13} className={badgeCount > 0 ? 'text-amber-700 shrink-0' : 'text-amber-600 shrink-0'} />
                 <span>{t('Verstuur Open Shiften', 'Send Open Shifts')}</span>
-                <span className="bg-amber-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black tabular-nums">
-                  {openCount}
+                {badgeCount > 0 && (
+                  <span className="bg-amber-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black tabular-nums">
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+
+          {/* Snelle knop: Opvolging (ontbrekende beschikbaarheden + onbevestigde shiften) */}
+          {(() => {
+            const nextOpenWk = activeWeeks.find(
+              w =>
+                w.weekNumber !== SPECIAL_DAYS_WEEK_NUMBER &&
+                !isWeekAvailabilityLocked(w.weekNumber, CURRENT_WEEK_NUMBER, appSettings)
+            )?.weekNumber ?? null;
+            const availPool = scopedEmployees.filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+            const missingCount =
+              nextOpenWk !== null
+                ? availPool.filter(e => !getEffectiveEmployeeAvailability(e, nextOpenWk, availabilities).availability).length
+                : 0;
+            const unconfCount = actionScopedShifts.filter(
+              s =>
+                (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek &&
+                s.status === 'published' &&
+                !s.acknowledged &&
+                !s.isOpenShift &&
+                s.employeeId !== 'open_shift'
+            ).length;
+            const totalFollowUp = missingCount + unconfCount;
+            if (totalFollowUp === 0) return null;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowUpInitialTab(unconfCount > 0 && missingCount === 0 ? 'bevestigingen' : 'beschikbaarheid');
+                  setShowFollowUpModal(true);
+                }}
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200 font-black text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title={t(
+                  `Opvolging: ${missingCount} ontbrekende beschikbaarheden, ${unconfCount} onbevestigde diensten`,
+                  `Follow-up: ${missingCount} missing availability entries, ${unconfCount} unconfirmed shifts`
+                )}
+              >
+                <BellRing size={13} className="text-indigo-600 shrink-0" />
+                <span>{t('Opvolging', 'Follow-up')}</span>
+                <span className="bg-indigo-600 text-white text-[10px] px-1.5 py-0.2 rounded-full font-black tabular-nums">
+                  {totalFollowUp}
                 </span>
               </button>
             );
@@ -2220,6 +2376,20 @@ export default function ManagerDashboard({
                   <span className="flex items-center gap-2">
                     <Send size={15} className="text-amber-600" />
                     <span>{t('Verstuur Overzicht Open Shiften', 'Send Open Shifts Overview')}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowUpInitialTab('beschikbaarheid');
+                    setShowFollowUpModal(true);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-indigo-950 bg-indigo-50/70 hover:bg-indigo-100 flex items-center justify-between gap-2 font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <BellRing size={15} className="text-indigo-600" />
+                    <span>{t('Opvolging Beschikbaarheid & Bevestigingen', 'Follow-up Availability & Confirmations')}</span>
                   </span>
                 </button>
 
@@ -2730,8 +2900,18 @@ export default function ManagerDashboard({
             overtimeAlertCount={overtimeAlertCount}
             minorAlertCount={minorAlertCount}
             onGoToSwaps={() => setActiveSubTab('verzoeken')}
-            onGoToAvailability={() => setActiveSubTab('beschikbaarheid')}
-            onGoToPlanning={() => setActiveSubTab(isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : 'zaal')}
+            onGoToAvailability={() => {
+              setFollowUpInitialTab('beschikbaarheid');
+              setShowFollowUpModal(true);
+            }}
+            onGoToPlanning={() => {
+              if (unconfirmedPublishedCount > 0) {
+                setFollowUpInitialTab('bevestigingen');
+                setShowFollowUpModal(true);
+              } else {
+                setActiveSubTab(isKitchenMode ? 'keuken' : activeSubTab === 'keuken' ? 'keuken' : 'zaal');
+              }
+            }}
             onOpenWeeklyHours={() => setShowWeeklyHoursDrawer(true)}
             onOpenPrePublishCheck={() => setShowPrePublishModal(true)}
           />
@@ -2777,7 +2957,9 @@ export default function ManagerDashboard({
           })();
 
           let matchScheduled = true;
-          if (planningScheduledFilter === 'scheduled') {
+          if (planningScheduledFilter === 'active') {
+            matchScheduled = isScheduled || hasOpenAvailability;
+          } else if (planningScheduledFilter === 'scheduled') {
             matchScheduled = isScheduled;
           } else if (planningScheduledFilter === 'unscheduled') {
             matchScheduled = !isScheduled;
@@ -3066,6 +3248,11 @@ export default function ManagerDashboard({
               const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
               return !!(eff.availability?.days?.some(d => d.status === 'available' || d.status === 'preferred'));
             });
+            const activeRelevantStaffCount = teamStaff.filter(emp => {
+              if (scheduledEmpIdsInWeek.has(emp.id)) return true;
+              const eff = getEffectiveEmployeeAvailability(emp, selectedManagerWeek, availabilities);
+              return !!(eff.availability?.days?.some(d => d.status === 'available' || d.status === 'preferred'));
+            }).length;
 
             return (
               <div className="space-y-2">
@@ -3100,6 +3287,7 @@ export default function ManagerDashboard({
                       className="bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
                     >
                       <option value="all">{t('Alle', 'All')} ({teamStaff.length})</option>
+                      <option value="active">{t('Beschikbaar of ingepland', 'Available or scheduled')} ({activeRelevantStaffCount})</option>
                       <option value="scheduled">{t('Ingepland', 'Scheduled')} ({scheduledStaff.length})</option>
                       <option value="unscheduled">{t('Niet Ingepland', 'Unscheduled')} ({unscheduledStaff.length})</option>
                       <option value="available">{t('Open Beschikbaar', 'Available')} ({availableStaff.length})</option>
@@ -3186,6 +3374,23 @@ export default function ManagerDashboard({
                         <span>{overtimeList.length + underhoursVastList.length} {t('Aandachtspunten', 'Alerts')}</span>
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={toggleCompactScheduleView}
+                      className={`hidden md:inline-flex px-2.5 py-1 rounded-xl text-xs font-bold items-center gap-1.5 border transition cursor-pointer whitespace-nowrap ${
+                        compactScheduleView
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                          : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                      title={t(
+                        'Schakel tussen rustige compacte weergave en uitgebreide detailweergave',
+                        'Toggle between calm compact view and detailed view'
+                      )}
+                    >
+                      {compactScheduleView ? <EyeOff size={13} className="text-orange-400" /> : <Eye size={13} className="text-slate-500" />}
+                      <span>{compactScheduleView ? t('Rustig: Aan', 'Calm: On') : t('Rustige weergave', 'Calm view')}</span>
+                    </button>
 
                     <button
                       type="button"
@@ -3360,51 +3565,54 @@ export default function ManagerDashboard({
             };
 
             return (
-              <div className="bg-gradient-to-r from-indigo-50/90 via-purple-50/80 to-sky-50/90 rounded-3xl border-2 border-indigo-200 p-4 shadow-xs space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
-                      <Repeat size={18} />
+              <div className="bg-indigo-50/75 rounded-2xl border border-indigo-200 px-3.5 py-2.5 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-2xs shrink-0">
+                      <Repeat size={15} />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-xs font-black uppercase tracking-tight text-indigo-950">
-                          {t('Continuïteit in de Bezetting', 'Staffing Continuity')} (Week {selectedManagerWeek} vs Week {previousWk})
-                        </h4>
-                        {pendingMatches.length > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-indigo-600 text-white shadow-2xs animate-pulse">
-                            {pendingMatches.length} {pendingMatches.length > 1 ? t('kandidaten', 'candidates') : t('kandidaat', 'candidate')} {t('beschikbaar', 'available')}
-                          </span>
-                        )}
-                        {scheduledMatches.length > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
-                            ✓ {scheduledMatches.length} {t('reeds ingepland', 'already scheduled')}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-indigo-900/80 font-medium">
-                        {t(
-                          `Onderstaande medewerkers werkten vorige week (Week ${previousWk}) op deze dag én hebben voor deze week opgegeven dat ze beschikbaar zijn.`,
-                          `These staff members worked the same day last week (Week ${previousWk}) and indicated availability for this week.`
-                        )}
-                      </p>
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <h4 className="text-xs font-black uppercase tracking-tight text-indigo-950">
+                        {t('Continuïteit', 'Continuity')} W{previousWk} ➔ W{selectedManagerWeek}
+                      </h4>
+                      {pendingMatches.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-600 text-white">
+                          {pendingMatches.length} {pendingMatches.length > 1 ? t('kandidaten', 'candidates') : t('kandidaat', 'candidate')}
+                        </span>
+                      )}
+                      {scheduledMatches.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-200">
+                          ✓ {scheduledMatches.length} {t('ingepland', 'scheduled')}
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  {pendingMatches.length > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {pendingMatches.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleBatchPlanAllContinuity}
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-black uppercase tracking-tight flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer"
+                        title={t('Plan alle beschikbare continuïteits-kandidaten in één klik in met de uren van vorige week', 'Schedule all available continuity candidates with last week’s hours')}
+                      >
+                        <Zap size={12} className="text-amber-300 fill-amber-300" />
+                        <span>{t('Plan alles in', 'Schedule all')} ({pendingMatches.length})</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={handleBatchPlanAllContinuity}
-                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer shrink-0 self-start sm:self-auto"
-                      title={t('Plan alle beschikbare continuïteits-kandidaten in één klik in met de uren van vorige week', 'Schedule all available continuity candidates with last week’s hours')}
+                      onClick={() => setShowContinuityExpanded(prev => !prev)}
+                      className="px-2.5 py-1.5 bg-white hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                     >
-                      <Zap size={14} className="text-amber-300 fill-amber-300" />
-                      <span>{t('Plan alles in', 'Schedule all')} (⚡ {pendingMatches.length})</span>
+                      <span>{showContinuityExpanded ? t('Verberg', 'Hide') : t('Details', 'Details')}</span>
+                      <ChevronDown size={13} className={`transition-transform ${showContinuityExpanded ? 'rotate-180' : ''}`} />
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                {/* Lijst van continuïteitsmatches per dag */}
+                {/* Lijst van continuïteitsmatches per dag (ingeklapt standaard voor rustige weekplanning) */}
+                {showContinuityExpanded && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 pt-1">
                   {pendingMatches.map(m => {
                     const dayName = localizedDaysOfWeek[m.day];
@@ -3413,7 +3621,7 @@ export default function ManagerDashboard({
                     return (
                       <div
                         key={`${m.employeeId}_${m.day}`}
-                        className="bg-white/95 rounded-2xl border-2 border-indigo-200 p-2.5 shadow-2xs hover:border-indigo-400 hover:shadow-xs transition flex flex-col justify-between gap-2"
+                        className="bg-white/95 rounded-2xl border border-indigo-200 p-2.5 shadow-2xs hover:border-indigo-400 transition flex flex-col justify-between gap-2"
                       >
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-1">
@@ -3445,7 +3653,7 @@ export default function ManagerDashboard({
                           <div className="bg-slate-50 rounded-xl p-1.5 border border-slate-200 text-[10px] space-y-0.5 mt-1">
                             <div className="font-bold text-slate-700 flex items-center justify-between">
                               <span>{t('Vorige week:', 'Last week:')}</span>
-                              <span className="font-black text-indigo-950">{formatShiftTimeDisplay(m.previousShift.startTime, lang)} - {formatShiftTimeDisplay(m.previousShift.endTime, lang)}</span>
+                              <span className="font-black text-indigo-950">{formatShiftRangeDisplay(m.previousShift.startTime, m.previousShift.endTime, lang, m.previousShift.department || activeDept)}</span>
                             </div>
                             <div className="font-bold text-emerald-800 flex items-center justify-between">
                               <span>{t('Nu beschikbaar:', 'Available now:')}</span>
@@ -3457,26 +3665,21 @@ export default function ManagerDashboard({
                         <button
                           type="button"
                           onClick={() => {
-                            setSelectedShift({
-                              isNew: true,
-                              employeeId: m.employeeId,
-                              day: m.day,
-                              startTime: m.previousShift.startTime,
-                              endTime: m.previousShift.endTime,
-                              department: isKitchenMode ? 'keuken' : (m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal')),
-                              role: m.previousShift.role,
-                              weekNumber: selectedManagerWeek,
-                              status: getDefaultNewShiftStatus(selectedManagerWeek),
-                              acknowledged: false,
-                              notes: m.previousShift.notes ? `${m.previousShift.notes} (Continuïteit W${m.previousWeekNumber})` : `Continuïteit uit Week ${m.previousWeekNumber}`
-                            });
-                            setShowShiftModal(true);
+                            const contDept: Department = isKitchenMode ? 'keuken' : (m.previousShift.department || (m.employee.department === 'keuken' ? 'keuken' : 'zaal'));
+                            handleQuickPlanShift(
+                              m.employee,
+                              m.day,
+                              contDept,
+                              m.previousShift.startTime,
+                              m.previousShift.endTime,
+                              m.previousShift.notes ? `${m.previousShift.notes} (Continuïteit W${m.previousWeekNumber})` : `Continuïteit uit Week ${m.previousWeekNumber}`
+                            );
                           }}
                           className="w-full py-1.5 bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-900 border border-indigo-300 rounded-xl text-[10.5px] font-black uppercase tracking-tight flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer shadow-2xs"
                           title={t(`Plan ${m.employee.name} direct in voor ${dayName}`, `Schedule ${m.employee.name} for ${dayName}`)}
                         >
                           <Zap size={11} className="text-amber-500 fill-amber-500" />
-                          <span>{t(`Plan ${m.employee.name} in`, `Schedule ${m.employee.name}`)}</span>
+                          <span>{t(`Direct inplannen`, `Quick schedule`)}</span>
                         </button>
                       </div>
                     );
@@ -3496,7 +3699,7 @@ export default function ManagerDashboard({
                               {m.employee.name} ({dayName})
                             </div>
                             <div className="text-[9.5px] font-bold text-emerald-850 truncate">
-                              {t('Continuïteit behouden', 'Continuity kept')} ({formatShiftTimeDisplay(m.alreadyScheduledShift?.startTime, lang)} - {formatShiftTimeDisplay(m.alreadyScheduledShift?.endTime, lang)})
+                              {t('Continuïteit behouden', 'Continuity kept')} ({formatShiftRangeDisplay(m.alreadyScheduledShift?.startTime, m.alreadyScheduledShift?.endTime, lang, activeDept)})
                             </div>
                           </div>
                         </div>
@@ -3507,6 +3710,7 @@ export default function ManagerDashboard({
                     );
                   })}
                 </div>
+                )}
               </div>
             );
           })()}
@@ -3861,13 +4065,46 @@ export default function ManagerDashboard({
                               {renderKitchenTaskBadges(emp, true)}
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddShift(emp.id, dayIdx)}
-                              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase shrink-0 cursor-pointer"
-                            >
-                              + {t('Plan in', 'Schedule')}
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isAvail && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickPlanShift(
+                                      emp,
+                                      dayIdx,
+                                      activeDept,
+                                      dayAvail?.startTime,
+                                      dayAvail?.endTime
+                                    )
+                                  }
+                                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase flex items-center gap-1 cursor-pointer active:scale-95 transition"
+                                  title={t('In 1 klik inplannen met opgegeven uren', '1-click schedule with submitted hours')}
+                                >
+                                  <Zap size={12} className="fill-amber-300 text-amber-300" />
+                                  <span>{t('Direct', 'Quick')}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenAddShift(
+                                    emp.id,
+                                    dayIdx,
+                                    isAvail
+                                      ? { startTime: dayAvail?.startTime, endTime: dayAvail?.endTime, department: activeDept }
+                                      : undefined
+                                  )
+                                }
+                                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-black uppercase shrink-0 cursor-pointer ${
+                                  isAvail
+                                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                    : 'bg-orange-600 hover:bg-orange-700 text-white'
+                                }`}
+                              >
+                                {isAvail ? '+' : `+ ${t('Plan in', 'Schedule')}`}
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -4437,8 +4674,8 @@ export default function ManagerDashboard({
                           const empDayAvail = empAvailResult.availability?.days.find(d => d.day === dayIdx);
                           const continuity = getContinuityInfo(emp, dayIdx, selectedManagerWeek, deptShifts, availabilities);
                           return (
-                            <td key={dayIdx} className="px-2 py-3 border-r border-b border-orange-100 align-top min-h-[96px] min-w-[135px]">
-                            <div className="space-y-2 min-h-[64px] flex flex-col justify-start">
+                            <td key={dayIdx} className={`${compactScheduleView ? 'px-1.5 py-1.5 min-h-[72px]' : 'px-2 py-3 min-h-[96px]'} border-r border-b border-orange-100 align-top min-w-[135px]`}>
+                            <div className={`${compactScheduleView ? 'space-y-1.5 min-h-[48px]' : 'space-y-2 min-h-[64px]'} flex flex-col justify-start`}>
                               {dayShifts.map((sh) => {
                                 const candidatesCount = swapRequests.find(r => r.shiftId === sh.id)?.candidates?.length || 0;
                                 const isConfirmed = sh.acknowledged;
@@ -4453,7 +4690,7 @@ export default function ManagerDashboard({
                                 <div
                                   key={sh.id}
                                   onClick={() => handleOpenEditShift(sh)}
-                                  className={`p-2.5 rounded-2xl text-left border cursor-pointer transition relative group/shift hover:shadow-md ${cardColorStyle} ${
+                                  className={`${compactScheduleView ? 'p-1.5 rounded-xl' : 'p-2.5 rounded-2xl'} text-left border cursor-pointer transition relative group/shift hover:shadow-md ${cardColorStyle} ${
                                     sh.isOpenShift ? 'ring-2 ring-amber-400' : ''
                                   }`}
                                 >
@@ -4631,8 +4868,8 @@ export default function ManagerDashboard({
                                       </span>
                                     )}
 
-                                    {/* Shift-Herinnering Indicator Chip */}
-                                    {sh.lastReminderSentAt && (
+                                    {/* Shift-Herinnering Indicator Chip (verborgen in rustige weergave) */}
+                                    {!compactScheduleView && sh.lastReminderSentAt && (
                                       <span 
                                         className="inline-flex items-center gap-0.5 text-[8.5px] font-black uppercase tracking-tight px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300 shadow-2xs"
                                         title={`${t('Shift-herinnering verstuurd op', 'Shift reminder sent on')} ${new Date(sh.lastReminderSentAt).toLocaleString(isEn ? 'en-GB' : 'nl-BE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
@@ -4642,8 +4879,8 @@ export default function ManagerDashboard({
                                       </span>
                                     )}
 
-                                    {/* Continuïteit Badge als de shift aansluit op vorige week */}
-                                    {continuity && (
+                                    {/* Continuïteit Badge als de shift aansluit op vorige week (verborgen in rustige weergave) */}
+                                    {!compactScheduleView && continuity && (
                                       <span 
                                         className="inline-flex items-center gap-1 text-[8.5px] font-black uppercase tracking-tight px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-950 border border-indigo-300 shadow-2xs"
                                         title={t(
@@ -4657,8 +4894,8 @@ export default function ManagerDashboard({
                                     )}
                                   </div>
 
-                                  {/* Notes summary */}
-                                  {sh.notes && (
+                                  {/* Notes summary (verborgen in rustige weergave) */}
+                                  {!compactScheduleView && sh.notes && (
                                     <p className="text-[10px] italic text-slate-500 truncate mt-1">
                                       "{sh.notes}"
                                     </p>
@@ -4693,63 +4930,122 @@ export default function ManagerDashboard({
                                     });
                                     setShowShiftModal(true);
                                   }}
-                                  className="p-2 rounded-xl border-2 border-indigo-400 bg-gradient-to-br from-indigo-50 via-purple-50 to-sky-50 text-indigo-950 hover:from-indigo-100 hover:to-purple-100 shadow-xs transition cursor-pointer mb-1.5 text-left ring-2 ring-indigo-200/60 group/cont"
+                                  className="p-2 rounded-xl border border-indigo-300 bg-indigo-50/90 text-indigo-950 hover:bg-indigo-100/80 shadow-2xs transition cursor-pointer mb-1 text-left group/cont"
                                   title={t(
-                                    `🔁 Continuïteit: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) op ${day} en is beschikbaar! Klik om direct in te plannen.`,
-                                    `🔁 Continuity: ${emp.name} worked on ${day} last week (Week ${continuity.previousWeekNumber}) and is available! Click to schedule.`
+                                    `🔁 Continuïteit: ${emp.name} stond vorige week (Week ${continuity.previousWeekNumber}) op ${day} en is beschikbaar! Klik voor aanpassen of op ⚡ Plan in voor 1-klik.`,
+                                    `🔁 Continuity: ${emp.name} worked on ${day} last week (Week ${continuity.previousWeekNumber}) and is available! Click to edit or ⚡ Schedule for 1-click.`
                                   )}
                                 >
                                   <div className="flex items-center justify-between gap-1 mb-1">
-                                    <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight text-indigo-950 bg-indigo-200/90 px-1.5 py-0.5 rounded-md border border-indigo-300">
-                                      <Repeat size={10} className="text-indigo-800" />
-                                      <span>{t('Continuïteit', 'Continuity')} W{continuity.previousWeekNumber}</span>
+                                    <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-tight text-indigo-950 bg-indigo-200/80 px-1.5 py-0.5 rounded-md">
+                                      <Repeat size={9} className="text-indigo-800" />
+                                      <span>W{continuity.previousWeekNumber}</span>
                                     </span>
-                                    <span className="text-[8.5px] font-black text-indigo-800 bg-white px-1.5 py-0.5 rounded border border-indigo-300 shadow-2xs group-hover/cont:bg-indigo-600 group-hover/cont:text-white transition">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const contDept: Department = isKitchenMode ? 'keuken' : (continuity.previousShift.department || activeDept);
+                                        handleQuickPlanShift(
+                                          emp,
+                                          dayIdx,
+                                          contDept,
+                                          continuity.previousShift.startTime,
+                                          continuity.previousShift.endTime,
+                                          continuity.previousShift.notes ? `${continuity.previousShift.notes} (Continuïteit W${continuity.previousWeekNumber})` : `Continuïteit uit Week ${continuity.previousWeekNumber}`
+                                        );
+                                      }}
+                                      className="text-[8.5px] font-black text-white bg-indigo-600 hover:bg-indigo-700 px-1.5 py-0.5 rounded shadow-2xs transition active:scale-95 cursor-pointer"
+                                      title={t('Direct in 1 klik inplannen met uren van vorige week', '1-click schedule with last week’s hours')}
+                                    >
                                       ⚡ {t('Plan in', 'Schedule')}
-                                    </span>
+                                    </button>
                                   </div>
                                   <div className="text-[10px] font-extrabold text-slate-800 truncate">
-                                    {t('Vorige week:', 'Last week:')} {formatShiftRangeDisplay(continuity.previousShift.startTime, continuity.previousShift.endTime, lang, continuity.previousShift.department || activeDept)}
+                                    {formatShiftRangeDisplay(continuity.previousShift.startTime, continuity.previousShift.endTime, lang, continuity.previousShift.department || activeDept)}
                                   </div>
-                                  <div className="text-[9px] font-bold text-emerald-850 flex items-center gap-1 mt-0.5">
-                                    <span>✓ {t('Nu beschikbaar:', 'Available:')} {continuity.currentAvailabilityHours || t('Gehele dag', 'All day')}</span>
-                                  </div>
+                                  {!compactScheduleView && (
+                                    <div className="text-[9px] font-bold text-emerald-800 truncate mt-0.5">
+                                      ✓ {continuity.currentAvailabilityHours || t('Gehele dag', 'All day')}
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
                               {/* Availability & Preference chip if no shift yet */}
                               {dayShifts.length === 0 && empDayAvail && (
-                                <div 
-                                  onClick={() => handleOpenAddShift(emp.id, dayIdx)}
-                                  className={`p-1.5 rounded-xl border text-center transition cursor-pointer hover:shadow-xs mb-1 ${
-                                    empDayAvail.status === 'preferred'
-                                      ? 'bg-amber-50/90 border-amber-250 text-amber-950 hover:bg-amber-100'
-                                      : empDayAvail.status === 'available'
-                                        ? 'bg-emerald-50/80 border-emerald-250 text-emerald-950 hover:bg-emerald-100'
-                                        : 'bg-rose-50/80 border-rose-250 text-rose-800 hover:bg-rose-100'
-                                  }`}
-                                  title={`${t('Opgegeven beschikbaarheid:', 'Submitted availability:')} ${empDayAvail.status === 'preferred' ? t('Voorkeur', 'Preferred') : empDayAvail.status === 'available' ? t('Beschikbaar', 'Available') : t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.status !== 'unavailable' ? ` (${formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. ${t('Klik om dienst in te plannen.', 'Click to schedule shift.')}`}
-                                >
-                                  <div className="flex items-center justify-center gap-1 font-black text-[10px] leading-tight">
-                                    <span>
-                                      {empDayAvail.status === 'preferred'
-                                        ? `⭐ ${t('Voorkeur', 'Preferred')}`
-                                        : empDayAvail.status === 'available'
-                                        ? `✓ ${t('Beschikbaar', 'Available')}`
-                                        : `✕ ${t('Niet-beschikbaar', 'Unavailable')}`}
-                                    </span>
+                                empDayAvail.status === 'unavailable' && compactScheduleView ? (
+                                  <div
+                                    onClick={() => handleOpenAddShift(emp.id, dayIdx)}
+                                    className="py-1 text-center text-[10px] font-bold text-slate-300 hover:text-rose-500 cursor-pointer transition"
+                                    title={`${t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.notes ? ` — "${empDayAvail.notes}"` : ''}. ${t('Klik om toch in te plannen.', 'Click to schedule anyway.')}`}
+                                  >
+                                    —
                                   </div>
-                                  {empDayAvail.status !== 'unavailable' && (
-                                    <div className="text-[9px] font-black text-slate-700 tracking-tight mt-0.5">
-                                      {formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))}
+                                ) : (
+                                  <div 
+                                    onClick={() =>
+                                      handleOpenAddShift(
+                                        emp.id,
+                                        dayIdx,
+                                        empDayAvail.status !== 'unavailable'
+                                          ? { startTime: empDayAvail.startTime, endTime: empDayAvail.endTime, department: activeDept }
+                                          : undefined
+                                      )
+                                    }
+                                    className={`p-1.5 rounded-xl border text-center transition cursor-pointer hover:shadow-xs mb-1 ${
+                                      empDayAvail.status === 'preferred'
+                                        ? 'bg-amber-50/90 border-amber-250 text-amber-950 hover:bg-amber-100'
+                                        : empDayAvail.status === 'available'
+                                          ? 'bg-emerald-50/80 border-emerald-250 text-emerald-950 hover:bg-emerald-100'
+                                          : 'bg-rose-50/80 border-rose-250 text-rose-800 hover:bg-rose-100'
+                                    }`}
+                                    title={`${t('Opgegeven beschikbaarheid:', 'Submitted availability:')} ${empDayAvail.status === 'preferred' ? t('Voorkeur', 'Preferred') : empDayAvail.status === 'available' ? t('Beschikbaar', 'Available') : t('Niet-beschikbaar', 'Unavailable')}${empDayAvail.status !== 'unavailable' ? ` (${formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))})` : ''}${empDayAvail.notes ? `\n"${empDayAvail.notes}"` : ''}. ${t('Klik om uren aan te passen of klik op ⚡ Direct voor 1-klik.', 'Click to customize hours or ⚡ Quick for 1-click.')}`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 font-black text-[10px] leading-tight">
+                                      <span className="truncate mx-auto">
+                                        {empDayAvail.status === 'preferred'
+                                          ? `⭐ ${t('Voorkeur', 'Preferred')}`
+                                          : empDayAvail.status === 'available'
+                                          ? `✓ ${t('Beschikbaar', 'Available')}`
+                                          : `✕ ${t('Niet-beschikbaar', 'Unavailable')}`}
+                                      </span>
+                                      {empDayAvail.status !== 'unavailable' && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleQuickPlanShift(
+                                              emp,
+                                              dayIdx,
+                                              activeDept,
+                                              empDayAvail.startTime,
+                                              empDayAvail.endTime
+                                            );
+                                          }}
+                                          className={`px-1.5 py-0.5 rounded-md text-[8.5px] font-black transition active:scale-95 cursor-pointer shrink-0 ${
+                                            empDayAvail.status === 'preferred'
+                                              ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                          }`}
+                                          title={t('Direct in 1 klik inplannen met deze uren', '1-click schedule with these hours')}
+                                        >
+                                          ⚡
+                                        </button>
+                                      )}
                                     </div>
-                                  )}
-                                  {empDayAvail.notes && (
-                                    <div className="text-[8.5px] italic text-slate-500 truncate mt-0.5 max-w-[120px] mx-auto">
-                                      "{empDayAvail.notes}"
-                                    </div>
-                                  )}
-                                </div>
+                                    {empDayAvail.status !== 'unavailable' && (
+                                      <div className="text-[9px] font-black text-slate-700 tracking-tight mt-0.5">
+                                        {formatShiftRangeDisplay(empDayAvail.startTime || 'Open', empDayAvail.endTime || 'Sluit', lang, isKitchenMode ? 'keuken' : (emp.department || 'zaal'))}
+                                      </div>
+                                    )}
+                                    {!compactScheduleView && empDayAvail.notes && (
+                                      <div className="text-[8.5px] italic text-slate-500 truncate mt-0.5 max-w-[120px] mx-auto">
+                                        "{empDayAvail.notes}"
+                                      </div>
+                                    )}
+                                  </div>
+                                )
                               )}
 
                               {/* Create button shown on cell focus/hover */}
@@ -10522,6 +10818,70 @@ export default function ManagerDashboard({
           weekNumbers.forEach(wk => {
             onPublishAllDrafts(wk, department);
           });
+        }}
+      />
+
+      {/* Modal: Opvolging Beschikbaarheden & Shift-bevestigingen */}
+      <ManagerFollowUpModal
+        isOpen={showFollowUpModal}
+        onClose={() => setShowFollowUpModal(false)}
+        initialTab={followUpInitialTab}
+        selectedWeek={selectedManagerWeek}
+        nextOpenAvailWeek={
+          activeWeeks.find(
+            w =>
+              w.weekNumber !== SPECIAL_DAYS_WEEK_NUMBER &&
+              !isWeekAvailabilityLocked(w.weekNumber, CURRENT_WEEK_NUMBER, appSettings)
+          )?.weekNumber ?? null
+        }
+        activeWeeks={activeWeeks}
+        employees={isKitchenMode ? scopedEmployees : employees}
+        shifts={scopedShifts}
+        availabilities={availabilities}
+        appSettings={appSettings}
+        initialDepartment={isKitchenMode ? 'keuken' : (planningActiveDept || 'alles')}
+        isKitchenMode={isKitchenMode}
+        lang={lang}
+        onOpenEnterAvailability={(emp, wk) => {
+          setShowFollowUpModal(false);
+          handleOpenEnterAvailabilityModal(emp, wk, false);
+        }}
+        onConfirmShifts={(shiftIds) => {
+          const managerLabel = isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)';
+          shiftIds.forEach(id => {
+            if (onAcknowledgeShift) {
+              onAcknowledgeShift(id, true, managerLabel);
+            } else {
+              const target = shifts.find(s => s.id === id);
+              if (target) {
+                onUpdateShift({
+                  ...target,
+                  acknowledged: true,
+                  acknowledgedBy: managerLabel,
+                  acknowledgedAt: Date.now()
+                });
+              }
+            }
+          });
+          setSixWeeksSuccessMsg(
+            t(
+              `✓ ${shiftIds.length} dienst(en) gemarkeerd als bevestigd.`,
+              `✓ Marked ${shiftIds.length} shift(s) as confirmed.`
+            )
+          );
+          setTimeout(() => setSixWeeksSuccessMsg(null), 4000);
+        }}
+        onRemindShifts={handleSendBatchReminders}
+        onPostNotice={(title, content, category, department) => {
+          if (onAddNotice) {
+            onAddNotice({
+              title,
+              content,
+              category,
+              department: isKitchenMode ? 'keuken' : department,
+              author: isEn ? 'Hans Stevens (Manager)' : 'Hans Stevens (Beheerder)'
+            });
+          }
         }}
       />
 
