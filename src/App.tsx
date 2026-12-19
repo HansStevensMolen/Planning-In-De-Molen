@@ -112,8 +112,10 @@ import {
   canViewKitchenPlanning,
   canViewZaalSection,
   getEmployeeDepartment,
+  getEnforcedAppModeForStaff,
   getShiftDepartment,
-  isManagerRole
+  isManagerRole,
+  isPermanentZaalEmployee
 } from './utils/accessControl';
 import { stripOpenShiftPromoNote, sanitizeClaimedOpenShiftNotes } from './utils/openShiftNoteUtils';
 
@@ -383,22 +385,23 @@ export default function App() {
   const canSwitchToZaalMode = !currentLoggedInStaff || canViewZaalSection(currentLoggedInStaff);
   const canSwitchToKeukenMode = !currentLoggedInStaff || canViewKitchenPlanning(currentLoggedInStaff);
 
-  // Enforce strict Zaal <-> Keuken separation in Staff Portal (no cross-department visibility)
+  // Enforce Zaal <-> Keuken separation in Staff Portal (permanent zaal staff may consult kitchen read-only)
   useEffect(() => {
     if (activeTab !== 'personeel' || !currentLoggedInStaff || isManagerRole(currentLoggedInStaff)) return;
-    const empDept = getEmployeeDepartment(currentLoggedInStaff);
-    if (empDept === 'keuken' && appMode !== 'keuken') {
-      setAppMode('keuken');
-    } else if (empDept === 'zaal' && appMode !== 'zaal') {
-      setAppMode('zaal');
+    const enforcedMode = getEnforcedAppModeForStaff(currentLoggedInStaff, appMode);
+    if (enforcedMode !== appMode) {
+      setAppMode(enforcedMode);
     }
   }, [activeTab, currentLoggedInStaff, appMode, setAppMode]);
 
   // Default the kitchen staff portal to English automatically on entry or kitchen staff login
+  // (do not force Dutch permanent zaal staff into English when they merely consult the kitchen schedule)
   const lastKitchenLangAutoKeyRef = useRef<string>('');
   useEffect(() => {
+    const isPermanentZaalViewer = isPermanentZaalEmployee(currentLoggedInStaff);
     const isKitchenStaffPortal =
       activeTab === 'personeel' &&
+      !isPermanentZaalViewer &&
       (appMode === 'keuken' ||
         (currentLoggedInStaff && !isManagerRole(currentLoggedInStaff) && getEmployeeDepartment(currentLoggedInStaff) === 'keuken'));
     if (!isKitchenStaffPortal) {
@@ -2805,8 +2808,8 @@ export default function App() {
                 title={
                   !canSwitchToKeukenMode
                     ? t(
-                        'Enkel toegankelijk voor keukenpersoneel',
-                        'Only accessible for kitchen staff'
+                        'Enkel toegankelijk voor keukenpersoneel en vast zaalpersoneel',
+                        'Only accessible for kitchen staff and permanent floor staff'
                       )
                     : t('Ga naar Keuken planning', 'Switch to Kitchen schedule')
                 }

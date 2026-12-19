@@ -655,28 +655,34 @@ export default function StaffPortal({
   // Open shifts pop-up modal state
   const [showOpenShiftsModal, setShowOpenShiftsModal] = useState<boolean>(false);
 
-  // Active Employee object & Strict Zaal / Keuken Access Control (no cross-department visibility)
+  // Active Employee object & Zaal / Keuken Access Control
+  // (Permanent 'Vast' Zaal staff may consult the kitchen schedule read-only)
   const currentEmployee = employees.find(e => e.id === activeEmployeeId);
   const isEmployeeManager = isManagerRole(currentEmployee);
   const isKitchenStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'keuken' && !isEmployeeManager);
-  const isZaalOnlyStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'zaal' && !isEmployeeManager);
+  const isPermanentZaalStaff = isPermanentZaalEmployee(currentEmployee);
+  const isZaalOnlyStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'zaal' && !isPermanentZaalStaff && !isEmployeeManager);
   const canViewKitchen = canViewKitchenPlanning(currentEmployee);
   const canInteractKitchen = canInteractWithKitchenSection(currentEmployee);
   const isEffectiveKitchenPortal = isKitchenStaff || (isEmployeeManager && isKitchenMode);
-  const isReadOnlyKitchenView = false;
+  const isReadOnlyKitchenView = isPermanentZaalStaff && isKitchenMode;
 
   const availDepartment: Department = isEmployeeManager
     ? (isKitchenMode ? 'keuken' : 'zaal')
     : getEmployeeDepartment(currentEmployee);
   const isKitchenAvailMode = availDepartment === 'keuken';
 
-  // Enforce allowed activeSubTab per employee department
+  // Enforce allowed activeSubTab per employee department & sync read-only kitchen mode switch
   React.useEffect(() => {
     if (!currentEmployee) return;
     if (activeSubTab === 'keuken' && !canViewKitchen) {
       setActiveSubTab('rooster');
+      return;
     }
-  }, [currentEmployee?.id, activeSubTab, canViewKitchen]);
+    if (isReadOnlyKitchenView && activeSubTab !== 'keuken') {
+      setActiveSubTab('keuken');
+    }
+  }, [currentEmployee?.id, activeSubTab, canViewKitchen, isReadOnlyKitchenView]);
 
   const [scheduleBackups, setScheduleBackups] = useState<ScheduleBackup[]>(() => {
     try {
@@ -740,12 +746,16 @@ export default function StaffPortal({
       setRosterDeptFilter('zaal');
       setNoticesDeptFilter('all');
       setColleagueDeptFilter('zaal');
+    } else if (isPermanentZaalStaff) {
+      setRosterDeptFilter(isKitchenMode ? 'keuken' : 'zaal');
+      setNoticesDeptFilter('all');
+      setColleagueDeptFilter('zaal');
     } else {
       setRosterDeptFilter('all');
       setNoticesDeptFilter('all');
       setColleagueDeptFilter('all');
     }
-  }, [isKitchenMode, currentEmployee?.id, isEffectiveKitchenPortal, isZaalOnlyStaff]);
+  }, [isKitchenMode, currentEmployee?.id, isEffectiveKitchenPortal, isZaalOnlyStaff, isPermanentZaalStaff]);
 
   // Scoped notices for the logged-in portal (kitchen sees only kitchen notices; zaal excludes kitchen-only notices)
   const scopedPortalNotices = React.useMemo(() => {
@@ -2856,7 +2866,7 @@ export default function StaffPortal({
             <div className="flex flex-wrap justify-between items-center gap-2 bg-orange-50/40 p-2.5 rounded-2xl border border-orange-100">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
-                  {isEffectiveKitchenPortal || (isEmployeeManager && rosterDeptFilter === 'keuken')
+                  {isEffectiveKitchenPortal || ((isEmployeeManager || isPermanentZaalStaff) && rosterDeptFilter === 'keuken')
                     ? t('Keuken Planning', 'Kitchen Schedule')
                     : isZaalOnlyStaff || rosterDeptFilter === 'zaal'
                       ? t('Zaal Planning', 'Floor Schedule')
@@ -3926,7 +3936,7 @@ export default function StaffPortal({
                     </div>
                   </div>
 
-                  {otherDeptCount > 0 && !isEffectiveKitchenPortal && !isZaalOnlyStaff && (
+                  {otherDeptCount > 0 && !isEffectiveKitchenPortal && !isZaalOnlyStaff && !isPermanentZaalStaff && (
                     <div className="inline-flex items-center bg-white p-0.5 rounded-xl border border-amber-200 shrink-0 self-start sm:self-center">
                       <button
                         type="button"
