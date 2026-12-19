@@ -71,6 +71,10 @@ function detectInitialLang(): AppLanguage {
     safeStorage.setItem(LANG_STORAGE_KEY, fromUrl);
     return fromUrl;
   }
+  const initialMode = detectInitialAppMode();
+  if (initialMode === 'keuken') {
+    return 'en';
+  }
   const saved = safeStorage.getItem(LANG_STORAGE_KEY);
   if (saved === 'en' || saved === 'nl') return saved;
   return 'nl';
@@ -143,6 +147,8 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
       if (urlLang) {
         setLangState(urlLang);
         safeStorage.setItem(LANG_STORAGE_KEY, urlLang);
+      } else if (urlMode === 'keuken') {
+        setLangState('en');
       }
     };
     window.addEventListener('popstate', handleLocationChange);

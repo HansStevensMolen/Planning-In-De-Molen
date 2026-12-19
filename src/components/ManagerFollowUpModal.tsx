@@ -187,7 +187,7 @@ export default function ManagerFollowUpModal({
     const base = getShareableAppUrl().replace(/\/$/, '').split('?')[0];
     const dept = emp ? getEmployeeDepartment(emp) : effectiveDept;
     if (dept === 'keuken') {
-      return lang === 'en' ? `${base}/?app=keuken&lang=en` : `${base}/?app=keuken`;
+      return `${base}/?app=keuken&lang=en`;
     }
     return base;
   };
@@ -195,20 +195,29 @@ export default function ManagerFollowUpModal({
   const buildPersonalAvailMsg = (emp: Employee) => {
     const firstName = (emp.name || '').split(' ')[0] || emp.name;
     const isKitchenEmp = getEmployeeDepartment(emp) === 'keuken';
-    const wInfo = getLocalizedWeekLabel(availWeek, isKitchenEmp && lang === 'en' ? 'en' : 'nl');
+    const useEn = isKitchenEmp || lang === 'en';
+    const wInfo = getLocalizedWeekLabel(availWeek, useEn ? 'en' : 'nl');
     const url = getPortalLinkForEmp(emp);
-    if (isKitchenEmp && lang === 'en') {
-      return `Hi ${firstName}! 👋\n\nCould you please submit your availability for ${wInfo.label} (${wInfo.dateRange}) in the In De Molen portal?\n\n👉 ${url}\n\nThanks!\nHans`;
+    if (isKitchenEmp) {
+      return `Hi ${firstName},\nPlease send your days for ${wInfo.label} (${wInfo.dateRange}) here:\n${url}\nThanks, Hans`;
+    }
+    if (useEn) {
+      return `Hi ${firstName}! 👋\n\nPlease submit your availability for ${wInfo.label} (${wInfo.dateRange}) here:\n👉 ${url}\n\nThanks!\nHans`;
     }
     return `Dag ${firstName}! 👋\n\nZou je jouw beschikbaarheid voor ${wInfo.label} (${wInfo.dateRange}) nog kunnen doorgeven in de In De Molen app?\n\n👉 ${url}\n\nAlvast bedankt!\nHans`;
   };
 
   const buildGroupAvailMsg = () => {
-    const wInfo = getLocalizedWeekLabel(availWeek, lang);
+    const isKitchenScope = effectiveDept === 'keuken';
+    const useEn = isKitchenScope || lang === 'en';
+    const wInfo = getLocalizedWeekLabel(availWeek, useEn ? 'en' : 'nl');
     const names = missingAvailStaff.map(e => (e.name || '').split(' ')[0]).join(', ');
     const url = getPortalLinkForEmp();
-    if (lang === 'en') {
-      return `📅 *Reminder: Availability ${wInfo.label} (${wInfo.dateRange})*\n\nHi team! We are still waiting for availability from: ${names}.\n\nPlease submit it as soon as possible via the staff portal:\n👉 ${url}\n\nThanks!\nHans`;
+    if (isKitchenScope) {
+      return `Hi team,\nPlease send your days for ${wInfo.label}: ${names}.\n${url}\nThanks, Hans`;
+    }
+    if (useEn) {
+      return `📅 *Reminder: Availability ${wInfo.label} (${wInfo.dateRange})*\n\nHi team! Please submit your availability: ${names}.\n👉 ${url}\n\nThanks!\nHans`;
     }
     return `📅 *Herinnering: Beschikbaarheid ${wInfo.label} (${wInfo.dateRange})*\n\nHallo team! We wachten nog op de beschikbaarheid van: ${names}.\n\nGeef je uren zo snel mogelijk door via de personeelsapp:\n👉 ${url}\n\nAlvast bedankt!\nHans`;
   };
@@ -216,7 +225,7 @@ export default function ManagerFollowUpModal({
   const buildPersonalConfirmMsg = (emp: Employee, empShifts: Shift[]) => {
     const firstName = (emp.name || '').split(' ')[0] || emp.name;
     const isKitchenEmp = getEmployeeDepartment(emp) === 'keuken';
-    const useEn = isKitchenEmp && lang === 'en';
+    const useEn = isKitchenEmp || lang === 'en';
     const wInfo = getLocalizedWeekLabel(selectedWeek, useEn ? 'en' : 'nl');
     const url = getPortalLinkForEmp(emp);
     const shiftLines = empShifts
@@ -232,18 +241,26 @@ export default function ManagerFollowUpModal({
       })
       .join('\n');
 
+    if (isKitchenEmp) {
+      return `Hi ${firstName},\nYour shifts for ${wInfo.label}:\n${shiftLines}\n\nPlease tap Confirm here:\n${url}\nThanks, Hans`;
+    }
     if (useEn) {
-      return `Hi ${firstName}! 👋\n\nYour shift(s) for ${wInfo.label} are online, could you mark them as "Seen" in the portal?\n\n${shiftLines}\n\n👉 ${url}\n\nThanks!\nHans`;
+      return `Hi ${firstName},\nYour shift(s) for ${wInfo.label}:\n${shiftLines}\n\nPlease tap Confirm here:\n${url}\nThanks, Hans`;
     }
     return `Dag ${firstName}! 👋\n\nJe shift(en) voor ${wInfo.label} staan online. Kan je ze nog even op "Gezien" zetten in de app?\n\n${shiftLines}\n\n👉 ${url}\n\nBedankt!\nHans`;
   };
 
   const buildGroupConfirmMsg = () => {
-    const wInfo = getLocalizedWeekLabel(selectedWeek, lang);
+    const isKitchenScope = effectiveDept === 'keuken';
+    const useEn = isKitchenScope || lang === 'en';
+    const wInfo = getLocalizedWeekLabel(selectedWeek, useEn ? 'en' : 'nl');
     const names = unconfirmedByEmployee.map(x => (x.employee.name || '').split(' ')[0]).join(', ');
     const url = getPortalLinkForEmp();
-    if (lang === 'en') {
-      return `✅ *Reminder: Confirm shifts for ${wInfo.label}*\n\nHi team! Could the following colleagues please mark their shifts as "Seen" in the staff portal: ${names}?\n\n👉 ${url}\n\nThanks!\nHans`;
+    if (isKitchenScope) {
+      return `Hi team,\nPlease confirm your shifts for ${wInfo.label}: ${names}.\nTap Confirm here:\n${url}\nThanks, Hans`;
+    }
+    if (useEn) {
+      return `Hi team,\nPlease confirm your shifts for ${wInfo.label}: ${names}.\nTap Confirm here:\n${url}\nThanks, Hans`;
     }
     return `✅ *Herinnering: Shiften bevestigen (${wInfo.label})*\n\nHallo team! Willen onderstaande collega's hun diensten voor ${wInfo.label} nog even bevestigen als "Gezien" in de app: ${names}?\n\n👉 ${url}\n\nAlvast bedankt!\nHans`;
   };
@@ -272,9 +289,12 @@ export default function ManagerFollowUpModal({
 
   const handlePostGroupAvailNotice = () => {
     if (!onPostNotice || missingAvailStaff.length === 0) return;
-    const wInfo = getLocalizedWeekLabel(availWeek, lang);
-    const title =
-      lang === 'en'
+    const isKitchenScope = effectiveDept === 'keuken';
+    const useEn = isKitchenScope || lang === 'en';
+    const wInfo = getLocalizedWeekLabel(availWeek, useEn ? 'en' : 'nl');
+    const title = isKitchenScope
+      ? `Send availability: ${wInfo.label}`
+      : useEn
         ? `📅 Reminder: Submit availability for ${wInfo.label}`
         : `📅 Herinnering: Beschikbaarheid doorgeven voor ${wInfo.label}`;
     const content = buildGroupAvailMsg().replace(/\*([^*]+)\*/g, '$1');

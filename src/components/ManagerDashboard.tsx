@@ -114,6 +114,7 @@ import StaffAvailabilityChart from './StaffAvailabilityChart';
 import WeeklyHoursDrawer from './WeeklyHoursDrawer';
 import ManagerActionStrip from './ManagerActionStrip';
 import ManagerAlertsPanel from './ManagerAlertsPanel';
+import { getShareableAppUrl } from '../utils/notificationUtils';
 import PrePublishCheckModal from './PrePublishCheckModal';
 import { stripOpenShiftPromoNote } from '../utils/openShiftNoteUtils';
 import {
@@ -1231,11 +1232,14 @@ export default function ManagerDashboard({
     if (!emp) return;
 
     const wNum = targetShift.weekNumber || selectedManagerWeek;
-    const dayInfo = getLocalizedDayDateInfo(wNum, targetShift.day, lang);
-    const dayName = getDayName(targetShift.day, lang);
     const shiftDept: Department = targetShift.department || emp.department || 'zaal';
-    const deptLabel = getDeptLabel(shiftDept, lang);
-    const dispRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, lang, shiftDept);
+    const isKitchenTarget = shiftDept === 'keuken' || emp.department === 'keuken';
+    const msgLang = isKitchenTarget ? 'en' : lang;
+    const dayInfo = getLocalizedDayDateInfo(wNum, targetShift.day, msgLang);
+    const dayName = getDayName(targetShift.day, msgLang);
+    const deptLabel = getDeptLabel(shiftDept, msgLang);
+    const dispRange = formatShiftRangeDisplay(targetShift.startTime, targetShift.endTime, msgLang, shiftDept);
+    const firstName = (emp.name || '').split(' ')[0] || emp.name;
 
     // 1. Update de shift met timestamp van herinnering
     const updatedShift: Shift = {
@@ -1249,19 +1253,23 @@ export default function ManagerDashboard({
     }
 
     // 2. Plaats een officiële shift-herinnering notificatie / prikbordbericht
-    const noticeTitle = isEn
-      ? `🔔 Shift reminder: ${dayName} ${dayInfo.shortDate} (${dispRange})`
-      : `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${dispRange})`;
-    const noticeContent = isEn
-      ? `Hi ${emp.name}, this is a friendly reminder from manager Hans for your scheduled shift in ${deptLabel} on ${dayName} (${dayInfo.shortDate}) — ${dispRange}. Please review your shift and confirm your attendance in the staff portal. Good luck!`
-      : `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) — ${dispRange}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
+    const noticeTitle = isKitchenTarget
+      ? `Confirm shift: ${dayName} ${dayInfo.shortDate} (${dispRange})`
+      : isEn
+        ? `🔔 Shift reminder: ${dayName} ${dayInfo.shortDate} (${dispRange})`
+        : `🔔 Shift-herinnering: ${dayName} ${dayInfo.shortDate} (${dispRange})`;
+    const noticeContent = isKitchenTarget
+      ? `Hi ${firstName}, you work on ${dayName} ${dayInfo.shortDate} (${dispRange}). Please tap Confirm.`
+      : isEn
+        ? `Hi ${firstName}, you work on ${dayName} ${dayInfo.shortDate} (${dispRange}). Please confirm in the app.`
+        : `Beste ${emp.name}, dit is een vriendelijke herinnering vanuit beheerder Hans voor je geplande dienst in de ${deptLabel} op ${dayName} (${dayInfo.shortDate}) — ${dispRange}. Gelieve ter voorbereiding op de werkdag je shift te controleren en je aanwezigheid te bevestigen in het medewerkersportaal. Veel succes!`;
 
     onAddNotice({
       title: noticeTitle,
       content: noticeContent,
       category: 'planning',
       department: shiftDept,
-      author: isEn ? 'Manager Hans' : 'Beheerder Hans',
+      author: isKitchenTarget || isEn ? 'Hans' : 'Beheerder Hans',
       targetEmployeeId: emp.id,
       shiftId: targetShift.id
     });
@@ -1271,10 +1279,14 @@ export default function ManagerDashboard({
     if (emp.phone) {
       const raw = emp.phone.replace(/[^0-9]/g, '');
       const intlPhone = (raw.startsWith('0') && raw.length === 10) ? '32' + raw.substring(1) : raw;
+      const basePortalUrl = getShareableAppUrl().replace(/\/$/, '').split('?')[0];
+      const kitchenPortalUrl = `${basePortalUrl}/?app=keuken&lang=en`;
       const waText = encodeURIComponent(
-        isEn
-          ? `Hi ${emp.name}! 👋\n\nReminder from In De Molen for your shift:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispRange} (${deptLabel})\n\nPlease confirm your attendance in the portal. See you soon!`
-          : `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispRange} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
+        isKitchenTarget
+          ? `Hi ${firstName},\nYou work on ${dayName} ${dayInfo.shortDate} (${dispRange}).\nPlease tap Confirm here:\n${kitchenPortalUrl}\nThanks, Hans`
+          : isEn
+            ? `Hi ${firstName}!\nYou work on ${dayName} ${dayInfo.shortDate} (${dispRange}).\nPlease confirm in the app:\n${basePortalUrl}\nThanks, Hans`
+            : `Hallo ${emp.name}! 👋\n\nDit is een herinnering vanuit In De Molen voor je dienst:\n📅 ${dayName} ${dayInfo.shortDate}\n⏰ ${dispRange} (${deptLabel})\n\nGelieve je aanwezigheid tijdig te bevestigen in het portaal. Tot dan!`
       );
       waUrl = `https://wa.me/${intlPhone}?text=${waText}`;
     }
@@ -10758,6 +10770,7 @@ export default function ManagerDashboard({
         initialWeek={sendTargetWeek || selectedManagerWeek}
         shifts={scopedShifts}
         employees={isKitchenMode ? scopedEmployees : employees}
+        isKitchenMode={isKitchenMode || planningActiveDept === 'keuken'}
         onShareWhatsAppSchedule={(week) => {
           if (onShareWhatsAppSchedule) {
             onShareWhatsAppSchedule(week);

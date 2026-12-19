@@ -20,7 +20,7 @@ import {
   generateAutomatedReminderText,
   PushNotificationStatus 
 } from '../utils/shiftAlarmUtils';
-import { formatShiftRangeDisplay } from '../utils/i18n';
+import { AppLanguage, formatShiftRangeDisplay } from '../utils/i18n';
 
 export interface StaffShiftAlarmModalProps {
   isOpen: boolean;
@@ -28,6 +28,7 @@ export interface StaffShiftAlarmModalProps {
   employee: Employee;
   alerts?: Shift24HourAlert[];
   unconfirmedAlerts?: Shift24HourAlert[];
+  lang?: AppLanguage;
   onAcknowledgeShift: (shiftId: string) => void;
   onAcknowledgeAllShifts?: (shiftIds: string[]) => void;
 }
@@ -38,11 +39,16 @@ export default function StaffShiftAlarmModal({
   employee,
   alerts,
   unconfirmedAlerts,
+  lang = 'nl',
   onAcknowledgeShift,
   onAcknowledgeAllShifts
 }: StaffShiftAlarmModalProps) {
   const [copied, setCopied] = useState(false);
   const [notifStatus, setNotifStatus] = useState<PushNotificationStatus>(() => getPushNotificationPermission());
+
+  const isKitchenEmp = employee.department === 'keuken';
+  const useEn = isKitchenEmp || lang === 'en';
+  const firstName = (employee.name || '').split(' ')[0] || employee.name;
 
   // Close on Escape key press
   useEffect(() => {
@@ -68,7 +74,7 @@ export default function StaffShiftAlarmModal({
   };
 
   const handleCopyReminder = () => {
-    const text = generateAutomatedReminderText(employee, displayAlerts);
+    const text = generateAutomatedReminderText(employee, displayAlerts, useEn ? 'en' : 'nl');
     navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 3000);
@@ -100,7 +106,6 @@ export default function StaffShiftAlarmModal({
             ? 'bg-gradient-to-r from-red-600 via-rose-600 to-amber-600'
             : 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600'
         }`}>
-          {/* Decorative glowing background blobs */}
           <div className="absolute -top-10 -right-10 w-40 h-40 bg-white/15 rounded-full blur-xl pointer-events-none" />
           <div className="absolute -bottom-10 -left-10 w-40 h-40 bg-black/15 rounded-full blur-xl pointer-events-none" />
 
@@ -115,17 +120,33 @@ export default function StaffShiftAlarmModal({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="bg-white text-slate-900 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full shadow-xs">
-                    {pendingAlerts.length > 0 ? '🚨 Dienst < 24 Uur • Bevestiging Vereist' : '⏰ Dienst Herinnering • < 24 Uur'}
+                    {useEn
+                      ? pendingAlerts.length > 0
+                        ? 'Please confirm'
+                        : 'Shift reminder'
+                      : pendingAlerts.length > 0
+                        ? '🚨 Dienst < 24 Uur • Bevestiging Vereist'
+                        : '⏰ Dienst Herinnering • < 24 Uur'}
                   </span>
                 </div>
                 <h2 
                   id="reminder-modal-title"
                   className="text-lg sm:text-xl font-black text-white tracking-tight mt-1"
                 >
-                  {pendingAlerts.length > 0 ? 'Dienstherinnering: Nog te Bevestigen' : 'Je Dienst Begint Binnen 24 Uur!'}
+                  {useEn
+                    ? pendingAlerts.length > 0
+                      ? 'Confirm your shift'
+                      : 'Your shift starts soon'
+                    : pendingAlerts.length > 0
+                      ? 'Dienstherinnering: Nog te Bevestigen'
+                      : 'Je Dienst Begint Binnen 24 Uur!'}
                 </h2>
                 <p className="text-white/90 text-xs mt-0.5 font-medium">
-                  Beste <strong>{employee.name}</strong>, {pendingAlerts.length > 0 ? 'bevestig je shift a.u.b. op "Gezien".' : 'hier is je dienstoverzicht ter voorbereiding.'}
+                  {useEn ? (
+                    <>Hi <strong>{firstName}</strong>, {pendingAlerts.length > 0 ? 'please tap Confirm below.' : 'your shift is confirmed.'}</>
+                  ) : (
+                    <>Beste <strong>{employee.name}</strong>, {pendingAlerts.length > 0 ? 'bevestig je shift a.u.b. op "Gezien".' : 'hier is je dienstoverzicht ter voorbereiding.'}</>
+                  )}
                 </p>
               </div>
             </div>
@@ -134,7 +155,7 @@ export default function StaffShiftAlarmModal({
               type="button"
               onClick={onClose}
               className="text-white/80 hover:text-white p-1.5 rounded-full hover:bg-white/20 transition cursor-pointer shrink-0"
-              title="Sluiten"
+              title={useEn ? 'Close' : 'Sluiten'}
             >
               <X size={20} />
             </button>
@@ -144,32 +165,42 @@ export default function StaffShiftAlarmModal({
         {/* Modal Body */}
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
           {/* Automated Message Box */}
-          <div className="bg-gradient-to-br from-amber-50 to-orange-50 border-2 border-amber-200 rounded-2xl p-4 text-xs text-amber-950 space-y-2">
-            <div className="flex items-center gap-2 font-black text-amber-900 uppercase tracking-tight text-[11px]">
-              <AlertTriangle size={15} className="text-amber-600 shrink-0" />
-              <span>Automatische Dienstherinnering Café In De Molen</span>
+          {!isKitchenEmp && (
+            <div className="bg-gradient-to-br from-amber-50 to-orange-50 border-2 border-amber-200 rounded-2xl p-4 text-xs text-amber-950 space-y-2">
+              <div className="flex items-center gap-2 font-black text-amber-900 uppercase tracking-tight text-[11px]">
+                <AlertTriangle size={15} className="text-amber-600 shrink-0" />
+                <span>{useEn ? 'Shift Reminder — In De Molen' : 'Automatische Dienstherinnering Café In De Molen'}</span>
+              </div>
+              <p className="leading-relaxed text-slate-700">
+                {useEn ? (
+                  pendingAlerts.length > 0
+                    ? <>You have <strong>{pendingAlerts.length}</strong> shift(s) starting within 24h. Please tap Confirm below.</>
+                    : <>All your upcoming shifts are confirmed. See you on time!</>
+                ) : (
+                  <>
+                    Je staat ingepland voor <strong className="text-slate-900">{displayAlerts.length} {displayAlerts.length === 1 ? 'dienst' : 'diensten'}</strong> binnen de komende 24 uur.
+                    {pendingAlerts.length > 0 ? (
+                      <span> Er staat nog <strong>{pendingAlerts.length} dienst niet op 'Gezien'</strong>. Bevestig hieronder zodat het beheer weet dat je paraat staat!</span>
+                    ) : (
+                      <span> Al je diensten zijn reeds bevestigd. Zorg dat je op tijd aanwezig bent in gepaste kledij!</span>
+                    )}
+                  </>
+                )}
+              </p>
             </div>
-            <p className="leading-relaxed text-slate-700">
-              Je staat ingepland voor <strong className="text-slate-900">{displayAlerts.length} {displayAlerts.length === 1 ? 'dienst' : 'diensten'}</strong> binnen de komende 24 uur.
-              {pendingAlerts.length > 0 ? (
-                <span> Er staat nog <strong>{pendingAlerts.length} dienst niet op 'Gezien'</strong>. Bevestig hieronder zodat het beheer weet dat je paraat staat!</span>
-              ) : (
-                <span> Al je diensten zijn reeds bevestigd. Zorg dat je op tijd aanwezig bent in gepaste kledij!</span>
-              )}
-            </p>
-          </div>
+          )}
 
           {/* List of shifts */}
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
-              <span>Ingeplande Diensten Binnen 24u ({displayAlerts.length})</span>
+              <span>{useEn ? `Your Shifts (${displayAlerts.length})` : `Ingeplande Diensten Binnen 24u (${displayAlerts.length})`}</span>
               {pendingAlerts.length > 1 && (
                 <button
                   type="button"
                   onClick={handleAcknowledgeAll}
                   className="text-orange-600 hover:text-orange-700 font-black normal-case text-xs underline cursor-pointer"
                 >
-                  Alles in één keer bevestigen ✓
+                  {useEn ? 'Confirm all ✓' : 'Alles in één keer bevestigen ✓'}
                 </button>
               )}
             </div>
@@ -194,23 +225,25 @@ export default function StaffShiftAlarmModal({
                           ? 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse'
                           : 'bg-red-100 text-red-800 border-red-200'
                       }`}>
-                        {isOngoing ? '🚨 Nu bezig' : `⏰ ${timeRemainingText}`}
+                        {isOngoing ? (useEn ? 'Active now' : '🚨 Nu bezig') : `⏰ ${timeRemainingText}`}
                       </span>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                         (shift.department || employee.department) === 'keuken'
                           ? 'bg-orange-100 text-orange-800 border border-orange-200'
                           : 'bg-blue-100 text-blue-800 border border-blue-200'
                       }`}>
-                        {(shift.department || employee.department) === 'keuken' ? '🍳 Keuken' : '🍽️ Zaal'}
+                        {(shift.department || employee.department) === 'keuken'
+                          ? (useEn ? '🍳 Kitchen' : '🍳 Keuken')
+                          : (useEn ? '🍽️ Floor' : '🍽️ Zaal')}
                       </span>
                     </div>
 
                     <div className="text-xs text-slate-500 font-semibold mt-1">
                       {formattedDate} •{' '}
                       <strong className="text-slate-800">
-                        {formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || employee.department || 'zaal')}
+                        {formatShiftRangeDisplay(shift.startTime, shift.endTime, useEn ? 'en' : 'nl', shift.department || employee.department || 'zaal')}
                       </strong>
-                      {totalHours > 0 ? ` (${totalHours} uur)` : ''}
+                      {totalHours > 0 ? ` (${totalHours}${useEn ? 'h' : ' uur'})` : ''}
                     </div>
 
                     {shift.notes && (
@@ -224,7 +257,7 @@ export default function StaffShiftAlarmModal({
                   {shift.acknowledged ? (
                     <div className="px-4 py-2.5 bg-emerald-50 text-emerald-900 border border-emerald-300 font-black text-xs uppercase tracking-tight rounded-xl flex items-center justify-center gap-1.5 shrink-0">
                       <CheckCircle2 size={16} className="text-emerald-600" />
-                      <span>✓ Reeds Bevestigd ("Gezien")</span>
+                      <span>{useEn ? 'Confirmed ✓' : '✓ Reeds Bevestigd ("Gezien")'}</span>
                     </div>
                   ) : (
                     <button
@@ -236,7 +269,7 @@ export default function StaffShiftAlarmModal({
                       className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 active:scale-95 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-2 shrink-0 duration-100"
                     >
                       <Check size={16} className="stroke-[3]" />
-                      <span>Dienst Bevestigen ("Gezien")</span>
+                      <span>{useEn ? 'Confirm' : 'Dienst Bevestigen ("Gezien")'}</span>
                     </button>
                   )}
                 </div>
@@ -245,19 +278,22 @@ export default function StaffShiftAlarmModal({
           </div>
 
           {/* Push-Notification & Audio Bar */}
+          {!isKitchenEmp && (
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
               <Bell size={16} className="text-slate-500 shrink-0" />
               <div>
-                <span className="font-bold text-slate-800 block">Push-Notificaties op dit toestel:</span>
+                <span className="font-bold text-slate-800 block">
+                  {useEn ? 'Notifications on this device:' : 'Push-Notificaties op dit toestel:'}
+                </span>
                 <span className="text-[11px] text-slate-500">
                   {notifStatus === 'granted' 
-                    ? '✅ Actief (je ontvangt meldingen voor diensten < 24u)' 
+                    ? (useEn ? '✅ Active' : '✅ Actief (je ontvangt meldingen voor diensten < 24u)')
                     : notifStatus === 'denied'
-                    ? '❌ Geweigerd in je browser instellingen'
+                    ? (useEn ? '❌ Blocked in browser settings' : '❌ Geweigerd in je browser instellingen')
                     : notifStatus === 'unsupported'
-                    ? '⚠️ Niet ondersteund in deze browser'
-                    : 'ℹ️ Nog niet ingeschakeld'}
+                    ? (useEn ? '⚠️ Not supported' : '⚠️ Niet ondersteund in deze browser')
+                    : (useEn ? 'Not enabled yet' : 'ℹ️ Nog niet ingeschakeld')}
                 </span>
               </div>
             </div>
@@ -270,43 +306,48 @@ export default function StaffShiftAlarmModal({
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition cursor-pointer flex items-center gap-1 active:scale-95"
                 >
                   <BellRing size={12} />
-                  <span>Inschakelen</span>
+                  <span>{useEn ? 'Enable' : 'Inschakelen'}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => playAlertChime()}
                 className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold rounded-xl text-xs transition cursor-pointer flex items-center gap-1"
-                title="Test het audiosignaal"
+                title={useEn ? 'Test sound' : 'Test het audiosignaal'}
               >
                 <Volume2 size={12} className="text-slate-500" />
-                <span>Test Geluid</span>
+                <span>{useEn ? 'Test Sound' : 'Test Geluid'}</span>
               </button>
             </div>
           </div>
+          )}
         </div>
 
         {/* Modal Footer */}
         <div className="bg-slate-50 p-4 sm:p-5 border-t border-slate-200 flex flex-col-reverse sm:flex-row items-center justify-between gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={handleCopyReminder}
-            className="w-full sm:w-auto px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
-            title="Kopieer de herinneringstekst naar klembord"
-          >
-            {copied ? <CheckCircle2 size={14} className="text-emerald-600" /> : <Copy size={14} />}
-            <span>{copied ? 'Gekopieerd!' : 'Kopieer Herinneringstekst'}</span>
-          </button>
+          {!isKitchenEmp ? (
+            <button
+              type="button"
+              onClick={handleCopyReminder}
+              className="w-full sm:w-auto px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-bold rounded-xl text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+              title={useEn ? 'Copy reminder text' : 'Kopieer de herinneringstekst naar klembord'}
+            >
+              {copied ? <CheckCircle2 size={14} className="text-emerald-600" /> : <Copy size={14} />}
+              <span>{copied ? (useEn ? 'Copied!' : 'Gekopieerd!') : (useEn ? 'Copy Text' : 'Kopieer Herinneringstekst')}</span>
+            </button>
+          ) : (
+            <div />
+          )}
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            {unconfirmedAlerts.length > 1 && (
+            {pendingAlerts.length > 1 && (
               <button
                 type="button"
                 onClick={handleAcknowledgeAll}
                 className="flex-1 sm:flex-none px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-sm transition cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <CheckCheck size={15} className="stroke-[3]" />
-                <span>Alles Bevestigen</span>
+                <span>{useEn ? 'Confirm All' : 'Alles Bevestigen'}</span>
               </button>
             )}
 
@@ -315,7 +356,7 @@ export default function StaffShiftAlarmModal({
               onClick={onClose}
               className="flex-1 sm:flex-none px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs uppercase tracking-tight rounded-xl transition cursor-pointer active:scale-95"
             >
-              Begrepen / Sluiten
+              {useEn ? 'Close' : 'Begrepen / Sluiten'}
             </button>
           </div>
         </div>

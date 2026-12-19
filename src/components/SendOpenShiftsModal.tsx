@@ -86,8 +86,9 @@ export default function SendOpenShiftsModal({
   // Sync defaults whenever the modal opens
   useEffect(() => {
     if (!isOpen) return;
-    setDeptFilter(isKitchenMode ? 'keuken' : initialDepartment);
-    setMsgLang(lang);
+    const nextDept = isKitchenMode ? 'keuken' : initialDepartment;
+    setDeptFilter(nextDept);
+    setMsgLang(nextDept === 'keuken' ? 'en' : lang);
     setExcludedShiftIds(new Set());
     setCustomMessage(null);
     setNoticePostedMsg(null);

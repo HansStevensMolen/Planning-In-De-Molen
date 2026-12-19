@@ -109,17 +109,19 @@ export function generateScheduleUpdateWhatsAppText(params: {
 }): string {
   const { weekNumber, shiftsCount, shifts, employees, department, appUrl, notes, lang = 'nl' } = params;
   const meta = getWeekMeta(weekNumber);
-  const effectiveAppUrl = appUrl || getShareableAppUrl();
+  const isKitchenDept = department === 'keuken';
+  const rawBaseUrl = (appUrl || getShareableAppUrl()).replace(/\/$/, '').split('?')[0];
+  const effectiveAppUrl = isKitchenDept
+    ? `${rawBaseUrl}/?app=keuken&lang=en`
+    : (appUrl || getShareableAppUrl());
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
 
-  if (lang === 'en') {
-    const deptTitle = department === 'keuken' ? '🍳 KITCHEN' : department === 'zaal' ? '🍽️ FRONT OF HOUSE' : 'SCHEDULE';
-    let msg = `📋 *SCHEDULE WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n`;
-    msg += `══════════════════════════\n\n`;
-    msg += `Hi team! 👋\n\n`;
-    msg += `Here is the work schedule for *Week ${weekNumber}*${dateRangeStr}.\n\n`;
+  if (isKitchenDept || lang === 'en') {
+    const deptTitle = department === 'keuken' ? '🍳 KITCHEN' : department === 'zaal' ? '🍽️ FLOOR' : 'SCHEDULE';
+    let msg = `📋 *SCHEDULE WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n\n`;
+    msg += `Hi team,\nHere is the schedule for Week ${weekNumber}${dateRangeStr}.\n\n`;
     if (notes) {
-      msg += `ℹ️ *Notes:* ${notes}\n\n`;
+      msg += `Note: ${notes}\n\n`;
     }
     if (shifts && shifts.length > 0 && employees && employees.length > 0) {
       const DAYS_EN = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -140,35 +142,28 @@ export function generateScheduleUpdateWhatsAppText(params: {
             return parseInt(timeA, 10) - parseInt(timeB, 10);
           });
         const dateInfo = getDayDateInfo(weekNumber, dayIndex);
-        msg += `📅 *${dayName.toUpperCase()} (${dateInfo.shortDate})*\n`;
+        msg += `📅 *${dayName} (${dateInfo.shortDate})*\n`;
         if (dayShifts.length === 0) {
-          msg += `  _No shifts scheduled_\n\n`;
+          msg += `  _No shifts_\n\n`;
         } else {
           dayShifts.forEach(s => {
             const emp = employees.find(e => e.id === s.employeeId);
-            const name = emp ? emp.name : 'Staff member';
-            const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
+            const name = emp ? emp.name : 'Staff';
             const deptKey = (s.department || emp?.department || 'zaal') as Department;
-            const deptLabel = deptKey === 'keuken' ? '🍳 Kitchen' : '🍽️ Floor';
             const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, 'en', deptKey);
-            msg += `  • ${name}${roleBadge}: ${timeRange} (${deptLabel})${s.notes ? ` [${s.notes}]` : ''}\n`;
+            msg += `  • ${name}: ${timeRange}${s.notes ? ` [${s.notes}]` : ''}\n`;
           });
           msg += `\n`;
         }
       });
-      msg += `📊 *Total:* ${filteredShifts.length} shift(s)\n\n`;
     } else if (shiftsCount && shiftsCount > 0) {
-      msg += `📊 *Scheduled shifts:* ${shiftsCount}\n\n`;
+      msg += `Shifts: ${shiftsCount}\n\n`;
     }
-    msg += `📱 *View your hours & confirm your shifts in the staff portal:*\n`;
-    msg += `👉 ${effectiveAppUrl}\n\n`;
-    msg += `⚠️ _Please review your shifts ASAP and mark them as 'Seen' in the app._\n`;
-    msg += `Questions or want to swap a shift? Use the swap board in the portal!\n\n`;
-    msg += `See you soon! 🍻\nBest,\nHans`;
+    msg += `Please open the app and tap Confirm:\n${effectiveAppUrl}\n\nThanks,\nHans`;
     return msg;
   }
 
-  const deptTitle = department === 'keuken' ? '🍳 KEUKEN' : department === 'zaal' ? '🍽️ ZAAL' : 'PLANNING';
+  const deptTitle = department === 'zaal' ? '🍽️ ZAAL' : 'PLANNING';
 
   let msg = `📋 *ROOSTER WEEK ${weekNumber}${dateRangeStr} — ${deptTitle}*\n`;
   msg += `══════════════════════════\n\n`;

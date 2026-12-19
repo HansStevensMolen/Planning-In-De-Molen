@@ -53,23 +53,21 @@ export function canViewZaalSection(
 
 /**
  * Whether an employee may view the Keuken planning (kitchen schedule).
- * Allowed for:
+ * Strictly allowed ONLY for:
  * - Managers ('beheerder')
  * - Kitchen staff (department === 'keuken')
- * - Permanent Zaal staff (department === 'zaal' && statuut === 'Vast')
+ * Zaal staff may NEVER view the kitchen planning.
  */
 export function canViewKitchenPlanning(
   employee?: Pick<Employee, 'department' | 'statuut' | 'role'> | null
 ): boolean {
   if (!employee) return false;
   if (isManagerRole(employee)) return true;
-  if (getEmployeeDepartment(employee) === 'keuken') return true;
-  return isPermanentZaalEmployee(employee);
+  return getEmployeeDepartment(employee) === 'keuken';
 }
 
 /**
- * Whether an employee may actively work/claim shifts inside the Kitchen section
- * (false for Permanent Zaal staff, who have read-only access to the kitchen schedule).
+ * Whether an employee may actively work/claim shifts inside the Kitchen section.
  */
 export function canInteractWithKitchenSection(
   employee?: Pick<Employee, 'department' | 'role'> | null
@@ -115,18 +113,13 @@ export function isEmployeeAllowedInPortalMode(
 /**
  * Returns the forced portal mode for a logged-in non-manager staff member if they are
  * currently in a portal mode they are not allowed to access.
+ * - Kitchen staff -> always 'keuken'
+ * - Zaal staff -> always 'zaal'
  */
 export function getEnforcedAppModeForStaff(
   employee: Pick<Employee, 'department' | 'statuut' | 'role'> | null | undefined,
   currentMode: AppMode
 ): AppMode {
   if (!employee || isManagerRole(employee)) return currentMode;
-  const dept = getEmployeeDepartment(employee);
-  if (dept === 'keuken') {
-    return 'keuken';
-  }
-  if (currentMode === 'keuken' && !isPermanentZaalEmployee(employee)) {
-    return 'zaal';
-  }
-  return currentMode;
+  return getEmployeeDepartment(employee) === 'keuken' ? 'keuken' : 'zaal';
 }

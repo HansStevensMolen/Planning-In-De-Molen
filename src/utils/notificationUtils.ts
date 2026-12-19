@@ -343,7 +343,10 @@ export function generateWhatsAppMessageText(
   appUrl?: string,
   lang: AppLanguage = 'nl'
 ): string {
-  const isEn = lang === 'en';
+  const isKitchenEmp = employee.department === 'keuken';
+  const effectiveLang: AppLanguage = isKitchenEmp ? 'en' : lang;
+  const isEn = effectiveLang === 'en';
+  const firstName = (employee.name || '').split(' ')[0] || employee.name;
   const empShifts = shifts
     .filter(s => s.employeeId === employee.id && s.status === 'published')
     .sort((a, b) => {
@@ -352,13 +355,33 @@ export function generateWhatsAppMessageText(
       if (dayA !== dayB) return dayA - dayB;
       return parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime);
     });
-  const dept = getDeptLabel((employee.department || 'zaal') as Department, lang, false);
-  const effectiveAppUrl = appUrl || getShareableAppUrl();
+  const dept = getDeptLabel((employee.department || 'zaal') as Department, effectiveLang, false);
+  const rawBaseUrl = (appUrl || getShareableAppUrl()).replace(/\/$/, '').split('?')[0];
+  const effectiveAppUrl = isKitchenEmp
+    ? `${rawBaseUrl}/?app=keuken&lang=en`
+    : (appUrl || getShareableAppUrl());
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
   const weekLabel = isSpecialDaysWeek(weekNumber)
     ? (isEn ? 'Special Days' : 'Speciale dagen')
     : `Week ${weekNumber}`;
+
+  if (isKitchenEmp) {
+    let msg = `Hi ${firstName},\nYour shifts for ${weekLabel}${dateRangeStr}:\n\n`;
+    if (empShifts.length === 0) {
+      msg += `No shifts this week.\n\n`;
+    } else {
+      empShifts.forEach(s => {
+        const dayIdx = Number(s.day);
+        const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, 'en');
+        const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, 'en', 'keuken');
+        msg += `• ${dateInfo.dayNameShort} ${dateInfo.shortDate}: ${timeRange}${s.notes ? ` (${s.notes})` : ''}\n`;
+      });
+      msg += `\n`;
+    }
+    msg += `Please open the app and tap Confirm:\n${effectiveAppUrl}\n\nThanks,\nHans`;
+    return msg;
+  }
 
   let message = isEn
     ? `*Hello ${employee.name}!*\n\nHere is your work schedule for *${weekLabel}*${dateRangeStr} (${dept}):\n\n`
@@ -371,12 +394,12 @@ export function generateWhatsAppMessageText(
   } else {
     empShifts.forEach(s => {
       const dayIdx = Number(s.day);
-      const dayName = getDayName(dayIdx, lang);
-      const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, lang);
+      const dayName = getDayName(dayIdx, effectiveLang);
+      const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, effectiveLang);
       const dayTitle = isSpecialDaysWeek(weekNumber) ? dateInfo.formattedWithDay : `${dayName} ${dateInfo.shortDate}`;
       const deptKey = (s.department || employee.department || 'zaal') as Department;
-      const shiftDept = getDeptLabel(deptKey, lang, true);
-      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
+      const shiftDept = getDeptLabel(deptKey, effectiveLang, true);
+      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, effectiveLang, deptKey);
       message += `• *${dayTitle}*: ${timeRange} (${shiftDept})${s.notes ? ` _[${s.notes}]_` : ''}\n`;
     });
     message += isEn
@@ -385,10 +408,7 @@ export function generateWhatsAppMessageText(
   }
 
   if (isEn) {
-    message += `Please review and confirm your shifts in the staff portal.\n\n`;
-    message += `📱 *Click here to open the app and confirm:*\n`;
-    message += `${effectiveAppUrl}\n\n`;
-    message += `Good luck and see you soon!\nRegards,\nHans`;
+    message += `Please open the app and tap Confirm:\n${effectiveAppUrl}\n\nThanks,\nHans`;
   } else {
     message += `Gelieve je shifts te bekijken en te bevestigen in het personeelsportaal.\n\n`;
     message += `📱 *Klik hier om de app te openen en te bevestigen:*\n`;
@@ -431,13 +451,18 @@ export function generateTeamWhatsAppSummary(
   appUrl?: string,
   lang: AppLanguage = 'nl'
 ): string {
-  const isEn = lang === 'en';
+  const isKitchenDept = department === 'keuken';
+  const effectiveLang: AppLanguage = isKitchenDept ? 'en' : lang;
+  const isEn = effectiveLang === 'en';
   const deptTitle = department === 'keuken'
-    ? (isEn ? '🍳 KITCHEN' : '🍳 KEUKEN')
+    ? '🍳 KITCHEN'
     : department === 'zaal'
       ? (isEn ? '🍽️ FRONT OF HOUSE' : '🍽️ ZAAL')
       : '🍻 TEAM';
-  const effectiveAppUrl = appUrl || getShareableAppUrl();
+  const rawBaseUrl = (appUrl || getShareableAppUrl()).replace(/\/$/, '').split('?')[0];
+  const effectiveAppUrl = isKitchenDept
+    ? `${rawBaseUrl}/?app=keuken&lang=en`
+    : (appUrl || getShareableAppUrl());
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
   
@@ -453,32 +478,36 @@ export function generateTeamWhatsAppSummary(
   });
 
   DAYS_OF_WEEK.forEach((_, dayIndex) => {
-    const dayName = getDayName(dayIndex, lang);
+    const dayName = getDayName(dayIndex, effectiveLang);
     const dayShifts = filteredShifts
       .filter(s => Number(s.day) === dayIndex)
       .sort((a, b) => parseStartTimeToMinutes(a.startTime) - parseStartTimeToMinutes(b.startTime));
-    const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIndex, lang);
+    const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIndex, effectiveLang);
     message += `📅 *${dayName.toUpperCase()} (${dateInfo.shortDate})*\n`;
     if (dayShifts.length === 0) {
-      message += isEn ? `  _No shifts scheduled_\n\n` : `  _Geen diensten gepland_\n\n`;
+      message += isEn ? `  _No shifts_\n\n` : `  _Geen diensten gepland_\n\n`;
     } else {
       dayShifts.forEach(s => {
         const emp = employees.find(e => e.id === s.employeeId);
         const name = emp ? emp.name : (isEn ? 'Staff' : 'Medewerker');
         const roleBadge = emp?.experience === 'Verantwoordelijke' ? ' ⭐' : '';
         const deptKey = (s.department || emp?.department || 'zaal') as Department;
-        const deptTag = getDeptLabel(deptKey, lang, false);
-        const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
-        message += `  • ${name}${roleBadge}: ${timeRange} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
+        const deptTag = getDeptLabel(deptKey, effectiveLang, false);
+        const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, effectiveLang, deptKey);
+        message += isKitchenDept
+          ? `  • ${name}: ${timeRange}${s.notes ? ` [${s.notes}]` : ''}\n`
+          : `  • ${name}${roleBadge}: ${timeRange} (${deptTag})${s.notes ? ` [${s.notes}]` : ''}\n`;
       });
       message += `\n`;
     }
   });
 
   message += `══════════════════════════\n`;
-  message += isEn
-    ? `⚠️ Please review and confirm your shifts as soon as possible:\n🔗 ${effectiveAppUrl}\n\nRegards,\nHans`
-    : `⚠️ Gelieve je diensten z.s.m. te bekijken en te bevestigen:\n🔗 ${effectiveAppUrl}\n\nGroeten,\nHans`;
+  message += isKitchenDept
+    ? `Please open the app and tap Confirm:\n${effectiveAppUrl}\n\nThanks,\nHans`
+    : isEn
+      ? `Please confirm your shifts here:\n${effectiveAppUrl}\n\nThanks,\nHans`
+      : `⚠️ Gelieve je diensten z.s.m. te bekijken en te bevestigen:\n🔗 ${effectiveAppUrl}\n\nGroeten,\nHans`;
 
   return message;
 }
@@ -495,7 +524,10 @@ export function generateMailtoUrl(
   appUrl?: string,
   lang: AppLanguage = 'nl'
 ): string {
-  const isEn = lang === 'en';
+  const isKitchenEmp = employee.department === 'keuken';
+  const effectiveLang: AppLanguage = isKitchenEmp ? 'en' : lang;
+  const isEn = effectiveLang === 'en';
+  const firstName = (employee.name || '').split(' ')[0] || employee.name;
   const empShifts = shifts
     .filter(s => s.employeeId === employee.id && s.status === 'published')
     .sort((a, b) => {
@@ -506,8 +538,31 @@ export function generateMailtoUrl(
     });
   const meta = getWeekMeta(weekNumber);
   const dateRangeStr = meta?.dateRange ? ` (${meta.dateRange})` : '';
-  const subject = encodeURIComponent(`${isEn ? 'Work Schedule' : 'Werkrooster'} Week ${weekNumber} — In De Molen`);
-  const dept = getDeptLabel((employee.department || 'zaal') as Department, lang, false);
+  const subject = encodeURIComponent(
+    isKitchenEmp
+      ? `Kitchen Schedule Week ${weekNumber} — In De Molen`
+      : `${isEn ? 'Work Schedule' : 'Werkrooster'} Week ${weekNumber} — In De Molen`
+  );
+  const dept = getDeptLabel((employee.department || 'zaal') as Department, effectiveLang, false);
+  const rawBaseUrl = (appUrl || getShareableAppUrl()).replace(/\/$/, '').split('?')[0];
+  const effectiveAppUrl = isKitchenEmp ? `${rawBaseUrl}/?app=keuken&lang=en` : appUrl;
+
+  if (isKitchenEmp) {
+    let body = `Hi ${firstName},\n\nYour shifts for Week ${weekNumber}${dateRangeStr}:\n\n`;
+    if (empShifts.length === 0) {
+      body += `No shifts this week.\n\n`;
+    } else {
+      empShifts.forEach(s => {
+        const dayIdx = Number(s.day);
+        const dateInfo = getLocalizedDayDateInfo(weekNumber, dayIdx, 'en');
+        const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, 'en', 'keuken');
+        body += `• ${dateInfo.dayNameShort} ${dateInfo.shortDate}: ${timeRange}${s.notes ? ' (' + s.notes + ')' : ''}\n`;
+      });
+      body += `\n`;
+    }
+    body += `Please open the app and tap Confirm:\n${effectiveAppUrl}\n\nThanks,\nHans`;
+    return `mailto:${employee.email || ''}?subject=${subject}&body=${encodeURIComponent(body)}`;
+  }
 
   let body = isEn
     ? `Hi ${employee.name},\n\nHere is your work schedule for Week ${weekNumber}${dateRangeStr} (Department: ${dept}):\n\n`
@@ -518,10 +573,10 @@ export function generateMailtoUrl(
   } else {
     empShifts.forEach(s => {
       const dayIdx = Number(s.day);
-      const dayName = getDayName(dayIdx, lang);
+      const dayName = getDayName(dayIdx, effectiveLang);
       const deptKey = (s.department || employee.department || 'zaal') as Department;
-      const shiftDept = getDeptLabel(deptKey, lang, false);
-      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, lang, deptKey);
+      const shiftDept = getDeptLabel(deptKey, effectiveLang, false);
+      const timeRange = formatShiftRangeDisplay(s.startTime, s.endTime, effectiveLang, deptKey);
       body += `• ${dayName}: ${timeRange} (${shiftDept})${s.notes ? ' [' + s.notes + ']' : ''}\n`;
     });
     body += isEn
@@ -530,12 +585,12 @@ export function generateMailtoUrl(
   }
 
   body += isEn
-    ? `Please confirm your shifts on time via the staff portal.\n`
+    ? `Please open the app and tap Confirm.\n`
     : `Gelieve je diensten tijdig te bevestigen via het personeelsportaal.\n`;
-  if (appUrl) {
-    body += `${isEn ? 'Portal URL' : 'Portaal URL'}: ${appUrl}\n\n`;
+  if (effectiveAppUrl) {
+    body += `${isEn ? 'Portal URL' : 'Portaal URL'}: ${effectiveAppUrl}\n\n`;
   }
-  body += isEn ? `Kind regards,\nHans` : `Met vriendelijke groeten,\nHans`;
+  body += isEn ? `Thanks,\nHans` : `Met vriendelijke groeten,\nHans`;
 
   return `mailto:${employee.email || ''}?subject=${subject}&body=${encodeURIComponent(body)}`;
 }

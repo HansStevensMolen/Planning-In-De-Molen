@@ -35,6 +35,7 @@ interface SendWeekScheduleModalProps {
   onPostNotice?: (title: string, content: string, category: 'planning' | 'wijziging' | 'algemeen') => void;
   onOpenPrintModal?: () => void;
   onOpenSendOpenShifts?: (weekNumber: number) => void;
+  isKitchenMode?: boolean;
 }
 
 export default function SendWeekScheduleModal({
@@ -49,7 +50,8 @@ export default function SendWeekScheduleModal({
   onPublishAllDrafts,
   onPostNotice,
   onOpenPrintModal,
-  onOpenSendOpenShifts
+  onOpenSendOpenShifts,
+  isKitchenMode = false
 }: SendWeekScheduleModalProps) {
   const [selectedWeek, setSelectedWeek] = useState<number>(initialWeek);
   const [sentNoticeToast, setSentNoticeToast] = useState<string | null>(null);
@@ -72,8 +74,12 @@ export default function SendWeekScheduleModal({
 
   const handleBroadcastNotice = () => {
     if (onPostNotice) {
-      const title = `📢 Planning Week ${selectedWeek} (${weekMeta.dateRange}) staat online!`;
-      const content = `Beste teamleden, de officiële diensten voor Week ${selectedWeek} (${weekMeta.dateRange}) zijn definitief gepubliceerd. Bekijk je ingeplande uren in het portaal en bevestig je diensten als 'Gezien'!\n\nGroeten,\nHans`;
+      const title = isKitchenMode
+        ? `Schedule Week ${selectedWeek} (${weekMeta.dateRange})`
+        : `📢 Planning Week ${selectedWeek} (${weekMeta.dateRange}) staat online!`;
+      const content = isKitchenMode
+        ? `Hi team,\nYour schedule for Week ${selectedWeek} is ready.\nPlease open the app and tap Confirm on your shifts.\n\nThanks,\nHans`
+        : `Beste teamleden, de officiële diensten voor Week ${selectedWeek} (${weekMeta.dateRange}) zijn definitief gepubliceerd. Bekijk je ingeplande uren in het portaal en bevestig je diensten als 'Gezien'!\n\nGroeten,\nHans`;
       onPostNotice(title, content, 'planning');
       setSentNoticeToast(`Notificatie voor Week ${selectedWeek} succesvol geplaatst op het prikbord en verzonden naar het personeel!`);
       setTimeout(() => setSentNoticeToast(null), 4000);

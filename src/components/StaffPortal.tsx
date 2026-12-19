@@ -655,37 +655,28 @@ export default function StaffPortal({
   // Open shifts pop-up modal state
   const [showOpenShiftsModal, setShowOpenShiftsModal] = useState<boolean>(false);
 
-  // Active Employee object & Strict Zaal / Keuken Access Control
+  // Active Employee object & Strict Zaal / Keuken Access Control (no cross-department visibility)
   const currentEmployee = employees.find(e => e.id === activeEmployeeId);
   const isEmployeeManager = isManagerRole(currentEmployee);
   const isKitchenStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'keuken' && !isEmployeeManager);
-  const isPermanentZaalStaff = isPermanentZaalEmployee(currentEmployee);
-  const isZaalOnlyStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'zaal' && !isPermanentZaalStaff && !isEmployeeManager);
+  const isZaalOnlyStaff = Boolean(currentEmployee && getEmployeeDepartment(currentEmployee) === 'zaal' && !isEmployeeManager);
   const canViewKitchen = canViewKitchenPlanning(currentEmployee);
   const canInteractKitchen = canInteractWithKitchenSection(currentEmployee);
   const isEffectiveKitchenPortal = isKitchenStaff || (isEmployeeManager && isKitchenMode);
-  const isReadOnlyKitchenView = isKitchenMode && isPermanentZaalStaff;
+  const isReadOnlyKitchenView = false;
 
   const availDepartment: Department = isEmployeeManager
     ? (isKitchenMode ? 'keuken' : 'zaal')
     : getEmployeeDepartment(currentEmployee);
   const isKitchenAvailMode = availDepartment === 'keuken';
 
-  // Enforce allowed activeSubTab per employee department & statuut
+  // Enforce allowed activeSubTab per employee department
   React.useEffect(() => {
     if (!currentEmployee) return;
     if (activeSubTab === 'keuken' && !canViewKitchen) {
       setActiveSubTab('rooster');
-    } else if (isReadOnlyKitchenView && activeSubTab !== 'keuken') {
-      setActiveSubTab('keuken');
     }
-  }, [currentEmployee?.id, activeSubTab, canViewKitchen, isReadOnlyKitchenView]);
-
-  React.useEffect(() => {
-    if (isPermanentZaalStaff && !isKitchenMode && activeSubTab === 'keuken') {
-      setActiveSubTab('rooster');
-    }
-  }, [isKitchenMode, isPermanentZaalStaff]);
+  }, [currentEmployee?.id, activeSubTab, canViewKitchen]);
 
   const [scheduleBackups, setScheduleBackups] = useState<ScheduleBackup[]>(() => {
     try {
@@ -745,10 +736,6 @@ export default function StaffPortal({
       setRosterDeptFilter('keuken');
       setNoticesDeptFilter('keuken');
       setColleagueDeptFilter('keuken');
-    } else if (isPermanentZaalStaff) {
-      setRosterDeptFilter(isKitchenMode ? 'keuken' : 'zaal');
-      setNoticesDeptFilter('all');
-      setColleagueDeptFilter('zaal');
     } else if (isZaalOnlyStaff) {
       setRosterDeptFilter('zaal');
       setNoticesDeptFilter('all');
@@ -758,7 +745,7 @@ export default function StaffPortal({
       setNoticesDeptFilter('all');
       setColleagueDeptFilter('all');
     }
-  }, [isKitchenMode, currentEmployee?.id, isEffectiveKitchenPortal, isPermanentZaalStaff, isZaalOnlyStaff]);
+  }, [isKitchenMode, currentEmployee?.id, isEffectiveKitchenPortal, isZaalOnlyStaff]);
 
   // Scoped notices for the logged-in portal (kitchen sees only kitchen notices; zaal excludes kitchen-only notices)
   const scopedPortalNotices = React.useMemo(() => {
@@ -1403,18 +1390,13 @@ export default function StaffPortal({
     } catch {}
   }, [upcomingShifts24h.length, currentEmployee?.id, availableOpenShifts.length]);
 
-  // All published shifts for the team view (strictly gated by department & permanent Zaal exception)
+  // All published shifts for the team view (strictly gated by department: Zaal <-> Keuken never cross)
   const teamRosterWeekShifts = shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedRosterWeek);
   const publishedTeamShifts = teamRosterWeekShifts.filter(s => {
     if (s.status !== 'published') return false;
     const dept = getShiftDepartment(s, employees);
     if (isEffectiveKitchenPortal) return dept === 'keuken';
-    if (isPermanentZaalStaff) {
-      return dept === (rosterDeptFilter === 'keuken' ? 'keuken' : 'zaal');
-    }
-    if (isZaalOnlyStaff) {
-      return dept === 'zaal';
-    }
+    if (isZaalOnlyStaff) return dept === 'zaal';
     if (rosterDeptFilter === 'all') return true;
     return dept === rosterDeptFilter;
   });
@@ -1497,7 +1479,11 @@ export default function StaffPortal({
   const handleAcknowledgeClick = (shiftId: string) => {
     onAcknowledgeShift(shiftId);
     playAlertChime();
-    setSuccessMsg(t('✅ Dienst succesvol gelezen & bevestigd ("Gezien")! De beheerder ziet nu een groen vinkje.', '✅ Shift confirmed as "Seen"! The manager now sees a green checkmark.'));
+    setSuccessMsg(
+      isEffectiveKitchenPortal
+        ? '✅ Shift confirmed! Thank you.'
+        : t('✅ Dienst succesvol gelezen & bevestigd ("Gezien")! De beheerder ziet nu een groen vinkje.', '✅ Shift confirmed! Thank you.')
+    );
     setTimeout(() => setSuccessMsg(null), 5000);
   };
 
@@ -1505,7 +1491,11 @@ export default function StaffPortal({
     const ids = shiftIds || unconfirmedShifts24h.map(u => u.shift.id);
     ids.forEach(id => onAcknowledgeShift(id));
     playAlertChime();
-    setSuccessMsg(t('🎉 Alle aankomende diensten binnen 24 uur zijn succesvol bevestigd als "Gezien"!', '🎉 All upcoming shifts within 24 hours have been confirmed as "Seen"!'));
+    setSuccessMsg(
+      isEffectiveKitchenPortal
+        ? '✅ All shifts confirmed! Thank you.'
+        : t('🎉 Alle aankomende diensten binnen 24 uur zijn succesvol bevestigd als "Gezien"!', '✅ All shifts confirmed! Thank you.')
+    );
     setShowReminderModal(false);
     setTimeout(() => setSuccessMsg(null), 5000);
   };
@@ -2866,7 +2856,7 @@ export default function StaffPortal({
             <div className="flex flex-wrap justify-between items-center gap-2 bg-orange-50/40 p-2.5 rounded-2xl border border-orange-100">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-slate-800 text-sm uppercase tracking-tight">
-                  {isEffectiveKitchenPortal || ((isEmployeeManager || isPermanentZaalStaff) && rosterDeptFilter === 'keuken')
+                  {isEffectiveKitchenPortal || (isEmployeeManager && rosterDeptFilter === 'keuken')
                     ? t('Keuken Planning', 'Kitchen Schedule')
                     : isZaalOnlyStaff || rosterDeptFilter === 'zaal'
                       ? t('Zaal Planning', 'Floor Schedule')
@@ -2886,7 +2876,7 @@ export default function StaffPortal({
                   </span>
                 ) : (
                   <div className="inline-flex items-center bg-white p-0.5 rounded-xl border border-orange-200 shadow-2xs" role="group" aria-label={t('Afdeling filter', 'Department filter')}>
-                    {(isEmployeeManager ? (['all', 'zaal', 'keuken'] as const) : (['zaal', 'keuken'] as const)).map((deptOpt) => {
+                    {(['all', 'zaal', 'keuken'] as const).map((deptOpt) => {
                       const active = rosterDeptFilter === deptOpt;
                       const label =
                         deptOpt === 'all'
@@ -2946,7 +2936,7 @@ export default function StaffPortal({
                 <button
                   type="button"
                   onClick={() => {
-                    const targetEmps = (isEffectiveKitchenPortal || ((isEmployeeManager || isPermanentZaalStaff) && rosterDeptFilter === 'keuken'))
+                    const targetEmps = (isEffectiveKitchenPortal || (isEmployeeManager && rosterDeptFilter === 'keuken'))
                       ? employees.filter(e => getEmployeeDepartment(e) === 'keuken')
                       : (isEmployeeManager && rosterDeptFilter === 'all')
                         ? employees
@@ -7012,6 +7002,7 @@ export default function StaffPortal({
           employee={currentEmployee}
           alerts={upcomingShifts24h}
           unconfirmedAlerts={unconfirmedShifts24h}
+          lang={lang}
           onAcknowledgeShift={handleAcknowledgeClick}
           onAcknowledgeAllShifts={handleAcknowledgeAllUnconfirmed}
         />
