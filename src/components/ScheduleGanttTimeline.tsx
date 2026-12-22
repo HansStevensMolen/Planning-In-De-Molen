@@ -53,6 +53,7 @@ import {
 } from '../utils/employeeAgeUtils';
 import { sortEmployeesByDayAvailability, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
+import { isShiftModifiedDuringWeek } from '../utils/midWeekChangeUtils';
 
 export interface ScheduleGanttTimelineProps {
   shifts: Shift[];
@@ -114,7 +115,7 @@ export default function ScheduleGanttTimeline({
   });
 
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<'all' | Department>('all');
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'published' | 'draft' | 'confirmed' | 'unconfirmed'>('all');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'published' | 'draft' | 'confirmed' | 'unconfirmed' | 'modified'>('all');
   const [selectedStatuutFilter, setSelectedStatuutFilter] = useState<'all' | EmployeeStatuut>('all');
   const [chartViewType, setChartViewType] = useState<'stacked' | 'area'>('stacked');
   const [hoveredShiftId, setHoveredShiftId] = useState<string | null>(null);
@@ -146,6 +147,7 @@ export default function ScheduleGanttTimeline({
       if (selectedStatusFilter === 'draft' && s.status !== 'draft') return false;
       if (selectedStatusFilter === 'confirmed' && (s.status !== 'published' || !s.acknowledged || s.isOpenShift || s.employeeId === 'open_shift')) return false;
       if (selectedStatusFilter === 'unconfirmed' && (s.status !== 'published' || Boolean(s.acknowledged) || s.isOpenShift || s.employeeId === 'open_shift')) return false;
+      if (selectedStatusFilter === 'modified' && !isShiftModifiedDuringWeek(s)) return false;
       if (selectedStatuutFilter !== 'all') {
         const emp = employees.find(e => e.id === s.employeeId);
         if (emp && emp.statuut !== selectedStatuutFilter) return false;
@@ -181,6 +183,7 @@ export default function ScheduleGanttTimeline({
         if (selectedStatusFilter === 'draft' && s.status !== 'draft') return false;
         if (selectedStatusFilter === 'confirmed' && (s.status !== 'published' || !s.acknowledged || s.isOpenShift || s.employeeId === 'open_shift')) return false;
         if (selectedStatusFilter === 'unconfirmed' && (s.status !== 'published' || Boolean(s.acknowledged) || s.isOpenShift || s.employeeId === 'open_shift')) return false;
+        if (selectedStatusFilter === 'modified' && !isShiftModifiedDuringWeek(s)) return false;
         return true;
       });
 
@@ -204,7 +207,9 @@ export default function ScheduleGanttTimeline({
           timeRange: formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', dept),
           isDraft: s.status === 'draft',
           isOpen,
-          acknowledged: Boolean(s.acknowledged)
+          acknowledged: Boolean(s.acknowledged),
+          isModifiedDuringWeek: isShiftModifiedDuringWeek(s),
+          modifiedSummary: s.modifiedDuringWeekSummary || ''
         };
       });
 
@@ -234,6 +239,7 @@ export default function ScheduleGanttTimeline({
     let hulpsluitCount = 0;
     let confirmedCount = 0;
     let unconfirmedCount = 0;
+    let modifiedDuringWeekCount = 0;
 
     hourlyStaffingData.forEach(d => {
       if (d.total > peakStaff) {
@@ -257,6 +263,9 @@ export default function ScheduleGanttTimeline({
         if (s.acknowledged) confirmedCount++;
         else unconfirmedCount++;
       }
+      if (isShiftModifiedDuringWeek(s)) {
+        modifiedDuringWeekCount++;
+      }
     });
 
     return {
@@ -267,7 +276,8 @@ export default function ScheduleGanttTimeline({
       sluitCount,
       hulpsluitCount,
       confirmedCount,
-      unconfirmedCount
+      unconfirmedCount,
+      modifiedDuringWeekCount
     };
   }, [hourlyStaffingData, filteredShifts]);
 
@@ -529,6 +539,7 @@ export default function ScheduleGanttTimeline({
             <option value="published">🟢 Gepubliceerd</option>
             <option value="confirmed">✅ Bevestigd</option>
             <option value="unconfirmed">⏳ Nog niet bevestigd</option>
+            <option value="modified">🔄 Gewijzigd tijdens week</option>
             <option value="draft">🟡 Concept / Ontwerp</option>
           </select>
 
@@ -608,6 +619,21 @@ export default function ScheduleGanttTimeline({
                 Bevestigd: {staffingStats.confirmedCount}/{staffingStats.confirmedCount + staffingStats.unconfirmedCount}
               </span>
             </div>
+          )}
+
+          {staffingStats.modifiedDuringWeekCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedStatusFilter(prev => prev === 'modified' ? 'all' : 'modified')}
+              className={`flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg border cursor-pointer transition ${
+                selectedStatusFilter === 'modified'
+                  ? 'bg-violet-700 text-white border-violet-800'
+                  : 'bg-violet-100 text-violet-950 border-violet-300 hover:bg-violet-200'
+              }`}
+              title="Klik om te filteren op shiften die tijdens de week gewijzigd werden"
+            >
+              <span>🔄 Gewijzigd: {staffingStats.modifiedDuringWeekCount}</span>
+            </button>
           )}
         </div>
       </div>
@@ -741,6 +767,10 @@ export default function ScheduleGanttTimeline({
               <span>Nog niet bevestigd</span>
             </span>
             <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded bg-violet-600" />
+              <span>Gewijzigd tijdens week</span>
+            </span>
+            <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded border border-dashed border-amber-500 bg-amber-50" />
               <span>Concept (Ontwerp)</span>
             </span>
@@ -844,6 +874,7 @@ export default function ScheduleGanttTimeline({
                     const leftPct = ((clampedStart - TIMELINE_START) / TOTAL_HOURS) * 100;
                     const widthPct = Math.max(4, (durationHours / TOTAL_HOURS) * 100);
                     const isKeuken = shift.department === 'keuken';
+                    const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
                     const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal');
                     const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek, shift.department || 'zaal') * 10) / 10;
 
@@ -859,11 +890,17 @@ export default function ScheduleGanttTimeline({
                           width: `${widthPct}%`,
                           zIndex: 10 + idx
                         }}
-                        className="absolute h-8 rounded-xl bg-white text-amber-950 border-2 border-dashed border-amber-500 hover:bg-amber-100 shadow-xs px-2 flex items-center justify-between gap-1 cursor-pointer select-none"
-                        title={`📢 Openstaande shift (${isKeuken ? 'Keuken' : 'Zaal'}): ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} — Klik om te bewerken of toe te wijzen`}
+                        className={`absolute h-8 rounded-xl border-2 border-dashed shadow-xs px-2 flex items-center justify-between gap-1 cursor-pointer select-none ${
+                          isMidWeekChanged
+                            ? 'bg-violet-100 text-violet-950 border-violet-600 hover:bg-violet-200'
+                            : 'bg-white text-amber-950 border-amber-500 hover:bg-amber-100'
+                        }`}
+                        title={`📢 Openstaande shift (${isKeuken ? 'Keuken' : 'Zaal'}): ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''}${isMidWeekChanged ? ` • 🔄 ${shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}` : ''} — Klik om te bewerken of toe te wijzen`}
                       >
                         <div className="flex items-center gap-1 min-w-0 overflow-hidden">
-                          <span className="text-[10px] font-black text-amber-700 shrink-0">📢</span>
+                          <span className={`text-[10px] font-black shrink-0 ${isMidWeekChanged ? 'text-violet-700' : 'text-amber-700'}`}>
+                            {isMidWeekChanged ? '🔄' : '📢'}
+                          </span>
                           <span className="text-[10.5px] font-black truncate leading-none">
                             {isKeuken ? 'Keuken' : 'Zaal'} · {shiftTimeText}
                           </span>
@@ -1035,6 +1072,7 @@ export default function ScheduleGanttTimeline({
 
                           const isDraft = shift.status === 'draft';
                           const isAcknowledged = Boolean(shift.acknowledged);
+                          const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
                           const isKeuken = (shift.department || emp.department) === 'keuken';
                           const endLower = (shift.endTime || '').toLowerCase();
                           const isSluit = !isKeuken && (endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit'));
@@ -1045,6 +1083,9 @@ export default function ScheduleGanttTimeline({
                             : isAcknowledged
                               ? '[✓ BEVESTIGD]'
                               : '[⏳ NOG NIET BEVESTIGD]';
+                          const midWeekTitleSuffix = isMidWeekChanged
+                            ? ` • 🔄 ${shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}`
+                            : '';
 
                           return (
                             <div
@@ -1058,12 +1099,16 @@ export default function ScheduleGanttTimeline({
                               }}
                               className={`absolute h-9 rounded-xl flex items-center justify-between px-2.5 transition-all shadow-xs cursor-pointer select-none group/bar ${
                                 isDraft
-                                  ? 'bg-amber-100/90 text-amber-950 border-2 border-dashed border-amber-400 hover:bg-amber-200'
+                                  ? isMidWeekChanged
+                                    ? 'bg-violet-100/95 text-violet-950 border-2 border-dashed border-violet-500 hover:bg-violet-200'
+                                    : 'bg-amber-100/90 text-amber-950 border-2 border-dashed border-amber-400 hover:bg-amber-200'
+                                  : isMidWeekChanged
+                                  ? `bg-gradient-to-r from-violet-600 to-purple-700 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : 'ring-1 ring-violet-300'}`
                                   : isKeuken
                                   ? `bg-gradient-to-r from-amber-500 to-amber-600 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : ''}`
                                   : `bg-gradient-to-r from-orange-500 to-orange-600 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : ''}`
                               }`}
-                              title={`${emp.name}: ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')} ${confirmStatusText}`}
+                              title={`${emp.name}: ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')} ${confirmStatusText}${midWeekTitleSuffix}`}
                             >
                               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                                 {!isDraft && (
@@ -1083,6 +1128,14 @@ export default function ScheduleGanttTimeline({
                                     </span>
                                   )
                                 )}
+                                {isMidWeekChanged && (
+                                  <span
+                                    className="inline-flex items-center justify-center px-1 h-4 rounded-full bg-violet-950/40 text-violet-100 text-[9px] font-black shrink-0 border border-violet-300/60"
+                                    title={shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}
+                                  >
+                                    🔄
+                                  </span>
+                                )}
                                 {isKeuken ? (
                                   <Utensils size={12} className="shrink-0 opacity-80" />
                                 ) : (
@@ -1094,6 +1147,11 @@ export default function ScheduleGanttTimeline({
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0 ml-1">
+                                {isMidWeekChanged && (
+                                  <span className="text-[8.5px] font-black bg-white/95 text-violet-900 border border-violet-300 px-1.5 py-0.2 rounded uppercase hidden lg:inline">
+                                    Gewijzigd
+                                  </span>
+                                )}
                                 {!isDraft && (
                                   <span
                                     className={`text-[8.5px] font-black px-1.5 py-0.2 rounded uppercase hidden md:inline ${
@@ -1178,7 +1236,12 @@ function CustomHourlyTooltip({ active, payload, label }: any) {
                     {s.acknowledged ? '✓' : '⏳'}
                   </span>
                 )}
-                <span className="truncate">{s.name}</span>
+                {s.isModifiedDuringWeek && (
+                  <span className="text-violet-300" title={s.modifiedSummary || 'Gewijzigd tijdens week'}>
+                    🔄
+                  </span>
+                )}
+                <span className={`truncate ${s.isModifiedDuringWeek ? 'text-violet-200' : ''}`}>{s.name}</span>
                 <span className="text-[9.5px] text-slate-400 font-normal shrink-0">({s.statuut} · {s.weeklyHours ?? 0}u/wk)</span>
               </span>
               <span className="text-[10px] text-slate-400 font-mono shrink-0">

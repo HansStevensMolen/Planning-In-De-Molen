@@ -4,6 +4,7 @@ import { Employee, Shift } from '../types';
 import { getDayDateInfo, CURRENT_WEEK_NUMBER, SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
 import { getSluitActualEndTime } from './employeeAgeUtils';
 import { AppLanguage, getDayName } from './i18n';
+import { isShiftModifiedDuringWeek } from './midWeekChangeUtils';
 
 const DAYS_FULL_NL = [
   'Maandag',
@@ -178,10 +179,12 @@ export interface InDeMolenDayGridData {
   activeColCount: number;
   activeColSpan: number;
   totalColumns: number;
+  hasMidWeekChanges: boolean;
   rows: {
     slotLabel: string;
     isSluit: boolean;
     cells: string[];
+    cellModified: boolean[];
   }[];
 }
 
@@ -269,20 +272,23 @@ export function buildInDeMolenDayGridData(
   const activeColSpan = Math.max(activeColCount + (activeColCount <= 5 ? 3 : 1), 7);
   const totalColumns = Math.max(activeColSpan + 4, 12);
 
+  const hasMidWeekChanges = dayShifts.some(s => isShiftModifiedDuringWeek(s));
+
   const rows = slots.map(slot => {
     const cells: string[] = [];
+    const cellModified: boolean[] = [];
 
     // Kolommen voor ingeplande medewerkers
     scheduledEmployees.forEach(emp => {
       const empShifts = dayShifts.filter(s => s.employeeId === emp.id);
 
-      let isWorking = false;
+      let matchingShifts: Shift[] = [];
 
       if (slot.isSluitRow) {
         // BELANGRIJK: Wie tot hulpsluit staat ingepland werkt tot 0u00 (middernacht).
         // Hulpsluit stopt om 00u00 en heeft GEEN sluitdienst op de afsluitende 'sluit' rij!
         // Alleen medewerkers met een werkelijke sluitdienst (endTime/notes/role bevat 'sluit' maar GEEN 'hulpsluit', of eindtijd na 0u00 zoals 01:00/02:00) tonen we op de sluit-rij.
-        isWorking = empShifts.some(s => {
+        matchingShifts = empShifts.filter(s => {
           const lowerEnd = (s.endTime || '').toLowerCase().trim();
           const lowerNotes = (s.notes || '').toLowerCase().trim();
           const lowerRole = (s.role || '').toLowerCase().trim();
@@ -303,7 +309,7 @@ export function buildInDeMolenDayGridData(
           return endDec > 24.0;
         });
       } else {
-        isWorking = empShifts.some(s => {
+        matchingShifts = empShifts.filter(s => {
           const sStart = timeStringToDecimal(s.startTime, false, dayIndex, targetWeek);
           let sEnd = timeStringToDecimal(s.endTime, true, dayIndex, targetWeek);
 
@@ -327,19 +333,24 @@ export function buildInDeMolenDayGridData(
         });
       }
 
+      const isWorking = matchingShifts.length > 0;
+      const isModifiedCell = isWorking && matchingShifts.some(s => isShiftModifiedDuringWeek(s));
       cells.push(isWorking ? getShortEmployeeName(emp, allEmployees) : '');
+      cellModified.push(isModifiedCell);
     });
 
     // Vul eventuele lege kolommen aan tot totalColumns - 1
     const paddingNeeded = (totalColumns - 1) - cells.length;
     for (let p = 0; p < paddingNeeded; p++) {
       cells.push('');
+      cellModified.push(false);
     }
 
     return {
       slotLabel: slot.label,
       isSluit: slot.isSluitRow,
-      cells
+      cells,
+      cellModified
     };
   });
 
@@ -354,6 +365,7 @@ export function buildInDeMolenDayGridData(
     activeColCount,
     activeColSpan,
     totalColumns,
+    hasMidWeekChanges,
     rows
   };
 }
@@ -449,20 +461,28 @@ export function generateInDeMolenPdfDoc(
       // Medewerkers en buffer kolommen
       r.cells.forEach((cellVal, colIdx) => {
         const isActiveArea = colIdx < grid.activeColSpan;
+        const isModifiedCell = Boolean(cellVal && r.cellModified[colIdx]);
 
         // Kleuring zoals in het origineel:
-        // Actieve kolommen hebben een lichte grijze tint ([225, 228, 232])
+        // Wijzigingen tijdens de week krijgen een opvallende paarse tint ([233, 213, 255]) met donkerpaarse vette tekst
+        // Actieve kolommen hebben een lichte grijze tint ([228, 230, 234])
         // Lege kolommen rechts zijn wit ([255, 255, 255])
-        const fillColor: [number, number, number] = isActiveArea
+        const fillColor: [number, number, number] = isModifiedCell
+          ? [233, 213, 255]
+          : isActiveArea
           ? [228, 230, 234]
           : [255, 255, 255];
+
+        const textColor: [number, number, number] = isModifiedCell
+          ? [88, 28, 135]
+          : [0, 0, 0];
 
         rowCells.push({
           content: cellVal,
           styles: {
             fillColor: fillColor,
-            textColor: [0, 0, 0],
-            fontStyle: 'normal',
+            textColor: textColor,
+            fontStyle: isModifiedCell ? 'bold' : 'normal',
             fontSize: 7.2,
             halign: 'left',
             valign: 'middle',
@@ -478,13 +498,13 @@ export function generateInDeMolenPdfDoc(
 
     // Bereken optimale celhoogte zodat alle rijen (inclusief 30 op zondag)
     // perfect binnen de A4 pagina (210mm) vallen zonder overloop
-    const minCellHeight = grid.slots.length > 28 ? 4.9 : 5.4;
-    const startY = grid.slots.length > 28 ? 10 : 12;
+    const minCellHeight = grid.slots.length > 28 ? 4.8 : 5.3;
+    const startY = grid.slots.length > 28 ? 9 : 11;
 
     autoTable(doc, {
       theme: 'grid',
       startY: startY,
-      margin: { left: 15, right: 15, top: 10, bottom: 10 },
+      margin: { left: 15, right: 15, top: 9, bottom: 12 },
       styles: {
         lineColor: [0, 0, 0],
         lineWidth: 0.25,
@@ -506,6 +526,27 @@ export function generateInDeMolenPdfDoc(
         // Zorg dat tabel gecentreerd en strak blijft
       }
     });
+
+    if (grid.hasMidWeekChanges) {
+      const finalY = (doc as any).lastAutoTable?.finalY ?? 194;
+      const legendY = Math.min(finalY + 4.8, 204);
+      doc.setFillColor(233, 213, 255);
+      doc.setDrawColor(88, 28, 135);
+      doc.setLineWidth(0.3);
+      doc.rect(15, legendY - 3, 4.8, 3.2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(88, 28, 135);
+      doc.text(
+        lang === 'en'
+          ? 'Purple highlight = shift changed or added during the week'
+          : 'Paars gemarkeerd = wijziging tijdens de week',
+        21.5,
+        legendY - 0.5
+      );
+      doc.setTextColor(0, 0, 0);
+      doc.setDrawColor(0, 0, 0);
+    }
   });
 
   return doc;

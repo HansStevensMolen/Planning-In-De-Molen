@@ -24,6 +24,7 @@ import { AVAILABLE_WEEKS, getWeekMeta, CURRENT_WEEK_NUMBER, getDayDateInfo, getA
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { downloadInDeMolenPdf, buildInDeMolenDayGridData } from '../utils/inDeMolenPdfGenerator';
 import { formatShiftRangeDisplay } from '../utils/i18n';
+import { isShiftModifiedDuringWeek } from '../utils/midWeekChangeUtils';
 import { calculateShiftDurationHours } from '../utils/employeeAgeUtils';
 
 interface SchedulePrintModalProps {
@@ -155,14 +156,21 @@ export default function SchedulePrintModal({
           <tr>
             <td style="border: 1px solid #000; padding: 2px 6px; font-weight: ${r.isSluit ? 'bold' : 'normal'}; background: #fff; text-align: left; font-size: 10px; width: 110px;">${r.slotLabel}</td>
             ${r.cells.map((cell, cIdx) => {
-              const bg = cIdx < grid.activeColSpan ? '#e5e7eb' : '#ffffff';
-              return `<td style="border: 1px solid #000; padding: 2px 6px; background: ${bg}; font-size: 10px; text-align: left;">${cell}</td>`;
+              const isModified = Boolean(cell && r.cellModified[cIdx]);
+              const bg = isModified ? '#e9d5ff' : (cIdx < grid.activeColSpan ? '#e5e7eb' : '#ffffff');
+              const color = isModified ? '#581c87' : '#000000';
+              const fw = isModified ? '800' : 'normal';
+              return `<td style="border: 1px solid #000; padding: 2px 6px; background: ${bg}; color: ${color}; font-weight: ${fw}; font-size: 10px; text-align: left;">${cell}</td>`;
             }).join('')}
           </tr>
         `).join('');
 
         const emptyHeaderCols = Array.from({ length: Math.max(0, grid.totalColumns - 1 - grid.activeColSpan) })
           .map(() => `<th style="border: 1px solid #000; background: #fff; width: 80px;"></th>`).join('');
+
+        const legendHtml = grid.hasMidWeekChanges
+          ? `<div style="margin-top: 6px; font-size: 10px; font-weight: 800; color: #581c87; display: flex; align-items: center; gap: 6px;"><span style="display: inline-block; width: 12px; height: 10px; background: #e9d5ff; border: 1px solid #581c87;"></span><span>Paars gemarkeerd = wijziging tijdens de week</span></div>`
+          : '';
 
         return `
           <div class="page-container" style="page-break-after: always; break-after: page; margin-bottom: 20px;">
@@ -178,6 +186,7 @@ export default function SchedulePrintModal({
                 ${rowsHtml}
               </tbody>
             </table>
+            ${legendHtml}
           </div>
         `;
       }).join('');
@@ -282,6 +291,25 @@ export default function SchedulePrintModal({
     .shift-card.close-card {
       border-left: 4px solid #ea580c;
       background-color: #fffbeb;
+    }
+    .bg-violet-100 {
+      background-color: #ede9fe !important;
+    }
+    .border-violet-500 {
+      border-color: #8b5cf6 !important;
+    }
+    .border-violet-400 {
+      border-color: #a78bfa !important;
+    }
+    .bg-violet-700 {
+      background-color: #6d28d9 !important;
+      color: #ffffff !important;
+    }
+    .text-violet-950 {
+      color: #2e1065 !important;
+    }
+    .text-violet-900 {
+      color: #4c1d95 !important;
     }
     .emp-name {
       font-weight: 900;
@@ -827,9 +855,17 @@ export default function SchedulePrintModal({
                     id={activeLayoutTab === 'grid' ? 'canteen-print-area' : undefined}
                     className="bg-white p-5 rounded-2xl shadow-sm border border-slate-300 overflow-x-auto print:border-none print:shadow-none print:p-0"
                   >
-                    <div className="mb-2.5 flex items-center justify-between text-xs text-slate-500 font-medium">
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-medium">
                       <span>📄 Pagina {gridDayIndex + 1} van 7 • <strong>{currentGrid.headerTitle}</strong></span>
-                      <span>A4 Liggend (Landscape) • {currentGrid.employees.length} medewerkers • 30-minuten tijdsblokken</span>
+                      <div className="flex items-center gap-3 flex-wrap">
+                        {currentGrid.hasMidWeekChanges && (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-violet-100 text-violet-950 border border-violet-300 font-extrabold text-[11px]">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-violet-300 border border-violet-700 inline-block" />
+                            <span>Paars = gewijzigd tijdens week</span>
+                          </span>
+                        )}
+                        <span>A4 Liggend (Landscape) • {currentGrid.employees.length} medewerkers • 30-minuten tijdsblokken</span>
+                      </div>
                     </div>
 
                     <table className="border-collapse border border-black bg-white mx-auto text-xs shadow-xs w-full max-w-5xl">
@@ -855,11 +891,16 @@ export default function SchedulePrintModal({
                             </td>
                             {row.cells.map((cellText, cIdx) => {
                               const isActiveCol = cIdx < currentGrid.activeColSpan;
+                              const isModifiedCell = Boolean(cellText && row.cellModified[cIdx]);
                               return (
                                 <td
                                   key={cIdx}
-                                  className={`border border-black px-2 py-0.5 text-[11px] text-black whitespace-nowrap text-left ${
-                                    isActiveCol ? 'bg-[#e5e7eb] font-medium' : 'bg-white'
+                                  className={`border border-black px-2 py-0.5 text-[11px] whitespace-nowrap text-left ${
+                                    isModifiedCell
+                                      ? 'bg-[#e9d5ff] text-[#581c87] font-extrabold'
+                                      : isActiveCol
+                                      ? 'bg-[#e5e7eb] text-black font-medium'
+                                      : 'bg-white text-black'
                                   }`}
                                 >
                                   {cellText}
@@ -931,8 +972,15 @@ export default function SchedulePrintModal({
                   {customNote}
                 </span>
               </div>
-              <div className="text-[10px] text-slate-600 font-bold shrink-0">
-                Elke dag open van 11u30-01u00 • Vr & Za tot 02u00 • Zo van 10u00-00u00
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                {weekShifts.some(isShiftModifiedDuringWeek) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-100 text-violet-950 border border-violet-400 font-black text-[10px] uppercase">
+                    🔄 Paars = gewijzigd tijdens week
+                  </span>
+                )}
+                <div className="text-[10px] text-slate-600 font-bold">
+                  Elke dag open van 11u30-01u00 • Vr & Za tot 02u00 • Zo van 10u00-00u00
+                </div>
               </div>
             </div>
 
@@ -997,8 +1045,11 @@ export default function SchedulePrintModal({
 
                                     const isConfirmed = shift.acknowledged;
                                     const isCancelled = shift.status === 'draft';
+                                    const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
                                     const cardColor = isCancelled 
                                       ? 'border-dashed border-red-300 bg-rose-50 text-red-700' 
+                                      : isMidWeekChanged
+                                      ? 'border-violet-500 bg-violet-100 text-violet-950'
                                       : isConfirmed 
                                       ? 'border-emerald-300 bg-emerald-50 text-emerald-950' 
                                       : 'border-amber-300 bg-amber-50 text-amber-950';
@@ -1009,7 +1060,7 @@ export default function SchedulePrintModal({
                                         className={`p-2 rounded-lg border-2 text-left leading-tight shadow-2xs ${cardColor}`}
                                       >
                                         <div className="flex items-center justify-between gap-1">
-                                          <span className={`font-black truncate ${isCancelled ? 'text-red-700 line-through' : 'text-slate-950'} ${
+                                          <span className={`font-black truncate ${isCancelled ? 'text-red-700 line-through' : isMidWeekChanged ? 'text-violet-950' : 'text-slate-950'} ${
                                             fontSize === 'large' ? 'text-[13.5px]' : 'text-[12px]'
                                           }`}>
                                             {emp?.name || 'Onbekend'}
@@ -1019,20 +1070,25 @@ export default function SchedulePrintModal({
                                           </span>
                                         </div>
                                         
-                                        <div className={`font-black flex items-center justify-between mt-1 ${isCancelled ? 'text-red-600 line-through' : 'text-slate-850'} ${
+                                        <div className={`font-black flex items-center justify-between mt-1 ${isCancelled ? 'text-red-600 line-through' : isMidWeekChanged ? 'text-violet-900' : 'text-slate-850'} ${
                                           fontSize === 'large' ? 'text-[12px]' : 'text-[10.5px]'
                                         }`}>
                                           <span>{formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', 'keuken')}</span>
                                           {hours > 0 && <span className="text-[9px] text-slate-500 font-bold">({hours}u)</span>}
                                         </div>
 
-                                        <div className="mt-1 flex items-center justify-between text-[8px] font-black uppercase">
+                                        <div className="mt-1 flex items-center justify-between gap-1 text-[8px] font-black uppercase flex-wrap">
                                           {isCancelled ? (
                                             <span className="text-red-600 font-bold">Geannuleerd</span>
                                           ) : isConfirmed ? (
                                             <span className="text-emerald-700">✓ Bevestigd</span>
                                           ) : (
                                             <span className="text-amber-800">⏳ Niet bevestigd</span>
+                                          )}
+                                          {isMidWeekChanged && (
+                                            <span className="bg-violet-700 text-white px-1.5 py-0.2 rounded text-[7.5px] font-black">
+                                              🔄 Gewijzigd
+                                            </span>
                                           )}
                                         </div>
 
@@ -1059,14 +1115,19 @@ export default function SchedulePrintModal({
                                     const emp = employees.find(e => e.id === shift.employeeId);
                                     const hours = calculateShiftHours(shift.startTime, shift.endTime, shift.notes, Number(shift.day), shift.department || 'zaal');
                                     const roleBadge = getZaalRoleBadge(shift, emp);
+                                    const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
 
                                     return (
                                       <div
                                         key={shift.id}
-                                        className="p-2 rounded-lg border-2 border-slate-200 bg-slate-50/70 text-left leading-tight shadow-2xs"
+                                        className={`p-2 rounded-lg border-2 text-left leading-tight shadow-2xs ${
+                                          isMidWeekChanged
+                                            ? 'border-violet-500 bg-violet-100 text-violet-950'
+                                            : 'border-slate-200 bg-slate-50/70'
+                                        }`}
                                       >
                                         <div className="flex items-center justify-between gap-1">
-                                          <span className={`font-black text-slate-950 truncate ${
+                                          <span className={`font-black truncate ${isMidWeekChanged ? 'text-violet-950' : 'text-slate-950'} ${
                                             fontSize === 'large' ? 'text-[13.5px]' : 'text-[12px]'
                                           }`}>
                                             {emp?.name || 'Onbekend'}
@@ -1076,12 +1137,20 @@ export default function SchedulePrintModal({
                                           </span>
                                         </div>
                                         
-                                        <div className={`font-black text-slate-850 flex items-center justify-between mt-1 ${
+                                        <div className={`font-black flex items-center justify-between mt-1 ${isMidWeekChanged ? 'text-violet-900' : 'text-slate-850'} ${
                                           fontSize === 'large' ? 'text-[12px]' : 'text-[10.5px]'
                                         }`}>
                                           <span>{shift.startTime} – {shift.endTime}</span>
                                           <span className="text-[9px] text-slate-500 font-bold">({hours}u)</span>
                                         </div>
+
+                                        {isMidWeekChanged && (
+                                          <div className="mt-1 flex items-center justify-between text-[7.5px] font-black uppercase">
+                                            <span className="bg-violet-700 text-white px-1.5 py-0.2 rounded">
+                                              🔄 {shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}
+                                            </span>
+                                          </div>
+                                        )}
 
                                         {shift.notes && (
                                           <div className="text-[9.5px] text-slate-700 italic font-medium truncate mt-0.5 border-t border-slate-200 pt-0.5">

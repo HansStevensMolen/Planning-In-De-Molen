@@ -83,6 +83,9 @@ export interface Shift {
   notifiedViaWhatsApp?: boolean;
   isOpenShift?: boolean; // Shift opengesteld voor intekening
   lastReminderSentAt?: number; // Timestamp van laatst verstuurde shift-herinnering
+  modifiedDuringWeek?: boolean; // Shift gewijzigd/toegevoegd tijdens de lopende week
+  modifiedDuringWeekAt?: number; // Timestamp van de wijziging tijdens de week
+  modifiedDuringWeekSummary?: string; // Korte toelichting van de wijziging tijdens de week
 }
 
 export interface WeekMeta {

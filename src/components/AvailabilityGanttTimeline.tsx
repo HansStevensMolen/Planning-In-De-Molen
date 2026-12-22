@@ -73,6 +73,7 @@ import {
 import { getSluitOptionLabel } from '../utils/availabilityTimeOptions';
 import { sortEmployeesByDayAvailability, deduplicateEmployees, canEmployeeWorkSluitOrHulpsluit } from '../utils/employeeSortUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
+import { isShiftModifiedDuringWeek } from '../utils/midWeekChangeUtils';
 
 export interface AvailabilityGanttTimelineProps {
   shifts: Shift[];
@@ -272,6 +273,7 @@ export default function AvailabilityGanttTimeline({
             isScheduled: isSched,
             isDraft: s?.status === 'draft',
             acknowledged: Boolean(s?.acknowledged),
+            isModifiedDuringWeek: isShiftModifiedDuringWeek(s),
             weeklyHours: wkHours,
             shiftTimes: s ? formatShiftRangeDisplay(s.startTime, s.endTime, 'nl', s.department || e.department || 'zaal') : null
           };
@@ -1262,6 +1264,10 @@ export default function AvailabilityGanttTimeline({
               <span>Nog niet bevestigd</span>
             </span>
             <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded bg-violet-600" />
+              <span>Gewijzigd tijdens week</span>
+            </span>
+            <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded border border-dashed border-amber-500 bg-amber-100" />
               <span>Concept Shift</span>
             </span>
@@ -1401,6 +1407,7 @@ export default function AvailabilityGanttTimeline({
                       const leftPct = ((clampedStart - TIMELINE_START) / TOTAL_HOURS) * 100;
                       const widthPct = Math.max(4, (durationHours / TOTAL_HOURS) * 100);
                       const isKeuken = shift.department === 'keuken';
+                      const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
                       const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || 'zaal');
                       const shiftDurationHrs = Math.round(calculateShiftDurationHours(shift.startTime, shift.endTime, shift.day, shift.notes, shift.weekNumber ?? selectedWeek, shift.department || 'zaal') * 10) / 10;
 
@@ -1416,11 +1423,17 @@ export default function AvailabilityGanttTimeline({
                             width: `${widthPct}%`,
                             zIndex: 10 + idx
                           }}
-                          className="absolute h-8 rounded-xl bg-white text-amber-950 border-2 border-dashed border-amber-500 hover:bg-amber-100 shadow-xs px-2 flex items-center justify-between gap-1 cursor-pointer select-none"
-                          title={`📢 Openstaande shift (${isKeuken ? 'Keuken' : 'Zaal'}): ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''} — Klik om te bewerken of toe te wijzen`}
+                          className={`absolute h-8 rounded-xl border-2 border-dashed shadow-xs px-2 flex items-center justify-between gap-1 cursor-pointer select-none ${
+                            isMidWeekChanged
+                              ? 'bg-violet-100 text-violet-950 border-violet-600 hover:bg-violet-200'
+                              : 'bg-white text-amber-950 border-amber-500 hover:bg-amber-100'
+                          }`}
+                          title={`📢 Openstaande shift (${isKeuken ? 'Keuken' : 'Zaal'}): ${shiftTimeText}${shiftDurationHrs > 0 ? ` (${shiftDurationHrs}u)` : ''}${isMidWeekChanged ? ` • 🔄 ${shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}` : ''} — Klik om te bewerken of toe te wijzen`}
                         >
                           <div className="flex items-center gap-1 min-w-0 overflow-hidden">
-                            <span className="text-[10px] font-black text-amber-700 shrink-0">📢</span>
+                            <span className={`text-[10px] font-black shrink-0 ${isMidWeekChanged ? 'text-violet-700' : 'text-amber-700'}`}>
+                              {isMidWeekChanged ? '🔄' : '📢'}
+                            </span>
                             <span className="text-[10.5px] font-black truncate leading-none">
                               {isKeuken ? 'Keuken' : 'Zaal'} · {shiftTimeText}
                             </span>
@@ -1543,31 +1556,44 @@ export default function AvailabilityGanttTimeline({
                             </button>
                           ) : (() => {
                             const publishedEmpShifts = windowInfo.empDayShifts.filter(s => s.status === 'published');
+                            const hasMidWeekChange = windowInfo.empDayShifts.some(isShiftModifiedDuringWeek);
                             const allDraft = publishedEmpShifts.length === 0;
                             const allConfirmed = publishedEmpShifts.length > 0 && publishedEmpShifts.every(s => Boolean(s.acknowledged));
                             if (allDraft) {
                               return (
                                 <span
-                                  className="text-[10px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap"
-                                  title="Concept-shift (nog niet gepubliceerd)"
+                                  className={`text-[10px] font-black border px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap ${
+                                    hasMidWeekChange
+                                      ? 'text-violet-900 bg-violet-100 border-violet-300'
+                                      : 'text-amber-800 bg-amber-100 border-amber-300'
+                                  }`}
+                                  title={hasMidWeekChange ? 'Concept-shift (gewijzigd tijdens week)' : 'Concept-shift (nog niet gepubliceerd)'}
                                 >
-                                  Concept
+                                  {hasMidWeekChange ? '🔄 Concept' : 'Concept'}
                                 </span>
                               );
                             }
                             return allConfirmed ? (
                               <span
-                                className="text-[10px] font-black text-emerald-800 bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap"
-                                title="Shift bevestigd door medewerker"
+                                className={`text-[10px] font-black border px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap ${
+                                  hasMidWeekChange
+                                    ? 'text-violet-900 bg-violet-100 border-violet-300'
+                                    : 'text-emerald-800 bg-emerald-100 border-emerald-300'
+                                }`}
+                                title={hasMidWeekChange ? 'Gewijzigd tijdens de week • Bevestigd door medewerker' : 'Shift bevestigd door medewerker'}
                               >
-                                ✓ Bevestigd
+                                {hasMidWeekChange ? '🔄 ✓ Bev.' : '✓ Bevestigd'}
                               </span>
                             ) : (
                               <span
-                                className="text-[10px] font-black text-rose-800 bg-rose-50 border border-rose-300 px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap"
-                                title="Gepubliceerde shift — wacht nog op bevestiging"
+                                className={`text-[10px] font-black border px-1.5 py-0.5 rounded-lg shrink-0 whitespace-nowrap ${
+                                  hasMidWeekChange
+                                    ? 'text-violet-900 bg-violet-100 border-rose-400'
+                                    : 'text-rose-800 bg-rose-50 border-rose-300'
+                                }`}
+                                title={hasMidWeekChange ? 'Gewijzigd tijdens de week — wacht nog op bevestiging' : 'Gepubliceerde shift — wacht nog op bevestiging'}
                               >
-                                ⏳ Niet bev.
+                                {hasMidWeekChange ? '🔄 ⏳ Niet bev.' : '⏳ Niet bev.'}
                               </span>
                             );
                           })()}
@@ -1731,6 +1757,7 @@ export default function AvailabilityGanttTimeline({
 
                           const isDraft = shift.status === 'draft';
                           const isAcknowledged = Boolean(shift.acknowledged);
+                          const isMidWeekChanged = isShiftModifiedDuringWeek(shift);
                           const endLower = (shift.endTime || '').toLowerCase();
                           const isSluit = !isKeuken && (endLower.includes('sluit') || (shift.notes || '').toLowerCase().includes('sluit'));
                           const shiftTimeText = formatShiftRangeDisplay(shift.startTime, shift.endTime, 'nl', shift.department || emp.department || 'zaal');
@@ -1739,6 +1766,9 @@ export default function AvailabilityGanttTimeline({
                             : isAcknowledged
                               ? '[✓ BEVESTIGD]'
                               : '[⏳ NOG NIET BEVESTIGD]';
+                          const midWeekTitleSuffix = isMidWeekChanged
+                            ? ` • 🔄 ${shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}`
+                            : '';
 
                           return (
                             <div
@@ -1753,12 +1783,16 @@ export default function AvailabilityGanttTimeline({
                               }}
                               className={`absolute h-9 rounded-xl flex items-center justify-between px-2.5 transition-all shadow-sm cursor-pointer select-none group/shift ${
                                 isDraft
-                                  ? 'bg-amber-200 text-amber-950 border-2 border-dashed border-amber-500 hover:bg-amber-300'
+                                  ? isMidWeekChanged
+                                    ? 'bg-violet-100 text-violet-950 border-2 border-dashed border-violet-500 hover:bg-violet-200'
+                                    : 'bg-amber-200 text-amber-950 border-2 border-dashed border-amber-500 hover:bg-amber-300'
+                                  : isMidWeekChanged
+                                  ? `bg-gradient-to-r from-violet-600 to-purple-700 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : 'ring-1 ring-violet-300'}`
                                   : isKeuken
                                   ? `bg-gradient-to-r from-amber-500 to-amber-600 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : ''}`
                                   : `bg-gradient-to-r from-emerald-600 to-teal-700 text-white hover:brightness-105 ${!isAcknowledged ? 'ring-2 ring-rose-400/90 ring-offset-1' : ''}`
                               }`}
-                              title={`Ingeplande Dienst: ${shiftTimeText}${actualDuration > 0 ? ` (${actualDuration}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')} ${confirmStatusText} • Klik om te bewerken`}
+                              title={`Ingeplande Dienst: ${shiftTimeText}${actualDuration > 0 ? ` (${actualDuration}u)` : ''} • ${shift.role || (isKeuken ? 'Keuken' : 'Zaal')} ${confirmStatusText}${midWeekTitleSuffix} • Klik om te bewerken`}
                             >
                               <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
                                 {!isDraft && (
@@ -1778,6 +1812,14 @@ export default function AvailabilityGanttTimeline({
                                     </span>
                                   )
                                 )}
+                                {isMidWeekChanged && (
+                                  <span
+                                    className="inline-flex items-center justify-center px-1 h-4 rounded-full bg-violet-950/40 text-violet-100 text-[9px] font-black shrink-0 border border-violet-300/60"
+                                    title={shift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week'}
+                                  >
+                                    🔄
+                                  </span>
+                                )}
                                 {isKeuken ? (
                                   <Utensils size={12} className="shrink-0 opacity-80" />
                                 ) : (
@@ -1789,6 +1831,11 @@ export default function AvailabilityGanttTimeline({
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0 ml-1">
+                                {isMidWeekChanged && (
+                                  <span className="text-[8.5px] font-black bg-white/95 text-violet-900 border border-violet-300 px-1.5 py-0.2 rounded uppercase hidden lg:inline">
+                                    Gewijzigd
+                                  </span>
+                                )}
                                 {!isDraft && (
                                   <span
                                     className={`text-[8.5px] font-black px-1.5 py-0.2 rounded uppercase hidden md:inline ${
@@ -1874,13 +1921,17 @@ function CustomHourlyAvailabilityTooltip({ active, payload }: any) {
               <span className={`text-[9.5px] px-1.5 py-0.2 rounded font-black uppercase shrink-0 ${
                 !s.isScheduled
                   ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                  : s.isDraft
-                    ? 'bg-amber-900 text-amber-200 border border-amber-700'
-                    : s.acknowledged
-                      ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                      : 'bg-rose-950 text-rose-200 border border-rose-800'
+                  : s.isModifiedDuringWeek
+                    ? 'bg-violet-950 text-violet-200 border border-violet-600'
+                    : s.isDraft
+                      ? 'bg-amber-900 text-amber-200 border border-amber-700'
+                      : s.acknowledged
+                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                        : 'bg-rose-950 text-rose-200 border border-rose-800'
               }`}>
-                {!s.isScheduled ? 'Vrij' : s.isDraft ? 'Concept' : s.acknowledged ? '✓ Bevestigd' : '⏳ Niet bev.'}
+                {!s.isScheduled
+                  ? 'Vrij'
+                  : `${s.isModifiedDuringWeek ? '🔄 ' : ''}${s.isDraft ? 'Concept' : s.acknowledged ? '✓ Bevestigd' : '⏳ Niet bev.'}`}
               </span>
             </div>
           ))}

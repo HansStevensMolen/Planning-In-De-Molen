@@ -1575,7 +1575,10 @@ export default function ManagerDashboard({
         notes: selectedShift.notes || '',
         status: (selectedShift.status as 'draft' | 'published') || (isOpen ? 'published' : 'draft'),
         acknowledged: false,
-        isOpenShift: isOpen
+        isOpenShift: isOpen,
+        modifiedDuringWeek: selectedShift.modifiedDuringWeek,
+        modifiedDuringWeekAt: selectedShift.modifiedDuringWeekAt,
+        modifiedDuringWeekSummary: selectedShift.modifiedDuringWeekSummary
       });
       if (isOpen) {
         setSixWeeksSuccessMsg(t('📢 Nieuwe openstaande shift aangemaakt in de planning.', '📢 New open shift created in the schedule.'));
@@ -1594,7 +1597,10 @@ export default function ManagerDashboard({
         acknowledged: selectedShift.acknowledged || false,
         status: (selectedShift.status as 'draft' | 'published') || 'draft',
         isOpenShift: isOpen,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        modifiedDuringWeek: selectedShift.modifiedDuringWeek,
+        modifiedDuringWeekAt: selectedShift.modifiedDuringWeekAt,
+        modifiedDuringWeekSummary: selectedShift.modifiedDuringWeekSummary
       });
       if (isOpen && onOpenShiftForSwap && selectedShift.id) {
         onOpenShiftForSwap(selectedShift.id, selectedShift.notes || t('Openstaande dienst', 'Open shift'));
@@ -10197,6 +10203,40 @@ export default function ManagerDashboard({
                   </label>
                   <p className="text-[11px] text-amber-900 font-medium leading-relaxed">
                     Stel deze dienst open voor het hele team. Flexi's, studenten en extra's zien dit direct op het Ruilbord en kunnen zich aanmelden als kandidaat.
+                  </p>
+                </div>
+
+                {/* Wijziging tijdens de week Toggle (Paarse markering op tijdlijn & PDF) */}
+                <div className={`rounded-2xl p-3 border-2 space-y-1 transition-all ${
+                  selectedShift.modifiedDuringWeek
+                    ? 'bg-violet-50 border-violet-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}>
+                  <label className="flex items-center justify-between cursor-pointer select-none">
+                    <span className={`text-xs font-black uppercase tracking-tight flex items-center gap-1.5 ${
+                      selectedShift.modifiedDuringWeek ? 'text-violet-950' : 'text-slate-700'
+                    }`}>
+                      <span>🔄</span>
+                      <span>{t('Wijziging tijdens de week (paars op tijdlijn & PDF)', 'Mid-week change (purple on timeline & PDF)')}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedShift.modifiedDuringWeek)}
+                      onChange={(e) => setSelectedShift({
+                        ...selectedShift,
+                        modifiedDuringWeek: e.target.checked,
+                        modifiedDuringWeekAt: e.target.checked ? (selectedShift.modifiedDuringWeekAt || Date.now()) : undefined,
+                        modifiedDuringWeekSummary: e.target.checked ? (selectedShift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week') : undefined
+                      })}
+                      className="w-4 h-4 text-violet-600 rounded focus:ring-violet-500 cursor-pointer"
+                    />
+                  </label>
+                  <p className="text-[10.5px] text-slate-600 font-medium leading-snug">
+                    {selectedShift.modifiedDuringWeek
+                      ? (selectedShift.modifiedDuringWeekSummary
+                          ? `${t('Gemarkeerd als weekwijziging:', 'Marked as mid-week change:')} ${selectedShift.modifiedDuringWeekSummary}`
+                          : t('Deze shift kleurt paars in de tijdlijn en op het PDF-printoverzicht.', 'This shift is highlighted in purple on the timeline and PDF print.'))
+                      : t('Wordt automatisch aangevinkt bij aanpassingen tijdens een lopende week. Je kan dit ook handmatig aan- of uitzetten.', 'Automatically enabled for edits during a running week. You can also toggle it manually.')}
                   </p>
                 </div>
 

@@ -118,6 +118,7 @@ import {
   isPermanentZaalEmployee
 } from './utils/accessControl';
 import { stripOpenShiftPromoNote, sanitizeClaimedOpenShiftNotes } from './utils/openShiftNoteUtils';
+import { isTimestampDuringWeek, buildMidWeekChangeSummary } from './utils/midWeekChangeUtils';
 
 const DAYS_OF_WEEK = [
   'Maandag',
@@ -1104,12 +1105,28 @@ export default function App() {
 
   // Action: Add general Shift
   const handleAddShift = (shiftData: Omit<Shift, 'id' | 'updatedAt'>) => {
-    const id = `shift_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const now = Date.now();
+    const targetWeekNum = shiftData.weekNumber || CURRENT_WEEK_NUMBER;
+    const isInWeekChange = isTimestampDuringWeek(targetWeekNum, now);
+    const id = `shift_${now}_${Math.random().toString(36).substring(2, 6)}`;
     const newShift: Shift = {
       ...shiftData,
-      weekNumber: shiftData.weekNumber || CURRENT_WEEK_NUMBER,
+      weekNumber: targetWeekNum,
       id,
-      updatedAt: Date.now()
+      updatedAt: now,
+      ...(shiftData.modifiedDuringWeek !== undefined
+        ? {
+            modifiedDuringWeek: shiftData.modifiedDuringWeek,
+            modifiedDuringWeekAt: shiftData.modifiedDuringWeek ? (shiftData.modifiedDuringWeekAt || now) : undefined,
+            modifiedDuringWeekSummary: shiftData.modifiedDuringWeek ? (shiftData.modifiedDuringWeekSummary || buildMidWeekChangeSummary({ isNew: true })) : undefined
+          }
+        : isInWeekChange
+          ? {
+              modifiedDuringWeek: true,
+              modifiedDuringWeekAt: now,
+              modifiedDuringWeekSummary: buildMidWeekChangeSummary({ isNew: true })
+            }
+          : {})
     };
     const nextShifts = [...shifts, newShift];
     setShifts(nextShifts);
@@ -1149,6 +1166,7 @@ export default function App() {
 
     // Als de beheerder een shift wijzigt (tijd, dag, afdeling, opmerking of toewijzing), resetten we de bevestiging
     // zodat de medewerker direct een gele indicatie ("niet bevestigd") ziet en de nieuwe uren opnieuw moet bevestigen!
+    const now = Date.now();
     let finalShift: Shift = { ...updatedShift };
     if (!finalShift.isOpenShift && finalShift.employeeId && finalShift.employeeId !== 'open_shift') {
       finalShift.notes = stripOpenShiftPromoNote(finalShift.notes);
@@ -1157,6 +1175,24 @@ export default function App() {
       finalShift.acknowledged = false;
       finalShift.acknowledgedAt = undefined;
       finalShift.acknowledgedBy = undefined;
+      if (isTimestampDuringWeek(nextWeekNum, now) && updatedShift.modifiedDuringWeek !== false) {
+        finalShift.modifiedDuringWeek = true;
+        finalShift.modifiedDuringWeekAt = now;
+        finalShift.modifiedDuringWeekSummary = buildMidWeekChangeSummary({
+          empChanged,
+          dayChanged,
+          timeChanged,
+          deptChanged,
+          notesChanged
+        });
+      }
+    } else if (updatedShift.modifiedDuringWeek === true && !updatedShift.modifiedDuringWeekAt) {
+      finalShift.modifiedDuringWeekAt = now;
+      finalShift.modifiedDuringWeekSummary = updatedShift.modifiedDuringWeekSummary || 'Gewijzigd tijdens week';
+    } else if (updatedShift.modifiedDuringWeek === false) {
+      finalShift.modifiedDuringWeek = false;
+      finalShift.modifiedDuringWeekAt = undefined;
+      finalShift.modifiedDuringWeekSummary = undefined;
     }
 
     const nextShifts = shifts.map(s => s.id === finalShift.id ? finalShift : s);
@@ -2310,12 +2346,24 @@ export default function App() {
       const newOwner = employees.find(e => e.id === finalReceiverId);
 
       // Mutate shift assignment and remove open shift flag & default open-shift note
+      const swapNow = Date.now();
+      const isInWeekSwap = isTimestampDuringWeek(targetShift.weekNumber || CURRENT_WEEK_NUMBER, swapNow);
       const nextShifts = shifts.map(s => s.id === targetShift.id ? { 
         ...s, 
         employeeId: finalReceiverId!,
         isOpenShift: false,
         notes: stripOpenShiftPromoNote(s.notes),
-        acknowledged: false // new colleague needs to view and re-confirm!
+        acknowledged: false, // new colleague needs to view and re-confirm!
+        updatedAt: swapNow,
+        ...(isInWeekSwap
+          ? {
+              modifiedDuringWeek: true,
+              modifiedDuringWeekAt: swapNow,
+              modifiedDuringWeekSummary: req.isOpenShift
+                ? 'Open shift ingevuld'
+                : `Overgenomen van ${oldOwner?.name || 'collega'}`
+            }
+          : {})
       } : s);
       setShifts(nextShifts);
       saveShiftsToCloud(nextShifts);
@@ -2404,13 +2452,23 @@ export default function App() {
 
   // Action: Manager creates an open shift directly on the schedule and publishes to swap board
   const handleCreateOpenShift = (shiftData: Omit<Shift, 'id' | 'updatedAt'>, customReason?: string) => {
-    const id = `shift_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const now = Date.now();
+    const targetWeekNum = shiftData.weekNumber || CURRENT_WEEK_NUMBER;
+    const isInWeekOpen = isTimestampDuringWeek(targetWeekNum, now);
+    const id = `shift_${now}_${Math.random().toString(36).substring(2, 6)}`;
     const newShift: Shift = {
       ...shiftData,
-      weekNumber: shiftData.weekNumber || CURRENT_WEEK_NUMBER,
+      weekNumber: targetWeekNum,
       id,
       isOpenShift: true,
-      updatedAt: Date.now()
+      updatedAt: now,
+      ...(isInWeekOpen
+        ? {
+            modifiedDuringWeek: true,
+            modifiedDuringWeekAt: now,
+            modifiedDuringWeekSummary: 'Open shift tijdens week'
+          }
+        : {})
     };
     const nextShifts = [...shifts, newShift];
     setShifts(nextShifts);
@@ -2530,6 +2588,8 @@ export default function App() {
     if (!targetShift || !emp) return;
 
     // Mutate shift assignment: claim open shift and strip open-shift call-to-action note
+    const claimNow = Date.now();
+    const isInWeekClaim = isTimestampDuringWeek(targetShift.weekNumber || CURRENT_WEEK_NUMBER, claimNow);
     const nextShifts = shifts.map(s => s.id === shiftId ? {
       ...s,
       employeeId,
@@ -2537,7 +2597,14 @@ export default function App() {
       notes: stripOpenShiftPromoNote(s.notes),
       status: 'published' as const,
       acknowledged: true, // Auto-acknowledged since employee claimed it themselves
-      updatedAt: Date.now()
+      updatedAt: claimNow,
+      ...(isInWeekClaim
+        ? {
+            modifiedDuringWeek: true,
+            modifiedDuringWeekAt: claimNow,
+            modifiedDuringWeekSummary: 'Open shift ingevuld'
+          }
+        : {})
     } : s);
     setShifts(nextShifts);
     saveShiftsToCloud(nextShifts);
@@ -2620,6 +2687,8 @@ export default function App() {
     const oldOwnerName = oldOwner?.name || 'Collega';
 
     // Transfer shift ownership immediately and strip any leftover open-shift note
+    const colleagueSwapNow = Date.now();
+    const isInWeekColleagueSwap = isTimestampDuringWeek(targetShift.weekNumber || CURRENT_WEEK_NUMBER, colleagueSwapNow);
     const nextShifts = shifts.map(s => s.id === targetShift.id ? {
       ...s,
       employeeId: acceptingEmployeeId,
@@ -2628,8 +2697,15 @@ export default function App() {
       status: 'published' as const,
       acknowledged: true,
       acknowledgedBy: newOwner.name,
-      acknowledgedAt: Date.now(),
-      updatedAt: Date.now()
+      acknowledgedAt: colleagueSwapNow,
+      updatedAt: colleagueSwapNow,
+      ...(isInWeekColleagueSwap
+        ? {
+            modifiedDuringWeek: true,
+            modifiedDuringWeekAt: colleagueSwapNow,
+            modifiedDuringWeekSummary: `Overgenomen van ${oldOwnerName}`
+          }
+        : {})
     } : s);
     setShifts(nextShifts);
     saveShiftsToCloud(nextShifts);
