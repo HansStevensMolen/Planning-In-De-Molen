@@ -8,6 +8,7 @@ import {
   isSpecialDaysWeek
 } from '../utils/weekUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
+import { validateExtraConsecutiveDays } from '../utils/employeeAgeUtils';
 import { 
   Sparkles, 
   X, 
@@ -23,6 +24,7 @@ interface OpenShiftPopUpModalProps {
   isOpen: boolean;
   onClose: () => void;
   shifts: Shift[];
+  allShifts?: Shift[];
   currentEmployee: Employee;
   onSelfAssignOpenShift: (shiftId: string, employeeId: string) => void;
 }
@@ -31,6 +33,7 @@ export default function OpenShiftPopUpModal({
   isOpen,
   onClose,
   shifts,
+  allShifts,
   currentEmployee,
   onSelfAssignOpenShift
 }: OpenShiftPopUpModalProps) {
@@ -69,7 +72,16 @@ export default function OpenShiftPopUpModal({
     return a.day - b.day;
   });
 
+  const shiftsForValidation = allShifts || shifts;
+
   const handleClaimShift = (shift: Shift) => {
+    const extraCheck = validateExtraConsecutiveDays(
+      currentEmployee,
+      { day: shift.day, weekNumber: shift.weekNumber || CURRENT_WEEK_NUMBER },
+      shiftsForValidation,
+      shift.id
+    );
+    if (!extraCheck.valid) return;
     setAssignedShiftId(shift.id);
     onSelfAssignOpenShift(shift.id, currentEmployee.id);
     setSuccessMessage(`🎉 Geweldig, ${currentEmployee.name}! Je hebt deze openstaande dienst direct aangenomen en bent ingeroosterd in de planning.`);
@@ -166,15 +178,23 @@ export default function OpenShiftPopUpModal({
               const weekNum = sh.weekNumber || CURRENT_WEEK_NUMBER;
               const dayDate = getDayDateInfo(weekNum, sh.day);
               const isAssignedJustNow = assignedShiftId === sh.id;
+              const extraCheck = validateExtraConsecutiveDays(
+                currentEmployee,
+                { day: sh.day, weekNumber: weekNum },
+                shiftsForValidation,
+                sh.id
+              );
 
               return (
                 <div
                   key={sh.id}
-                  onClick={() => !isAssignedJustNow && handleClaimShift(sh)}
+                  onClick={() => !isAssignedJustNow && extraCheck.valid && handleClaimShift(sh)}
                   className={`p-4 sm:p-4.5 rounded-2xl border-2 transition-all shadow-xs flex flex-col justify-between gap-3 text-left ${
                     isAssignedJustNow
                       ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-200'
-                      : 'bg-gradient-to-br from-amber-50/70 via-orange-50/40 to-white border-amber-200 hover:border-amber-400 hover:shadow-md cursor-pointer'
+                      : !extraCheck.valid
+                        ? 'bg-red-50/70 border-red-300'
+                        : 'bg-gradient-to-br from-amber-50/70 via-orange-50/40 to-white border-amber-200 hover:border-amber-400 hover:shadow-md cursor-pointer'
                   }`}
                 >
                   <div className="space-y-1.5">
@@ -224,6 +244,11 @@ export default function OpenShiftPopUpModal({
                       >
                         Sluiten
                       </button>
+                    </div>
+                  ) : !extraCheck.valid ? (
+                    <div className="p-3 bg-red-50 border border-red-300 rounded-xl text-xs font-bold text-red-800 flex items-start gap-2">
+                      <AlertCircle size={15} className="text-red-600 shrink-0 mt-0.5" />
+                      <span>{extraCheck.error}</span>
                     </div>
                   ) : (
                     <button

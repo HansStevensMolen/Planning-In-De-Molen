@@ -121,7 +121,7 @@ import {
 import { sortEmployeesByFirstName, parseStartTimeToMinutes, deduplicateEmployees } from '../utils/employeeSortUtils';
 import StaffHoursTracker from './StaffHoursTracker';
 import StaffNextShiftHero from './StaffNextShiftHero';
-import { calculateShiftDurationHours, getShiftTimingDetails, isMinorStudent, isShiftEndingAfter23 } from '../utils/employeeAgeUtils';
+import { calculateShiftDurationHours, getShiftTimingDetails, isMinorStudent, isShiftEndingAfter23, validateExtraConsecutiveDays } from '../utils/employeeAgeUtils';
 import { buildWorkedHoursEntryId, resolveShiftClockTimes } from '../utils/workedHoursUtils';
 import { buildMessengerUrl } from '../utils/whatsappNotificationUtils';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -2501,25 +2501,42 @@ export default function StaffPortal({
                             )}
                           </div>
 
-                          {onSelfAssignOpenShift && (
-                            <button
-                              type="button"
-                              disabled={isOwnShift}
-                              onClick={() => {
-                                onSelfAssignOpenShift(sh.id, activeEmployeeId);
-                                setSuccessMsg(
-                                  t(
-                                    `🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${shiftTimeText}) direct aangenomen en bent ingepland.`,
-                                    `🎉 Awesome! You claimed the open shift on ${dayDateLabel} (${shiftTimeText}) and have been scheduled.`
-                                  )
-                                );
-                                setTimeout(() => setSuccessMsg(null), 5000);
-                              }}
-                              className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                            >
-                              <span>{t('⚡ Ik wil deze dienst werken (Zelf invullen)', '⚡ Claim this shift (Sign up)')}</span>
-                            </button>
-                          )}
+                          {onSelfAssignOpenShift && (() => {
+                            const extraCheck = validateExtraConsecutiveDays(
+                              currentEmployee,
+                              { day: sh.day, weekNumber: sh.weekNumber || CURRENT_WEEK_NUMBER },
+                              shifts,
+                              sh.id,
+                              lang
+                            );
+                            if (!extraCheck.valid) {
+                              return (
+                                <div className="w-full p-2.5 bg-red-50 border border-red-300 rounded-xl text-[11px] font-bold text-red-800 flex items-start gap-1.5">
+                                  <AlertTriangle size={14} className="text-red-600 shrink-0 mt-0.5" />
+                                  <span>{extraCheck.error}</span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                disabled={isOwnShift}
+                                onClick={() => {
+                                  onSelfAssignOpenShift(sh.id, activeEmployeeId);
+                                  setSuccessMsg(
+                                    t(
+                                      `🎉 Geweldig! Je hebt de openstaande dienst op ${dayDateLabel} (${shiftTimeText}) direct aangenomen en bent ingepland.`,
+                                      `🎉 Awesome! You claimed the open shift on ${dayDateLabel} (${shiftTimeText}) and have been scheduled.`
+                                    )
+                                  );
+                                  setTimeout(() => setSuccessMsg(null), 5000);
+                                }}
+                                className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase tracking-tight rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                              >
+                                <span>{t('⚡ Ik wil deze dienst werken (Zelf invullen)', '⚡ Claim this shift (Sign up)')}</span>
+                              </button>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -3485,24 +3502,41 @@ export default function StaffPortal({
                           <p className="text-[11px] text-slate-600 italic bg-slate-50 p-2 rounded-lg">"{sh.notes}"</p>
                         )}
                       </div>
-                      {canInteractKitchen && onSelfAssignOpenShift && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelfAssignOpenShift(sh.id, activeEmployeeId);
-                            setSuccessMsg(
-                              t(
-                                `🎉 Je hebt de keukendienst op ${dayLabel} (${shiftTimeText}) direct aangenomen!`,
-                                `🎉 You claimed the kitchen shift on ${dayLabel} (${shiftTimeText})!`
-                              )
-                            );
-                            setTimeout(() => setSuccessMsg(null), 5000);
-                          }}
-                          className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase rounded-xl shadow-xs transition active:scale-95 cursor-pointer"
-                        >
-                          {t('⚡ Direct Inspringen (Keuken)', '⚡ Claim Kitchen Shift')}
-                        </button>
-                      )}
+                      {canInteractKitchen && onSelfAssignOpenShift && (() => {
+                        const extraCheck = validateExtraConsecutiveDays(
+                          currentEmployee,
+                          { day: sh.day, weekNumber: sh.weekNumber || CURRENT_WEEK_NUMBER },
+                          shifts,
+                          sh.id,
+                          lang
+                        );
+                        if (!extraCheck.valid) {
+                          return (
+                            <div className="w-full p-2.5 bg-red-50 border border-red-300 rounded-xl text-[11px] font-bold text-red-800 flex items-start gap-1.5">
+                              <AlertTriangle size={14} className="text-red-600 shrink-0 mt-0.5" />
+                              <span>{extraCheck.error}</span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelfAssignOpenShift(sh.id, activeEmployeeId);
+                              setSuccessMsg(
+                                t(
+                                  `🎉 Je hebt de keukendienst op ${dayLabel} (${shiftTimeText}) direct aangenomen!`,
+                                  `🎉 You claimed the kitchen shift on ${dayLabel} (${shiftTimeText})!`
+                                )
+                              );
+                              setTimeout(() => setSuccessMsg(null), 5000);
+                            }}
+                            className="w-full py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs uppercase rounded-xl shadow-xs transition active:scale-95 cursor-pointer"
+                          >
+                            {t('⚡ Direct Inspringen (Keuken)', '⚡ Claim Kitchen Shift')}
+                          </button>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -4049,41 +4083,62 @@ export default function StaffPortal({
 
                           {/* Action button */}
                           <div className="pt-2 border-t border-slate-100 mt-2 space-y-2">
-                            {onSelfAssignOpenShift && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onSelfAssignOpenShift(shift.id, activeEmployeeId);
-                                }}
-                                className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
-                              >
-                                <span>{t('⚡ Direct Jezelf Inplannen (Dienst aannemen)', '⚡ Claim Shift Instantly')}</span>
-                              </button>
-                            )}
+                            {(() => {
+                              const extraCheck = validateExtraConsecutiveDays(
+                                currentEmployee,
+                                { day: shift.day, weekNumber: shift.weekNumber || CURRENT_WEEK_NUMBER },
+                                shifts,
+                                shift.id,
+                                lang
+                              );
+                              if (!extraCheck.valid) {
+                                return (
+                                  <div className="w-full p-2.5 bg-red-50 border border-red-300 rounded-xl text-[11px] font-bold text-red-800 flex items-start gap-1.5">
+                                    <AlertTriangle size={14} className="text-red-600 shrink-0 mt-0.5" />
+                                    <span>{extraCheck.error}</span>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <>
+                                  {onSelfAssignOpenShift && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onSelfAssignOpenShift(shift.id, activeEmployeeId);
+                                      }}
+                                      className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-md transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+                                    >
+                                      <span>{t('⚡ Direct Jezelf Inplannen (Dienst aannemen)', '⚡ Claim Shift Instantly')}</span>
+                                    </button>
+                                  )}
 
-                            {req && (hasSignedUp ? (
-                              <button
-                                type="button"
-                                onClick={() => onCancelSignUpOpenShift && onCancelSignUpOpenShift(req.id, activeEmployeeId)}
-                                className="w-full py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-bold rounded-xl border border-slate-200 hover:border-rose-200 transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
-                              >
-                                <X size={13} />
-                                <span>{t('Mijn kandidaatstelling intrekken', 'Withdraw my application')}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (onSignUpForOpenShift && currentEmployee) {
-                                    onSignUpForOpenShift(req.id, activeEmployeeId, currentEmployee.name, t('Beschikbaar voor deze shift', 'Available for this shift'));
-                                  }
-                                }}
-                                className="w-full py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold uppercase tracking-tight rounded-xl shadow-2xs transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
-                              >
-                                <Check size={13} className="stroke-[3]" />
-                                <span>{t('🙋 Ik kan ook inspringen (Aanmelden)', '🙋 I can also cover (Apply)')}</span>
-                              </button>
-                            ))}
+                                  {req && (hasSignedUp ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onCancelSignUpOpenShift && onCancelSignUpOpenShift(req.id, activeEmployeeId)}
+                                      className="w-full py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-bold rounded-xl border border-slate-200 hover:border-rose-200 transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
+                                    >
+                                      <X size={13} />
+                                      <span>{t('Mijn kandidaatstelling intrekken', 'Withdraw my application')}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (onSignUpForOpenShift && currentEmployee) {
+                                          onSignUpForOpenShift(req.id, activeEmployeeId, currentEmployee.name, t('Beschikbaar voor deze shift', 'Available for this shift'));
+                                        }
+                                      }}
+                                      className="w-full py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold uppercase tracking-tight rounded-xl shadow-2xs transition duration-150 active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+                                    >
+                                      <Check size={13} className="stroke-[3]" />
+                                      <span>{t('🙋 Ik kan ook inspringen (Aanmelden)', '🙋 I can also cover (Apply)')}</span>
+                                    </button>
+                                  ))}
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       );
@@ -4267,10 +4322,27 @@ export default function StaffPortal({
                                 isMinorStudent(currentEmployee) &&
                                 isShiftEndingAfter23(shift.endTime);
 
+                              const extraCheck = validateExtraConsecutiveDays(
+                                currentEmployee,
+                                { day: shift.day, weekNumber: shift.weekNumber || CURRENT_WEEK_NUMBER },
+                                shifts,
+                                shift.id,
+                                lang
+                              );
+
                               if (minorBlocked) {
                                 return (
                                   <div className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
                                     {t('Minderjarigen (-18) mogen geen zaalshift na 23:00 overnemen.', 'Minors (-18) cannot take over floor shifts ending after 23:00.')}
+                                  </div>
+                                );
+                              }
+
+                              if (!extraCheck.valid) {
+                                return (
+                                  <div className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-300 rounded-xl px-3 py-2 flex items-start gap-1.5">
+                                    <AlertTriangle size={14} className="text-red-600 shrink-0 mt-0.5" />
+                                    <span>{extraCheck.error}</span>
                                   </div>
                                 );
                               }
@@ -7030,6 +7102,7 @@ export default function StaffPortal({
             } catch {}
           }}
           shifts={scopedPortalShifts}
+          allShifts={shifts}
           currentEmployee={currentEmployee}
           onSelfAssignOpenShift={(shiftId, empId) => {
             if (onSelfAssignOpenShift) {

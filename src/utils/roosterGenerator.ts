@@ -1,5 +1,5 @@
 import { Shift, Employee, EmployeeAvailability, Department } from '../types';
-import { isMinorStudent, isShiftEndingAfter23, calculateShiftDurationHours } from './employeeAgeUtils';
+import { isMinorStudent, isShiftEndingAfter23, calculateShiftDurationHours, validateExtraConsecutiveDays } from './employeeAgeUtils';
 import { getEffectiveEmployeeAvailability, SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
 import { getOpenOptionLabel, getSluitOptionLabel } from './availabilityTimeOptions';
 
@@ -241,7 +241,8 @@ export function generateSmartAutoPlan(
   employees: Employee[],
   availabilities: EmployeeAvailability[] = [],
   forcePublished = false,
-  departmentScope?: Department
+  departmentScope?: Department,
+  existingShifts: Shift[] = []
 ): Shift[] {
   if (!employees || employees.length === 0) {
     return [];
@@ -309,6 +310,11 @@ export function generateSmartAutoPlan(
       for (const emp of pool) {
         // Hard constraint: An employee cannot work twice on the same day
         if (assignedToday.has(emp.id)) {
+          continue;
+        }
+
+        // Wettelijke regel: Extra-personeel mag maximaal 2 opeenvolgende dagen werken (nooit een 3e dag op rij)
+        if (!validateExtraConsecutiveDays(emp, { day, weekNumber }, [...existingShifts, ...generatedShifts]).valid) {
           continue;
         }
 
@@ -450,11 +456,13 @@ export function generateSmartAutoPlan(
       // If no valid candidate was found (e.g. extreme shortage), fallback to any employee not working today
       if (!bestCandidate) {
         const isClosingRole = slot.roleType === 'sluit' || slot.roleType === 'hulpsluit';
+        const combinedSoFar = [...existingShifts, ...generatedShifts];
         bestCandidate = pool.find(e => {
           if (assignedToday.has(e.id)) return false;
           if (isClosingRole && isMinorStudent(e)) return false;
+          if (!validateExtraConsecutiveDays(e, { day, weekNumber }, combinedSoFar).valid) return false;
           return true;
-        }) || pool.find(e => !isClosingRole || !isMinorStudent(e)) || pool[0];
+        }) || pool.find(e => (!isClosingRole || !isMinorStudent(e)) && validateExtraConsecutiveDays(e, { day, weekNumber }, combinedSoFar).valid) || null;
       }
 
       if (bestCandidate) {

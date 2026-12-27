@@ -1,5 +1,12 @@
 import { Department, Employee, Shift } from '../types';
-import { SPECIAL_DAYS_WEEK_NUMBER, isKitchenEarlyCloseDay } from './weekUtils';
+import {
+  CURRENT_WEEK_NUMBER,
+  SPECIAL_DAYS_LIST,
+  SPECIAL_DAYS_WEEK_NUMBER,
+  getDateOfISOWeek,
+  getISOYearForWeek,
+  isKitchenEarlyCloseDay
+} from './weekUtils';
 
 export const KITCHEN_FULL_DAY_HOURS = 13;
 export const KITCHEN_DEFAULT_END_HOUR = 23;
@@ -54,6 +61,14 @@ export function formatBirthDate(birthDate?: string | null): string {
 export function isStudent(employee?: { statuut?: string } | null): boolean {
   if (!employee) return false;
   return (employee.statuut || '').toLowerCase() === 'student';
+}
+
+/**
+ * Checks whether an employee works under the Belgian Horeca "Extra" (gelegenheidsarbeider) statuut.
+ */
+export function isExtraEmployee(employee?: { statuut?: string } | null): boolean {
+  if (!employee) return false;
+  return (employee.statuut || '').trim().toLowerCase() === 'extra';
 }
 
 /**
@@ -507,6 +522,122 @@ export function validateMinorShift(
   }
 
   return { valid: true, isMinor: true, age, shiftHours };
+}
+
+export const MAX_EXTRA_CONSECUTIVE_DAYS = 2;
+
+export interface ExtraConsecutiveDaysValidationResult {
+  valid: boolean;
+  isExtra: boolean;
+  consecutiveDaysCount: number;
+  streakDates: string[];
+  error?: string;
+}
+
+const MS_PER_DAY = 86400000;
+const SHORT_WEEKDAYS_NL = ['Zo', 'Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za'];
+const SHORT_WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/**
+ * Resolves a shift's (weekNumber, day) pair to an absolute UTC calendar day number
+ * (days since Unix epoch). Handles ISO weeks, cross-week / year boundaries, and
+ * Special Days (week 99).
+ */
+export function getShiftCalendarDayIndex(weekNumber?: number, day?: number): number | null {
+  if (day === undefined || day === null || Number.isNaN(day)) return null;
+  const wk = weekNumber !== undefined && weekNumber !== null ? weekNumber : CURRENT_WEEK_NUMBER;
+
+  if (wk === SPECIAL_DAYS_WEEK_NUMBER) {
+    const specialDay = SPECIAL_DAYS_LIST[day];
+    if (!specialDay?.isoDate) return null;
+    const parts = specialDay.isoDate.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+    const utcMs = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    return Math.floor(utcMs / MS_PER_DAY);
+  }
+
+  const mon = getDateOfISOWeek(wk, getISOYearForWeek(wk));
+  const targetMs = mon.getTime() + day * MS_PER_DAY;
+  return Math.floor(targetMs / MS_PER_DAY);
+}
+
+function formatCalendarDayIndex(dayIndex: number, lang: 'nl' | 'en' = 'nl'): string {
+  const d = new Date(dayIndex * MS_PER_DAY);
+  const weekday = (lang === 'en' ? SHORT_WEEKDAYS_EN : SHORT_WEEKDAYS_NL)[d.getUTCDay()];
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  return `${weekday} ${dd}/${mm}`;
+}
+
+/**
+ * Validates that an employee working as "Extra" (gelegenheidsarbeider) is NEVER scheduled
+ * for 3 or more consecutive calendar days (Belgian Horeca PC 302 rule: max 2 consecutive days).
+ * Evaluates across all weeks (including Sat+Sun+Mon week boundaries and Special Days).
+ * Multiple shifts on the same calendar date count as 1 day.
+ */
+export function validateExtraConsecutiveDays(
+  employee?: Employee | null,
+  shift?: { day?: number; weekNumber?: number },
+  allShifts: Shift[] = [],
+  currentShiftId?: string,
+  lang: 'nl' | 'en' = 'nl'
+): ExtraConsecutiveDaysValidationResult {
+  if (!employee || !isExtraEmployee(employee)) {
+    return { valid: true, isExtra: false, consecutiveDaysCount: 0, streakDates: [] };
+  }
+
+  const targetDayIdx = getShiftCalendarDayIndex(shift?.weekNumber, shift?.day);
+  if (targetDayIdx === null) {
+    return { valid: true, isExtra: true, consecutiveDaysCount: 0, streakDates: [] };
+  }
+
+  const workedDays = new Set<number>();
+  allShifts.forEach(s => {
+    if (!s || s.employeeId !== employee.id) return;
+    if (s.employeeId === 'open_shift' || s.status === 'archived') return;
+    if (currentShiftId && s.id === currentShiftId) return;
+    const idx = getShiftCalendarDayIndex(s.weekNumber, s.day);
+    if (idx !== null) {
+      workedDays.add(idx);
+    }
+  });
+
+  workedDays.add(targetDayIdx);
+
+  let startIdx = targetDayIdx;
+  while (workedDays.has(startIdx - 1)) {
+    startIdx--;
+  }
+  let endIdx = targetDayIdx;
+  while (workedDays.has(endIdx + 1)) {
+    endIdx++;
+  }
+
+  const consecutiveDaysCount = endIdx - startIdx + 1;
+  const streakDates: string[] = [];
+  for (let i = startIdx; i <= endIdx; i++) {
+    streakDates.push(formatCalendarDayIndex(i, lang));
+  }
+
+  if (consecutiveDaysCount > MAX_EXTRA_CONSECUTIVE_DAYS) {
+    return {
+      valid: false,
+      isExtra: true,
+      consecutiveDaysCount,
+      streakDates,
+      error:
+        lang === 'en'
+          ? `Error: ${employee.name} works as Extra and cannot be scheduled for a 3rd consecutive day (max ${MAX_EXTRA_CONSECUTIVE_DAYS} consecutive days). This shift would create ${consecutiveDaysCount} consecutive days (${streakDates.join(', ')}).`
+          : `Foutmelding: ${employee.name} werkt als Extra en mag geen 3e dag op rij worden ingepland (maximaal ${MAX_EXTRA_CONSECUTIVE_DAYS} opeenvolgende dagen). Met deze shift zou dit ${consecutiveDaysCount} dagen op rij zijn (${streakDates.join(', ')}).`
+    };
+  }
+
+  return {
+    valid: true,
+    isExtra: true,
+    consecutiveDaysCount,
+    streakDates
+  };
 }
 
 export const VAST_CONTRACT_WEEKLY_HOURS = 38;

@@ -107,6 +107,7 @@ import {
 } from './utils/freedShiftNotificationUtils';
 import { useLanguage } from './contexts/LanguageContext';
 import { formatShiftRangeDisplay, getDayName, getDeptLabel, getLocalizedDayDateInfo } from './utils/i18n';
+import { validateExtraConsecutiveDays } from './utils/employeeAgeUtils';
 import { isKitchenRelatedNotice, resolveNoticeDepartment, pruneExpiredNotices } from './utils/noticeUtils';
 import {
   canViewKitchenPlanning,
@@ -2321,11 +2322,6 @@ export default function App() {
     const req = swapRequests.find(r => r.id === requestId);
     if (!req) return;
 
-    // Set request status to approved
-    const nextSwaps = swapRequests.map(r => r.id === requestId ? { ...r, status: 'approved' as const } : r);
-    setSwapRequests(nextSwaps);
-    saveSwapRequestsToCloud(nextSwaps);
-
     // Update shift owner in current state
     const targetShift = shifts.find(s => s.id === req.shiftId);
     if (targetShift) {
@@ -2337,13 +2333,35 @@ export default function App() {
         if (req.candidates && req.candidates.length > 0) {
           finalReceiverId = req.candidates[0].employeeId;
         } else {
-          // Automatic assignment to another active colleague
-          const candidates = employees.filter(e => e.id !== req.requesterId && e.role === oldOwner?.role && e.active);
-          finalReceiverId = candidates.length > 0 ? candidates[0].id : employees[employees.length - 1].id;
+          // Automatic assignment to another active colleague (excluding Extra staff who would hit 3 consecutive days)
+          const candidates = employees.filter(e =>
+            e.id !== req.requesterId &&
+            e.role === oldOwner?.role &&
+            e.active &&
+            validateExtraConsecutiveDays(e, { day: targetShift.day, weekNumber: targetShift.weekNumber || CURRENT_WEEK_NUMBER }, shifts, targetShift.id).valid
+          );
+          finalReceiverId = candidates.length > 0 ? candidates[0].id : undefined;
         }
       }
 
-      const newOwner = employees.find(e => e.id === finalReceiverId);
+      const newOwner = finalReceiverId ? employees.find(e => e.id === finalReceiverId) : undefined;
+      if (newOwner) {
+        const extraCheck = validateExtraConsecutiveDays(
+          newOwner,
+          { day: targetShift.day, weekNumber: targetShift.weekNumber || CURRENT_WEEK_NUMBER },
+          shifts,
+          targetShift.id
+        );
+        if (!extraCheck.valid) {
+          return;
+        }
+      }
+      if (!finalReceiverId) return;
+
+      // Set request status to approved
+      const nextSwaps = swapRequests.map(r => r.id === requestId ? { ...r, status: 'approved' as const } : r);
+      setSwapRequests(nextSwaps);
+      saveSwapRequestsToCloud(nextSwaps);
 
       // Mutate shift assignment and remove open shift flag & default open-shift note
       const swapNow = Date.now();
@@ -2587,6 +2605,14 @@ export default function App() {
     const emp = employees.find(e => e.id === employeeId);
     if (!targetShift || !emp) return;
 
+    const extraCheck = validateExtraConsecutiveDays(
+      emp,
+      { day: targetShift.day, weekNumber: targetShift.weekNumber || CURRENT_WEEK_NUMBER },
+      shifts,
+      targetShift.id
+    );
+    if (!extraCheck.valid) return;
+
     // Mutate shift assignment: claim open shift and strip open-shift call-to-action note
     const claimNow = Date.now();
     const isInWeekClaim = isTimestampDuringWeek(targetShift.weekNumber || CURRENT_WEEK_NUMBER, claimNow);
@@ -2682,6 +2708,14 @@ export default function App() {
     const targetShift = shifts.find(s => s.id === req.shiftId);
     const newOwner = employees.find(e => e.id === acceptingEmployeeId);
     if (!targetShift || !newOwner) return;
+
+    const extraCheck = validateExtraConsecutiveDays(
+      newOwner,
+      { day: targetShift.day, weekNumber: targetShift.weekNumber || CURRENT_WEEK_NUMBER },
+      shifts,
+      targetShift.id
+    );
+    if (!extraCheck.valid) return;
 
     const oldOwner = employees.find(e => e.id === (req.requesterId || targetShift.employeeId));
     const oldOwnerName = oldOwner?.name || 'Collega';

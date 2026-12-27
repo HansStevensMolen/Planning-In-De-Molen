@@ -155,9 +155,11 @@ import {
   calculateAge,
   formatBirthDate,
   isStudent,
+  isExtraEmployee,
   isMinorStudent,
   isStudentMissingBirthDate,
   validateMinorShift,
+  validateExtraConsecutiveDays,
   isShiftEndingAfter23,
   calculateShiftDurationHours,
   calculateEmployeeWeeklyHours,
@@ -827,9 +829,30 @@ export default function ManagerDashboard({
     const previousWeek = selectedManagerWeek - 1;
     const sourceShifts = actionScopedShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === previousWeek);
     const defaultStatus = getDefaultNewShiftStatus(selectedManagerWeek);
-    sourceShifts.forEach(s => {
+    const simulatedShifts: Shift[] = [...shifts];
+    let copiedCount = 0;
+    const skippedExtraNames: string[] = [];
+
+    sourceShifts.forEach((s, idx) => {
       const sDept = getShiftDepartment(s, employees);
-      onAddShift({
+      const emp = employees.find(e => e.id === s.employeeId);
+      if (emp && s.employeeId !== 'open_shift') {
+        const extraCheck = validateExtraConsecutiveDays(
+          emp,
+          { day: s.day, weekNumber: selectedManagerWeek },
+          simulatedShifts,
+          undefined,
+          lang
+        );
+        if (!extraCheck.valid) {
+          if (!skippedExtraNames.includes(emp.name)) {
+            skippedExtraNames.push(emp.name);
+          }
+          return;
+        }
+      }
+
+      const nextShiftData = {
         employeeId: s.employeeId,
         department: sDept,
         weekNumber: selectedManagerWeek,
@@ -839,21 +862,30 @@ export default function ManagerDashboard({
         notes: s.notes ? `${s.notes} (${t('Kopie', 'Copy')} W${previousWeek})` : t(`Kopie uit Week ${previousWeek}`, `Copied from Week ${previousWeek}`),
         status: defaultStatus,
         acknowledged: false
-      });
+      };
+      onAddShift(nextShiftData);
+      simulatedShifts.push({ ...nextShiftData, id: `sim_copy_${idx}`, updatedAt: Date.now() });
+      copiedCount++;
     });
     setShowCopyWeekModal(false);
+    const skippedNote = skippedExtraNames.length > 0
+      ? t(
+          ` ⚠️ Let op: ${skippedExtraNames.join(', ')} (Extra) werd(en) op een 3e dag op rij overgeslagen.`,
+          ` ⚠️ Note: ${skippedExtraNames.join(', ')} (Extra) skipped where it would create a 3rd consecutive day.`
+        )
+      : '';
     setSixWeeksSuccessMsg(
-      defaultStatus === 'published'
+      (defaultStatus === 'published'
         ? t(
-            `Succes! ${sourceShifts.length} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} en direct gepubliceerd!`,
-            `Success! ${sourceShifts.length} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} and published!`
+            `Succes! ${copiedCount} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} en direct gepubliceerd!`,
+            `Success! ${copiedCount} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} and published!`
           )
         : t(
-            `Succes! ${sourceShifts.length} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} als concept!`,
-            `Success! ${sourceShifts.length} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} as drafts!`
-          )
+            `Succes! ${copiedCount} diensten uit Week ${previousWeek} zijn gekopieerd naar Week ${selectedManagerWeek} als concept!`,
+            `Success! ${copiedCount} shifts from Week ${previousWeek} were copied to Week ${selectedManagerWeek} as drafts!`
+          )) + skippedNote
     );
-    setTimeout(() => setSixWeeksSuccessMsg(null), 6000);
+    setTimeout(() => setSixWeeksSuccessMsg(null), 6500);
   };
 
   // Action: Clear active week's schedule (Wis knop / Ontwerp wissen) — scoped to active department when viewing Zaal or Keuken planning
@@ -1141,7 +1173,15 @@ export default function ManagerDashboard({
       lang
     );
 
-    if (!minorValidation.valid) {
+    const extraValidation = validateExtraConsecutiveDays(
+      emp,
+      { day: dayIdx, weekNumber: selectedManagerWeek },
+      shifts,
+      undefined,
+      lang
+    );
+
+    if (!minorValidation.valid || !extraValidation.valid) {
       setIsConfirmingDeleteShift(false);
       setSelectedShift({
         isNew: true,
@@ -1156,11 +1196,17 @@ export default function ManagerDashboard({
         acknowledged: false
       });
       setShiftValidationError(
-        minorValidation.error ||
-          t(
-            'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.',
-            'This shift is not legally permitted for minor students.'
-          )
+        !minorValidation.valid
+          ? (minorValidation.error ||
+              t(
+                'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.',
+                'This shift is not legally permitted for minor students.'
+              ))
+          : (extraValidation.error ||
+              t(
+                'Een medewerker met statuut Extra mag geen 3e dag op rij worden ingepland.',
+                'An Extra employee cannot be scheduled for a 3rd consecutive day.'
+              ))
       );
       setShowShiftModal(true);
       return;
@@ -1528,7 +1574,8 @@ export default function ManagerDashboard({
     const assignedEmp = employees.find(e => e.id === effectiveEmpId);
 
     // Controleer strikte arbeidswetgeving voor minderjarige studenten (< 18: max 23u00 en max 8u/dag)
-    if (assignedEmp) {
+    // én Extra-statuut regel (maximaal 2 opeenvolgende dagen, nooit een 3e dag op rij)
+    if (assignedEmp && effectiveEmpId !== 'open_shift') {
       const minorValidation = validateMinorShift(
         assignedEmp,
         { startTime: selectedShift.startTime, endTime: finalEndTime, day: selectedShift.day, weekNumber: targetWeekNumber, department: shiftDept },
@@ -1543,6 +1590,25 @@ export default function ManagerDashboard({
             t(
               'Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.',
               'This shift is not legally permitted for minor students.'
+            )
+        );
+        return;
+      }
+
+      const extraValidation = validateExtraConsecutiveDays(
+        assignedEmp,
+        { day: selectedShift.day, weekNumber: targetWeekNumber },
+        shifts,
+        selectedShift.id,
+        lang
+      );
+
+      if (!extraValidation.valid) {
+        setShiftValidationError(
+          extraValidation.error ||
+            t(
+              'Foutmelding: Een medewerker met statuut Extra mag geen 3e dag op rij worden ingepland.',
+              'Error: An Extra employee cannot be scheduled for a 3rd consecutive day.'
             )
         );
         return;
@@ -1855,12 +1921,19 @@ export default function ManagerDashboard({
       return;
     }
 
+    const otherWeekShifts = shifts.filter(s => {
+      const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek;
+      if (!sameWeek) return true;
+      return planningActiveDept ? getShiftDepartment(s, employees) !== planningActiveDept : false;
+    });
+
     const newPlannedShifts = generateSmartAutoPlan(
       autoPlanWeek,
       pool,
       availabilities,
       false,
-      planningActiveDept || undefined
+      planningActiveDept || undefined,
+      otherWeekShifts
     );
 
     if (newPlannedShifts.length === 0) {
@@ -1868,11 +1941,6 @@ export default function ManagerDashboard({
       return;
     }
 
-    const otherWeekShifts = shifts.filter(s => {
-      const sameWeek = (s.weekNumber || CURRENT_WEEK_NUMBER) === autoPlanWeek;
-      if (!sameWeek) return true;
-      return planningActiveDept ? getShiftDepartment(s, employees) !== planningActiveDept : false;
-    });
     const combinedShifts = [...otherWeekShifts, ...newPlannedShifts];
     const deptSuffix = planningActiveDept ? ` (${getDeptLabel(planningActiveDept, lang)})` : '';
 
@@ -5243,14 +5311,56 @@ export default function ManagerDashboard({
                   const dept: Department = isKitchenMode ? 'keuken' : (shiftData.department || emp?.department || 'zaal');
                   const targetWeek = shiftData.weekNumber || selectedManagerWeek;
                   const defaultStatus = getDefaultNewShiftStatus(targetWeek);
+                  const resolvedStart = shiftData.startTime || (dept === 'keuken' ? '16u00' : '16:00');
+                  const resolvedEnd = dept === 'keuken' ? '' : (shiftData.endTime || '23:00');
+
+                  if (emp && shiftData.employeeId !== 'open_shift') {
+                    const minorCheck = validateMinorShift(
+                      emp,
+                      { startTime: resolvedStart, endTime: resolvedEnd, day: shiftData.day, weekNumber: targetWeek, department: dept },
+                      shifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === targetWeek),
+                      undefined,
+                      lang
+                    );
+                    const extraCheck = validateExtraConsecutiveDays(
+                      emp,
+                      { day: shiftData.day, weekNumber: targetWeek },
+                      shifts,
+                      undefined,
+                      lang
+                    );
+                    if (!minorCheck.valid || !extraCheck.valid) {
+                      setIsConfirmingDeleteShift(false);
+                      setSelectedShift({
+                        isNew: true,
+                        employeeId: emp.id,
+                        department: dept,
+                        weekNumber: targetWeek,
+                        day: shiftData.day,
+                        startTime: resolvedStart,
+                        endTime: resolvedEnd,
+                        notes: shiftData.notes || '',
+                        status: defaultStatus,
+                        acknowledged: false
+                      });
+                      setShiftValidationError(
+                        !minorCheck.valid
+                          ? (minorCheck.error || t('Deze dienst is wettelijk niet toegestaan voor minderjarige studenten.', 'This shift is not legally permitted for minor students.'))
+                          : (extraCheck.error || t('Foutmelding: Een medewerker met statuut Extra mag geen 3e dag op rij worden ingepland.', 'Error: An Extra employee cannot be scheduled for a 3rd consecutive day.'))
+                      );
+                      setShowShiftModal(true);
+                      return;
+                    }
+                  }
+
                   const newShift: Shift = {
                     id: `shift_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                     employeeId: shiftData.employeeId,
                     department: dept,
                     weekNumber: targetWeek,
                     day: shiftData.day,
-                    startTime: shiftData.startTime || (dept === 'keuken' ? '16u00' : '16:00'),
-                    endTime: dept === 'keuken' ? '' : (shiftData.endTime || '23:00'),
+                    startTime: resolvedStart,
+                    endTime: resolvedEnd,
                     notes: shiftData.notes || '',
                     status: defaultStatus,
                     acknowledged: false,
@@ -6904,10 +7014,21 @@ export default function ManagerDashboard({
                                     ignoreMaxWeeklyLimit: isKitchenMode || shift.department === 'keuken' || candEmp?.department === 'keuken',
                                     department: shift.department || candEmp?.department
                                   });
+                                  const candExtraValidation = validateExtraConsecutiveDays(
+                                    candEmp,
+                                    { day: shift.day, weekNumber: candWeekNum },
+                                    shifts,
+                                    shift.id,
+                                    lang
+                                  );
                                   return (
                                     <div 
                                       key={cand.employeeId}
-                                      className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                                      className={`rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
+                                        !candExtraValidation.valid
+                                          ? 'bg-red-50/90 border-red-300'
+                                          : 'bg-emerald-50/60 border-emerald-200'
+                                      }`}
                                     >
                                       <div>
                                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -6930,6 +7051,12 @@ export default function ManagerDashboard({
                                         {cand.note && (
                                           <p className="text-[11px] text-slate-600 italic mt-0.5">"{cand.note}"</p>
                                         )}
+                                        {!candExtraValidation.valid && (
+                                          <p className="text-[11px] text-red-700 font-bold mt-1 flex items-start gap-1">
+                                            <AlertTriangle size={13} className="shrink-0 mt-0.5 text-red-600" />
+                                            <span>{candExtraValidation.error}</span>
+                                          </p>
+                                        )}
                                         <p className="text-[9px] text-slate-400 font-medium mt-0.5">
                                           Ingetekend op: {new Date(cand.signedUpAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                         </p>
@@ -6937,15 +7064,22 @@ export default function ManagerDashboard({
 
                                       <button
                                         type="button"
+                                        disabled={!candExtraValidation.valid}
+                                        title={!candExtraValidation.valid ? candExtraValidation.error : undefined}
                                         onClick={() => {
+                                          if (!candExtraValidation.valid) return;
                                           onApproveSwap(req.id, cand.employeeId);
                                           setSixWeeksSuccessMsg(`🎉 Openstaande dienst succesvol toegewezen aan ${cand.employeeName}!`);
                                           setTimeout(() => setSixWeeksSuccessMsg(null), 5000);
                                         }}
-                                        className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-1 shadow-xs transition active:scale-95 cursor-pointer shrink-0"
+                                        className={`px-3 py-2 rounded-xl text-xs font-black uppercase tracking-tight flex items-center justify-center gap-1 shadow-xs transition shrink-0 ${
+                                          !candExtraValidation.valid
+                                            ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                                            : 'bg-emerald-600 hover:bg-emerald-700 text-white active:scale-95 cursor-pointer'
+                                        }`}
                                       >
                                         <Check size={13} className="stroke-[3]" />
-                                        <span>Toewijzen ✓</span>
+                                        <span>{!candExtraValidation.valid ? t('Geblokkeerd (3e dag)', 'Blocked (3rd day)') : 'Toewijzen ✓'}</span>
                                       </button>
                                     </div>
                                   );
@@ -7078,23 +7212,51 @@ export default function ManagerDashboard({
                             </blockquote>
                           </div>
 
-                          {req.status === 'pending' && (
-                            <div className="flex space-x-2 pt-2">
-                              <button
-                                onClick={() => onDeclineSwap(req.id)}
-                                className="flex-1 py-2.5 border-2 border-orange-200 hover:bg-orange-50 text-orange-700 hover:text-orange-900 text-xs font-black uppercase tracking-tight rounded-xl transition"
-                              >
-                                Weigeren
-                              </button>
-                              <button
-                                onClick={() => onApproveSwap(req.id)}
-                                className="flex-1 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-tight rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5"
-                              >
-                                <Check size={14} className="stroke-[3]" />
-                                <span>Goedkeuren +</span>
-                              </button>
-                            </div>
-                          )}
+                          {req.status === 'pending' && (() => {
+                            const targetExtraValidation = targetEmp
+                              ? validateExtraConsecutiveDays(
+                                  targetEmp,
+                                  { day: shift.day, weekNumber: shift.weekNumber || selectedManagerWeek },
+                                  shifts,
+                                  shift.id,
+                                  lang
+                                )
+                              : { valid: true, error: undefined };
+                            return (
+                              <div className="space-y-2 pt-2">
+                                {!targetExtraValidation.valid && (
+                                  <div className="bg-red-50 border border-red-300 rounded-xl p-2.5 text-[11px] font-bold text-red-800 flex items-start gap-1.5">
+                                    <AlertTriangle size={14} className="text-red-600 shrink-0 mt-0.5" />
+                                    <span>{targetExtraValidation.error}</span>
+                                  </div>
+                                )}
+                                <div className="flex space-x-2">
+                                  <button
+                                    onClick={() => onDeclineSwap(req.id)}
+                                    className="flex-1 py-2.5 border-2 border-orange-200 hover:bg-orange-50 text-orange-700 hover:text-orange-900 text-xs font-black uppercase tracking-tight rounded-xl transition"
+                                  >
+                                    Weigeren
+                                  </button>
+                                  <button
+                                    disabled={!targetExtraValidation.valid}
+                                    title={!targetExtraValidation.valid ? targetExtraValidation.error : undefined}
+                                    onClick={() => {
+                                      if (!targetExtraValidation.valid) return;
+                                      onApproveSwap(req.id);
+                                    }}
+                                    className={`flex-1 py-2.5 text-xs font-black uppercase tracking-tight rounded-xl shadow-lg transition flex items-center justify-center space-x-1.5 ${
+                                      !targetExtraValidation.valid
+                                        ? 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none'
+                                        : 'bg-orange-500 hover:bg-orange-600 text-white cursor-pointer'
+                                    }`}
+                                  >
+                                    <Check size={14} className="stroke-[3]" />
+                                    <span>{!targetExtraValidation.valid ? t('Geblokkeerd (3e dag)', 'Blocked (3rd day)') : 'Goedkeuren +'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -9188,12 +9350,35 @@ export default function ManagerDashboard({
               currentAssignedEmp,
               { startTime: selectedShift.startTime, endTime: isKitchenShiftModal ? '' : (selectedShift.endTime || ''), day: selectedShift.day, weekNumber: modalWeekNumber, department: effectiveModalDept },
               scopedShifts.filter(s => s.weekNumber === modalWeekNumber),
-              selectedShift.id
+              selectedShift.id,
+              lang
             )
           : { valid: true, isMinor: false, age: null, shiftHours: 0, error: undefined };
 
-        const hasValidationError = !currentShiftValidation.valid || Boolean(shiftValidationError);
-        const activeErrorMessage = currentShiftValidation.error || shiftValidationError;
+        const extraConsecutiveValidation =
+          currentAssignedEmp &&
+          selectedShift.employeeId !== 'open_shift' &&
+          selectedShift.day !== undefined
+            ? validateExtraConsecutiveDays(
+                currentAssignedEmp,
+                { day: selectedShift.day, weekNumber: modalWeekNumber },
+                shifts,
+                selectedShift.id,
+                lang
+              )
+            : { valid: true, isExtra: false, consecutiveDaysCount: 0, streakDates: [], error: undefined };
+
+        const isShiftValid = currentShiftValidation.valid && extraConsecutiveValidation.valid;
+        const hasValidationError = !isShiftValid || Boolean(shiftValidationError);
+        const activeErrorMessage = !currentShiftValidation.valid
+          ? currentShiftValidation.error
+          : !extraConsecutiveValidation.valid
+            ? extraConsecutiveValidation.error
+            : shiftValidationError;
+        const isExtraValidationError =
+          currentShiftValidation.valid &&
+          (!extraConsecutiveValidation.valid ||
+            Boolean(shiftValidationError && /extra|opeenvolgende|consecutive/i.test(shiftValidationError)));
 
         // Urenberekening voor deze dienst & week om weeklimiet (>50u vast / >45u overig) en contractnorm (<38u vast) live te bewaken
         const otherShiftsInWeek = scopedShifts.filter(s =>
@@ -9286,9 +9471,25 @@ export default function ManagerDashboard({
                 <div className="bg-red-50 border-2 border-red-500 rounded-2xl p-3 text-xs text-red-900 flex items-start gap-2">
                   <AlertTriangle className="w-5 h-5 text-red-650 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-black text-red-700 uppercase tracking-tight">Wettelijke Arbeidsbeperking (-18 Jaar)</p>
+                    <p className="font-black text-red-700 uppercase tracking-tight">
+                      {isExtraValidationError
+                        ? t('Foutmelding: Extra-statuut (Max. 2 Dagen op Rij)', 'Error: Extra Status (Max 2 Consecutive Days)')
+                        : t('Wettelijke Arbeidsbeperking (-18 Jaar)', 'Legal Labor Restriction (-18 Years)')}
+                    </p>
                     <p className="text-[11px] font-bold text-red-800 mt-0.5">{activeErrorMessage}</p>
                   </div>
+                </div>
+              )}
+
+              {currentAssignedEmp && isExtraEmployee(currentAssignedEmp) && extraConsecutiveValidation.valid && extraConsecutiveValidation.consecutiveDaysCount === 2 && (
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="font-semibold">
+                    {t(
+                      `Let op (Extra): Met deze shift staat ${currentAssignedEmp.name} op 2 opeenvolgende dagen (${extraConsecutiveValidation.streakDates.join(', ')}). Een 3e dag op rij is niet toegestaan.`,
+                      `Note (Extra): With this shift ${currentAssignedEmp.name} is at 2 consecutive days (${extraConsecutiveValidation.streakDates.join(', ')}). A 3rd consecutive day is not allowed.`
+                    )}
+                  </p>
                 </div>
               )}
 
@@ -10355,13 +10556,13 @@ export default function ManagerDashboard({
                   </button>
                   <button
                     type="submit"
-                    disabled={!currentShiftValidation.valid}
+                    disabled={!isShiftValid}
                     className={`flex-1 py-2.5 text-white text-xs font-semibold rounded-xl shadow-sm transition ${
-                      !currentShiftValidation.valid
+                      !isShiftValid
                         ? 'bg-slate-400 cursor-not-allowed opacity-60'
                         : 'bg-indigo-600 hover:bg-indigo-700 cursor-pointer'
                     }`}
-                    title={!currentShiftValidation.valid ? currentShiftValidation.error : 'Dienst opslaan'}
+                    title={!isShiftValid ? (activeErrorMessage || t('Dienst kan niet worden opgeslagen', 'Shift cannot be saved')) : 'Dienst opslaan'}
                   >
                     Opslaan
                   </button>
