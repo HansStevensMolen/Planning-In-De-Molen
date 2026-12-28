@@ -65,6 +65,12 @@ import {
   getWeekDayComparablePreviousYear
 } from '../utils/december2026Forecast';
 import {
+  getWeekDayRevenueForecast,
+  getWeekRevenueForecasts,
+  summarizeRevenueForecasts,
+  getFilteredPredictedRevenue
+} from '../utils/revenueForecastUtils';
+import {
   timeStringToDecimalHours,
   calculateShiftDurationHours,
   calculateEmployeeWeeklyHours,
@@ -793,36 +799,58 @@ export default function AvailabilityGanttTimeline({
                           </span>
                         </div>
                       )}
-                      {dayHoursComp.comparableRevenue && (dayHoursComp.comparableRevenue.year2025 || dayHoursComp.comparableRevenue.year2026) && (
-                        <div className={`pt-0.5 mt-0.5 border-t space-y-0.5 ${isSelected ? 'border-slate-700/70' : 'border-slate-100'}`}>
-                          {dayHoursComp.comparableRevenue.year2025 && (
-                            <div
-                              className="flex items-center justify-between gap-1.5"
-                              title={`Inkomsten ${dayHoursComp.comparableRevenue.year2025.labelShort}: ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.drinkRevenue)} drank)`}
-                            >
-                              <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
-                                {dayHoursComp.comparableRevenue.isKeukenFilter ? "🍳 '25:" : "Omzet '25:"}
-                              </span>
-                              <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
-                                {formatEuroRounded(dayHoursComp.comparableRevenue.year2025.filteredRevenue)}
-                              </span>
-                            </div>
-                          )}
-                          {dayHoursComp.comparableRevenue.year2026 && (
-                            <div
-                              className="flex items-center justify-between gap-1.5"
-                              title={`Inkomsten ${dayHoursComp.comparableRevenue.year2026.labelShort}: ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.drinkRevenue)} drank)`}
-                            >
-                              <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
-                                {dayHoursComp.comparableRevenue.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
-                              </span>
-                              <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
-                                {formatEuroRounded(dayHoursComp.comparableRevenue.year2026.filteredRevenue)}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
+                        const dayRevForecast = getWeekDayRevenueForecast(selectedWeek, idx);
+                        const hasComparable = Boolean(
+                          dayHoursComp.comparableRevenue &&
+                            (dayHoursComp.comparableRevenue.year2025 || dayHoursComp.comparableRevenue.year2026)
+                        );
+                        if (!hasComparable && !dayRevForecast.hasData) return null;
+                        return (
+                          <div className={`pt-0.5 mt-0.5 border-t space-y-0.5 ${isSelected ? 'border-slate-700/70' : 'border-slate-100'}`}>
+                            {dayHoursComp.comparableRevenue?.year2025 && (
+                              <div
+                                className="flex items-center justify-between gap-1.5"
+                                title={`Inkomsten ${dayHoursComp.comparableRevenue.year2025.labelShort}: ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2025.drinkRevenue)} drank)`}
+                              >
+                                <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
+                                  {dayHoursComp.comparableRevenue.isKeukenFilter ? "🍳 '25:" : "Omzet '25:"}
+                                </span>
+                                <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
+                                  {formatEuroRounded(dayHoursComp.comparableRevenue.year2025.filteredRevenue)}
+                                </span>
+                              </div>
+                            )}
+                            {dayHoursComp.comparableRevenue?.year2026 && (
+                              <div
+                                className="flex items-center justify-between gap-1.5"
+                                title={`Inkomsten ${dayHoursComp.comparableRevenue.year2026.labelShort}: ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayHoursComp.comparableRevenue.year2026.drinkRevenue)} drank)`}
+                              >
+                                <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
+                                  {dayHoursComp.comparableRevenue.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
+                                </span>
+                                <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
+                                  {formatEuroRounded(dayHoursComp.comparableRevenue.year2026.filteredRevenue)}
+                                </span>
+                              </div>
+                            )}
+                            {dayRevForecast.hasData && (
+                              <div
+                                className="flex items-center justify-between gap-1.5"
+                                title={`Omzetvoorspelling (${dayRevForecast.methodSummary}): ${formatEuroRounded(dayRevForecast.predictedTotalRevenue)} totaal (🍳 ${formatEuroRounded(dayRevForecast.predictedKeukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRevForecast.predictedDrinkRevenue)} drank • band ${formatEuroRounded(dayRevForecast.minTotalRevenue)}–${formatEuroRounded(dayRevForecast.maxTotalRevenue)})${dayRevForecast.manualOverride ? ' • Handmatig aangepast' : ''}`}
+                              >
+                                <span className={isSelected ? 'text-indigo-300' : 'text-indigo-700'}>
+                                  {dayRevForecast.manualOverride ? 'Progn.*:' : 'Prognose:'}
+                                </span>
+                                <span className={`font-black ${isSelected ? 'text-indigo-100' : 'text-indigo-950'}`}>
+                                  {formatEuroRounded(getFilteredPredictedRevenue(dayRevForecast, effDept))}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {dayHoursComp.lastYearScope && (
                         <div
                           className={`mt-0.5 text-[8.5px] font-black px-1.5 py-0.5 rounded border text-center leading-tight ${dayHoursComp.lastYearScope.badgeMeta.compactClass}`}
@@ -859,9 +887,12 @@ export default function AvailabilityGanttTimeline({
             Alle 7 Dagen
           </span>
           {(() => {
+            const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
             const weekScheduled = Math.round(dailyHoursComparison.reduce((acc, d) => acc + d.filteredHours, 0) * 100) / 100;
             const week2025 = getDecember2026WeekComparable2025Summary(selectedWeek, selectedDeptFilter);
-            const weekRev = getComparableWeekRevenueSummary(selectedWeek, isKitchenMode ? 'keuken' : selectedDeptFilter);
+            const weekRev = getComparableWeekRevenueSummary(selectedWeek, effDept);
+            const weekRevForecast = summarizeRevenueForecasts(getWeekRevenueForecasts(selectedWeek));
+            const weekForecastVal = effDept === 'keuken' ? weekRevForecast.predictedKeukenRevenue : weekRevForecast.predictedTotalRevenue;
             return (
               <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
                 selectedDay === 'week' ? 'border-purple-700/80' : 'border-purple-200'
@@ -886,7 +917,7 @@ export default function AvailabilityGanttTimeline({
                     )}
                   </>
                 )}
-                {(weekRev.days2025 > 0 || weekRev.days2026 > 0) && (
+                {(weekRev.days2025 > 0 || weekRev.days2026 > 0 || weekRevForecast.openDaysCount > 0) && (
                   <div className={`pt-0.5 mt-0.5 border-t space-y-0.5 ${selectedDay === 'week' ? 'border-purple-700/70' : 'border-purple-200/80'}`}>
                     {weekRev.days2025 > 0 && (
                       <div className="flex items-center justify-between gap-1.5" title={`Vergelijkbare weekinkomsten 2025 (${weekRev.days2025}d): ${formatEuroRounded(weekRev.total2025)} totaal (🍳 ${formatEuroRounded(weekRev.keuken2025)} keuken)`}>
@@ -902,6 +933,17 @@ export default function AvailabilityGanttTimeline({
                           {weekRev.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
                         </span>
                         <span className="font-black">{formatEuroRounded(weekRev.filtered2026)}</span>
+                      </div>
+                    )}
+                    {weekRevForecast.openDaysCount > 0 && (
+                      <div
+                        className="flex items-center justify-between gap-1.5"
+                        title={`Weekprognose (${weekRevForecast.openDaysCount}d): ${formatEuroRounded(weekRevForecast.predictedTotalRevenue)} totaal (🍳 ${formatEuroRounded(weekRevForecast.predictedKeukenRevenue)} keuken • band ${formatEuroRounded(weekRevForecast.minTotalRevenue)}–${formatEuroRounded(weekRevForecast.maxTotalRevenue)})`}
+                      >
+                        <span className={selectedDay === 'week' ? 'text-indigo-300' : 'text-indigo-800'}>
+                          Prognose:
+                        </span>
+                        <span className="font-black">{formatEuroRounded(weekForecastVal)}</span>
                       </div>
                     )}
                   </div>
@@ -1152,6 +1194,45 @@ export default function AvailabilityGanttTimeline({
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-teal-50 text-teal-900 border border-teal-200">
                           💶 2026 ({wr.days2026}d): {formatEuroRounded(wr.filtered2026)}
                           {wr.isKeukenFilter ? ' keuken' : ` (🍳 ${formatEuroRounded(wr.keuken2026)})`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+                {(() => {
+                  const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
+                  if (selectedDay === 'week') {
+                    const wf = summarizeRevenueForecasts(getWeekRevenueForecasts(selectedWeek));
+                    if (wf.openDaysCount === 0) return null;
+                    const wfVal = effDept === 'keuken' ? wf.predictedKeukenRevenue : wf.predictedTotalRevenue;
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-black text-indigo-950 bg-indigo-50/90 border border-indigo-200 rounded-lg px-2 py-0.5 w-fit tabular-nums">
+                        <span>📈 Omzetprognose week ({wf.openDaysCount}d): {formatEuroRounded(wfVal)}</span>
+                        {effDept === 'keuken' ? (
+                          <span className="font-bold text-indigo-800">keuken</span>
+                        ) : (
+                          <span className="font-bold text-indigo-800">
+                            (🍳 {formatEuroRounded(wf.predictedKeukenRevenue)} keuken · 🍺 {formatEuroRounded(wf.predictedDrinkRevenue)} drank)
+                          </span>
+                        )}
+                      </div>
+                    );
+                  }
+                  const df = getWeekDayRevenueForecast(selectedWeek, selectedDay);
+                  if (!df.hasData) return null;
+                  return (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-black text-indigo-950 bg-indigo-50/90 border border-indigo-200 rounded-lg px-2 py-0.5 w-fit tabular-nums"
+                      title={`${df.methodSummary} • Bandbreedte: ${formatEuroRounded(df.minTotalRevenue)} – ${formatEuroRounded(df.maxTotalRevenue)}`}
+                    >
+                      <span>
+                        📈 Omzetprognose{df.manualOverride ? ' (aangepast)' : ''}: {formatEuroRounded(getFilteredPredictedRevenue(df, effDept))}
+                      </span>
+                      {effDept === 'keuken' ? (
+                        <span className="font-bold text-indigo-800">keuken</span>
+                      ) : (
+                        <span className="font-bold text-indigo-800">
+                          (🍳 {formatEuroRounded(df.predictedKeukenRevenue)} · 🍺 {formatEuroRounded(df.predictedDrinkRevenue)} · band {formatEuroRounded(df.minTotalRevenue)}–{formatEuroRounded(df.maxTotalRevenue)})
                         </span>
                       )}
                     </div>

@@ -105,6 +105,7 @@ import StaffHandbookModal from './StaffHandbookModal';
 import MenuCardModal from './MenuCardModal';
 import StaffWorkedHoursPast4WeeksChart from './StaffWorkedHoursPast4WeeksChart';
 import ManagerDailyWorkedHoursOverview from './ManagerDailyWorkedHoursOverview';
+import ManagerRevenueForecastView from './ManagerRevenueForecastView';
 import ManagerAppTimeTracker, { formatDurationCompact, getLocalDateStr } from './ManagerAppTimeTracker';
 import { findAvailableUnscheduledStaffForShift } from '../utils/freedShiftNotificationUtils';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
@@ -340,7 +341,7 @@ export default function ManagerDashboard({
   const [activeSubTab, setActiveSubTab] = useState<'zaal' | 'keuken' | 'beschikbaarheid' | 'notificaties' | 'verzoeken' | 'berichten' | 'team' | 'tijdlijn' | 'uren_analyse'>(() =>
     isKitchenMode ? 'keuken' : 'zaal'
   );
-  const [urenSubView, setUrenSubView] = useState<'dagoverzicht' | 'vier_weken' | 'app_tijd'>('dagoverzicht');
+  const [urenSubView, setUrenSubView] = useState<'dagoverzicht' | 'omzetprognose' | 'vier_weken' | 'app_tijd'>('dagoverzicht');
 
   useEffect(() => {
     setActiveSubTab(prev => {
@@ -8547,6 +8548,18 @@ export default function ManagerDashboard({
             </button>
             <button
               type="button"
+              onClick={() => setUrenSubView('omzetprognose')}
+              className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                urenSubView === 'omzetprognose'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <TrendingUp size={13} />
+              <span>Omzetvoorspelling</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setUrenSubView('vier_weken')}
               className={`min-h-[40px] sm:min-h-0 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black uppercase tracking-tight transition cursor-pointer whitespace-nowrap shrink-0 ${
                 urenSubView === 'vier_weken'
@@ -8578,6 +8591,13 @@ export default function ManagerDashboard({
               initialWeekNumber={selectedManagerWeek}
               onSaveWorkedHours={onSaveWorkedHours}
               onDeleteWorkedHours={onDeleteWorkedHours}
+            />
+          ) : urenSubView === 'omzetprognose' ? (
+            <ManagerRevenueForecastView
+              shifts={scopedShifts}
+              employees={isKitchenMode ? scopedEmployees : employees}
+              initialWeekNumber={selectedManagerWeek}
+              isKitchenMode={isKitchenMode}
             />
           ) : urenSubView === 'vier_weken' ? (
             <StaffWorkedHoursPast4WeeksChart

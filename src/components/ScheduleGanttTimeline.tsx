@@ -60,6 +60,12 @@ import {
   getComparableWeekRevenueSummary,
   getDecember2026DayForecast
 } from '../utils/december2026Forecast';
+import {
+  getWeekDayRevenueForecast,
+  getWeekRevenueForecasts,
+  summarizeRevenueForecasts,
+  getFilteredPredictedRevenue
+} from '../utils/revenueForecastUtils';
 
 export interface ScheduleGanttTimelineProps {
   shifts: Shift[];
@@ -448,6 +454,10 @@ export default function ScheduleGanttTimeline({
           const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
           const dayForecast = getDecember2026DayForecast(selectedWeek, idx);
           const dayRev = getComparableDayRevenueInfo(dayForecast, effDept);
+          const dayRevForecast = getWeekDayRevenueForecast(selectedWeek, idx);
+          const hasDayRevBlock = Boolean(
+            (dayRev && (dayRev.year2025 || dayRev.year2026)) || dayRevForecast.hasData
+          );
 
           return (
             <button
@@ -480,11 +490,11 @@ export default function ScheduleGanttTimeline({
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Bevat concept-diensten" />
                 )}
               </div>
-              {dayRev && (dayRev.year2025 || dayRev.year2026) && (
+              {hasDayRevBlock && (
                 <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
                   isSelected ? 'border-slate-700/80' : 'border-slate-100'
                 }`}>
-                  {dayRev.year2025 && (
+                  {dayRev?.year2025 && (
                     <div
                       className="flex items-center justify-between gap-1.5"
                       title={`Inkomsten ${dayRev.year2025.labelShort}: ${formatEuroRounded(dayRev.year2025.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayRev.year2025.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRev.year2025.drinkRevenue)} drank)`}
@@ -497,7 +507,7 @@ export default function ScheduleGanttTimeline({
                       </span>
                     </div>
                   )}
-                  {dayRev.year2026 && (
+                  {dayRev?.year2026 && (
                     <div
                       className="flex items-center justify-between gap-1.5"
                       title={`Inkomsten ${dayRev.year2026.labelShort}: ${formatEuroRounded(dayRev.year2026.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayRev.year2026.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRev.year2026.drinkRevenue)} drank)`}
@@ -510,6 +520,19 @@ export default function ScheduleGanttTimeline({
                       </span>
                     </div>
                   )}
+                  {dayRevForecast.hasData && (
+                    <div
+                      className="flex items-center justify-between gap-1.5"
+                      title={`Omzetvoorspelling (${dayRevForecast.methodSummary}): ${formatEuroRounded(dayRevForecast.predictedTotalRevenue)} totaal (🍳 ${formatEuroRounded(dayRevForecast.predictedKeukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRevForecast.predictedDrinkRevenue)} drank • band ${formatEuroRounded(dayRevForecast.minTotalRevenue)}–${formatEuroRounded(dayRevForecast.maxTotalRevenue)})${dayRevForecast.manualOverride ? ' • Handmatig aangepast' : ''}`}
+                    >
+                      <span className={isSelected ? 'text-indigo-300' : 'text-indigo-700'}>
+                        {dayRevForecast.manualOverride ? 'Progn.*:' : 'Prognose:'}
+                      </span>
+                      <span className={`font-black ${isSelected ? 'text-indigo-100' : 'text-indigo-950'}`}>
+                        {formatEuroRounded(getFilteredPredictedRevenue(dayRevForecast, effDept))}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </button>
@@ -519,6 +542,9 @@ export default function ScheduleGanttTimeline({
         {(() => {
           const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
           const weekRev = getComparableWeekRevenueSummary(selectedWeek, effDept);
+          const weekRevForecast = summarizeRevenueForecasts(getWeekRevenueForecasts(selectedWeek));
+          const weekForecastAmount =
+            effDept === 'keuken' ? weekRevForecast.predictedKeukenRevenue : weekRevForecast.predictedTotalRevenue;
           return (
             <button
               type="button"
@@ -536,7 +562,7 @@ export default function ScheduleGanttTimeline({
               <span className={`text-[10px] font-bold mt-1 ${selectedDay === 'week' ? 'text-purple-200' : 'text-purple-700'}`}>
                 Alle 7 Dagen
               </span>
-              {(weekRev.days2025 > 0 || weekRev.days2026 > 0) && (
+              {(weekRev.days2025 > 0 || weekRev.days2026 > 0 || weekRevForecast.openDaysCount > 0) && (
                 <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
                   selectedDay === 'week' ? 'border-purple-700/80' : 'border-purple-200'
                 }`}>
@@ -554,6 +580,17 @@ export default function ScheduleGanttTimeline({
                         {weekRev.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
                       </span>
                       <span className="font-black">{formatEuroRounded(weekRev.filtered2026)}</span>
+                    </div>
+                  )}
+                  {weekRevForecast.openDaysCount > 0 && (
+                    <div
+                      className="flex items-center justify-between gap-1.5"
+                      title={`Weekprognose (${weekRevForecast.openDaysCount}d): ${formatEuroRounded(weekRevForecast.predictedTotalRevenue)} totaal (🍳 ${formatEuroRounded(weekRevForecast.predictedKeukenRevenue)} keuken • band ${formatEuroRounded(weekRevForecast.minTotalRevenue)}–${formatEuroRounded(weekRevForecast.maxTotalRevenue)})`}
+                    >
+                      <span className={selectedDay === 'week' ? 'text-indigo-300' : 'text-indigo-800'}>
+                        Prognose:
+                      </span>
+                      <span className="font-black">{formatEuroRounded(weekForecastAmount)}</span>
                     </div>
                   )}
                 </div>
@@ -707,19 +744,34 @@ export default function ScheduleGanttTimeline({
         </div>
       </div>
 
-      {/* 3b. Vergelijkbare daginkomsten 2025 & 2026 */}
+      {/* 3b. Vergelijkbare daginkomsten 2025 & 2026 + Omzetvoorspelling */}
       {(() => {
         const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
         if (selectedDay === 'week') {
           const wr = getComparableWeekRevenueSummary(selectedWeek, effDept);
-          if (wr.days2025 === 0 && wr.days2026 === 0) return null;
+          const wf = summarizeRevenueForecasts(getWeekRevenueForecasts(selectedWeek));
+          if (wr.days2025 === 0 && wr.days2026 === 0 && wf.openDaysCount === 0) return null;
+          const wfVal = effDept === 'keuken' ? wf.predictedKeukenRevenue : wf.predictedTotalRevenue;
           return (
             <div className="bg-teal-50/75 border border-teal-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="font-black uppercase tracking-wider text-[10.5px] text-teal-900 flex items-center gap-1.5">
                 <TrendingUp size={13} className="text-teal-700 shrink-0" />
-                <span>Inkomsten vergelijkbare week (Week {selectedWeek})</span>
+                <span>Omzet &amp; Voorspelling (Week {selectedWeek})</span>
               </div>
               <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                {wf.openDaysCount > 0 && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 font-black text-[11px]"
+                    title={`Bandbreedte weekprognose: ${formatEuroRounded(wf.minTotalRevenue)} – ${formatEuroRounded(wf.maxTotalRevenue)} • Drank: ${formatEuroRounded(wf.predictedDrinkRevenue)}`}
+                  >
+                    🎯 Prognose ({wf.openDaysCount}d): {formatEuroRounded(wfVal)}
+                    {effDept === 'keuken' ? (
+                      <span className="text-indigo-700 font-bold">keuken</span>
+                    ) : (
+                      <span className="text-indigo-700 font-semibold">(🍳 {formatEuroRounded(wf.predictedKeukenRevenue)})</span>
+                    )}
+                  </span>
+                )}
                 {wr.days2025 > 0 && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]">
                     📅 2025 ({wr.days2025}d): {formatEuroRounded(wr.filtered2025)}
@@ -747,7 +799,8 @@ export default function ScheduleGanttTimeline({
 
         const dayForecast = getDecember2026DayForecast(selectedWeek, selectedDay);
         const dayRev = getComparableDayRevenueInfo(dayForecast, effDept);
-        if (!dayRev || (!dayRev.year2025 && !dayRev.year2026)) return null;
+        const dayRevForecast = getWeekDayRevenueForecast(selectedWeek, selectedDay);
+        if ((!dayRev || (!dayRev.year2025 && !dayRev.year2026)) && !dayRevForecast.hasData) return null;
         const dayDateInfo = getDayDateInfo(selectedWeek, selectedDay);
         const mr = dayForecast?.multiYearReference;
 
@@ -756,11 +809,26 @@ export default function ScheduleGanttTimeline({
             <div className="font-black uppercase tracking-wider text-[10.5px] text-teal-900 flex items-center gap-1.5">
               <TrendingUp size={13} className="text-teal-700 shrink-0" />
               <span>
-                Inkomsten vergelijkbare dagen ({DAYS_OF_WEEK[selectedDay]} {dayDateInfo.shortDate})
+                Omzet &amp; Voorspelling ({DAYS_OF_WEEK[selectedDay]} {dayDateInfo.shortDate})
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              {dayRev.year2025 && (
+              {dayRevForecast.hasData && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 font-black text-[11px]"
+                  title={`${dayRevForecast.methodSummary} • Bandbreedte: ${formatEuroRounded(dayRevForecast.minTotalRevenue)} – ${formatEuroRounded(dayRevForecast.maxTotalRevenue)} • Drank: ${formatEuroRounded(dayRevForecast.predictedDrinkRevenue)}${dayRevForecast.manualOverride?.note ? ` • Notitie: ${dayRevForecast.manualOverride.note}` : ''}`}
+                >
+                  🎯 Prognose{dayRevForecast.manualOverride ? ' (aangepast)' : ''}: {formatEuroRounded(getFilteredPredictedRevenue(dayRevForecast, effDept))}
+                  {effDept === 'keuken' ? (
+                    <span className="text-indigo-700 font-bold">keuken</span>
+                  ) : (
+                    <span className="text-indigo-700 font-semibold">
+                      (🍳 {formatEuroRounded(dayRevForecast.predictedKeukenRevenue)} · band {formatEuroRounded(dayRevForecast.minTotalRevenue)}–{formatEuroRounded(dayRevForecast.maxTotalRevenue)})
+                    </span>
+                  )}
+                </span>
+              )}
+              {dayRev?.year2025 && (
                 <span
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]"
                   title={`Totaal: ${formatEuroRounded(dayRev.year2025.totalRevenue)} • Keuken: ${formatEuroRounded(dayRev.year2025.keukenRevenue)} • Drank: ${formatEuroRounded(dayRev.year2025.drinkRevenue)}`}
@@ -778,7 +846,7 @@ export default function ScheduleGanttTimeline({
                   )}
                 </span>
               )}
-              {dayRev.year2026 && (
+              {dayRev?.year2026 && (
                 <span
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]"
                   title={`Totaal: ${formatEuroRounded(dayRev.year2026.totalRevenue)} • Keuken: ${formatEuroRounded(dayRev.year2026.keukenRevenue)} • Drank: ${formatEuroRounded(dayRev.year2026.drinkRevenue)}`}
