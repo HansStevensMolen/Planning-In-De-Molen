@@ -66,8 +66,8 @@ export default function PreliminarySchedulePreviewModal({
   const [viewMode, setViewMode] = useState<'roster_grid' | 'staff_portal' | 'employee_summary'>('roster_grid');
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<'all' | Department>(initialDepartment);
   const [previewEmployeeId, setPreviewEmployeeId] = useState<string>(() => {
-    const nonAdmin = employees.find(e => e.id !== 'emp1' && e.active !== false);
-    return nonAdmin ? nonAdmin.id : employees[0]?.id || '';
+    const firstActive = employees.find(e => e.id !== 'open_shift' && e.active !== false);
+    return firstActive ? firstActive.id : employees[0]?.id || '';
   });
 
   React.useEffect(() => {
@@ -127,7 +127,7 @@ export default function PreliminarySchedulePreviewModal({
   // Summary per employee
   const employeeStats = useMemo(() => {
     return employees
-      .filter(e => e.id !== 'emp1' && e.active !== false)
+      .filter(e => e.id !== 'open_shift' && e.active !== false)
       .map(emp => {
         const empShifts = allWeekShifts.filter(s => s.employeeId === emp.id);
         const draftCount = empShifts.filter(s => s.status === 'draft').length;
@@ -497,7 +497,7 @@ export default function PreliminarySchedulePreviewModal({
                     onChange={(e) => setPreviewEmployeeId(e.target.value)}
                     className="w-full bg-white border-2 border-orange-300 text-slate-800 font-black rounded-xl px-3 py-2 text-xs uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer shadow-xs"
                   >
-                    {sortEmployeesByFirstName(employees.filter(e => e.id !== 'emp1' && e.active !== false)).map(emp => (
+                    {sortEmployeesByFirstName(employees.filter(e => e.id !== 'open_shift' && e.active !== false)).map(emp => (
                       <option key={emp.id} value={emp.id}>
                         {emp.name} ({emp.statuut} • {emp.department === 'keuken' ? 'Keuken' : 'Zaal'})
                       </option>

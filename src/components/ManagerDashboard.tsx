@@ -605,7 +605,7 @@ export default function ManagerDashboard({
 
   // Scoped datasets for Kitchen Mode (preserving Zaal data safely in Firestore)
   const scopedEmployees = useMemo(() => {
-    const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+    const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'open_shift');
     return isKitchenMode ? deduped.filter(e => getEmployeeDepartment(e) === 'keuken') : deduped;
   }, [employees, isKitchenMode]);
 
@@ -1418,7 +1418,7 @@ export default function ManagerDashboard({
 
   // Actie: Open modal om beschikbaarheid van een medewerker in te geven door beheerder
   const handleOpenEnterAvailabilityModal = (emp?: Employee, weekNum?: number, defaultRecurring = false) => {
-    const pool = (isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'emp1');
+    const pool = (isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'open_shift');
     const target = emp || sortEmployeesByFirstName(pool)[0];
     const targetWk = weekNum !== undefined ? weekNum : selectedManagerWeek;
     if (!target) return;
@@ -3011,7 +3011,7 @@ export default function ManagerDashboard({
         const isZaal = !isKitchenMode && activeSubTab !== 'keuken';
         const activeDept: Department = isZaal ? 'zaal' : 'keuken';
         const deptEmployeesPool = deduplicateEmployees(employees).filter(
-          e => e.id !== 'emp1' && e.id !== 'open_shift' && getEmployeeDepartment(e) === activeDept
+          e => e.id !== 'open_shift' && getEmployeeDepartment(e) === activeDept
         );
         const deptShifts = shifts.filter(s => getShiftDepartment(s, employees) === activeDept);
         const weekShifts = deptShifts.filter(s => (s.weekNumber || CURRENT_WEEK_NUMBER) === selectedManagerWeek);
@@ -3052,7 +3052,7 @@ export default function ManagerDashboard({
           } else if (planningScheduledFilter === 'available') {
             matchScheduled = hasOpenAvailability;
           }
-          return matchSearch && matchStatuut && matchExperience && matchKitchenTask && matchScheduled && emp.id !== 'emp1';
+          return matchSearch && matchStatuut && matchExperience && matchKitchenTask && matchScheduled;
         });
 
         const allHoursShiftsSource = isKitchenMode ? scopedShifts : shifts;
@@ -5441,7 +5441,7 @@ export default function ManagerDashboard({
       {/* 1b. BESCHIKBAARHEID TAB - STRICTLY ADMIN ONLY */}
       {activeSubTab === 'beschikbaarheid' && (() => {
         const activeAvailDept: 'all' | Department = isKitchenMode ? 'keuken' : managerAvailDeptFilter;
-        const fullAvailPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'emp1' && e.id !== 'open_shift');
+        const fullAvailPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'open_shift');
         const availZaalPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'zaal');
         const availKeukenPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'keuken');
         const availPool = activeAvailDept === 'all'
@@ -5467,7 +5467,7 @@ export default function ManagerDashboard({
             : managerAvailScheduledFilter === 'scheduled'
               ? isScheduled
               : !isScheduled;
-          return matchSearch && matchStatuut && matchExperience && matchScheduled && emp.id !== 'emp1';
+          return matchSearch && matchStatuut && matchExperience && matchScheduled;
         });
 
         const availAllHoursShifts = isKitchenMode ? scopedShifts : shifts;
@@ -8686,7 +8686,7 @@ export default function ManagerDashboard({
                       }}
                       className="w-full bg-white border-2 border-orange-300 text-slate-800 font-black rounded-xl px-3 py-2 text-xs uppercase tracking-tight focus:outline-none focus:ring-2 focus:ring-orange-400 cursor-pointer shadow-xs"
                     >
-                      {sortEmployeesByFirstName(deduplicateEmployees((isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'emp1'))).map(emp => (
+                      {sortEmployeesByFirstName(deduplicateEmployees((isKitchenMode ? scopedEmployees : employees).filter(e => e.id !== 'open_shift'))).map(emp => (
                         <option key={emp.id} value={emp.id}>
                           {emp.name} ({emp.statuut} • {emp.department === 'keuken' ? t('Keuken', 'Kitchen') : t('Zaal', 'Floor')})
                         </option>

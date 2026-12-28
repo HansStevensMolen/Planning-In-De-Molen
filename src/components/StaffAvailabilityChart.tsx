@@ -79,10 +79,10 @@ export default function StaffAvailabilityChart({
   // Selected day for drill-down inspection (0 = Maandag, ..., 6 = Zondag, or null)
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
 
-  // Relevant active staff (excluding pure manager hans emp1 unless desired)
+  // Relevant active staff
   const relevantEmployees = useMemo(() => {
     return employees.filter(e => {
-      if (e.id === 'emp1' && e.role === 'beheerder') return false; // Hans Stevens
+      if (e.id === 'open_shift') return false;
       if (!e.active) return false;
       if (departmentFilter !== 'all' && e.department !== departmentFilter) return false;
       if (statuutFilter !== 'all' && e.statuut !== statuutFilter) return false;

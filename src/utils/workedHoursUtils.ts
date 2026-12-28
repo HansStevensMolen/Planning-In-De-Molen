@@ -254,7 +254,7 @@ export function getManagerDailyWorkedHoursSummary(
       (w) => w.employeeId === emp.id && w.weekNumber === weekNumber
     );
 
-    if (emp.id === 'emp1' && emp.role === 'beheerder' && !hasShiftInWeek && !hasWorkedInWeek) {
+    if (emp.id === 'open_shift') {
       return false;
     }
     if (!emp.active && !hasShiftInWeek && !hasWorkedInWeek) {

@@ -3443,7 +3443,7 @@ export default function App() {
           onClose={() => setShowShareModal(false)}
           sharedUrl={SHARED_APP_URL}
           appMode={appMode}
-          employeesCount={appMode === 'keuken' ? employees.filter(e => e.department === 'keuken' && e.id !== 'emp1').length : employees.length}
+          employeesCount={appMode === 'keuken' ? employees.filter(e => e.department === 'keuken' && e.id !== 'open_shift').length : employees.filter(e => e.id !== 'open_shift').length}
           shiftsCount={appMode === 'keuken' ? shifts.filter(s => s.department === 'keuken').length : shifts.length}
           cloudSyncStatus={cloudSyncStatus}
           lastSyncTime={lastCloudSyncTime}

@@ -229,7 +229,7 @@ export function exportAvailabilityToExcel(
   weekNumber: number,
   options: { blankTemplate?: boolean; filename?: string } = {}
 ) {
-  const staff = sortEmployeesByFirstName(employees.filter(e => e.id !== 'emp1')); // Staff only
+  const staff = sortEmployeesByFirstName(employees.filter(e => e.id !== 'open_shift'));
   const isBlank = !!options.blankTemplate;
 
   // 1. Prepare Main Sheet Data
@@ -368,7 +368,7 @@ export function exportAvailabilityToCSV(
   weekNumber: number,
   filename = `beschikbaarheden_week_${weekNumber}_in_de_molen.csv`
 ) {
-  const staff = sortEmployeesByFirstName(employees.filter(e => e.id !== 'emp1'));
+  const staff = sortEmployeesByFirstName(employees.filter(e => e.id !== 'open_shift'));
   const headers = ['Medewerker_ID', 'Naam', 'Afdeling', 'Statuut', 'Week', 'Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag', 'Zondag', 'Opmerkingen'];
   
   const rows = staff.map(emp => {

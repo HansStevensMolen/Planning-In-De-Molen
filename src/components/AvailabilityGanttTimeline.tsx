@@ -226,7 +226,7 @@ export default function AvailabilityGanttTimeline({
 
       // Find all employees available covering this hour
       const availableEmployeesThisHour = employees.filter(emp => {
-        if (emp.id === 'emp1' && emp.role === 'beheerder') return false; // Exclude pure admin unless staff
+        if (emp.id === 'open_shift') return false;
         if (selectedDeptFilter !== 'all' && emp.department !== selectedDeptFilter) return false;
         if (selectedStatuutFilter !== 'all' && emp.statuut !== selectedStatuutFilter) return false;
 
@@ -498,7 +498,7 @@ export default function AvailabilityGanttTimeline({
     let totalAvailHours = 0;
 
     employees.forEach(emp => {
-      if (emp.id === 'emp1' && emp.role === 'beheerder') return;
+      if (emp.id === 'open_shift') return;
       if (selectedDeptFilter !== 'all' && emp.department !== selectedDeptFilter) return;
       if (selectedStatuutFilter !== 'all' && emp.statuut !== selectedStatuutFilter) return;
 
@@ -526,7 +526,7 @@ export default function AvailabilityGanttTimeline({
 
     // Filter employees
     const filtered = employees.filter(emp => {
-      if (emp.id === 'emp1' && emp.role === 'beheerder') return false;
+      if (emp.id === 'open_shift') return false;
       if (selectedDeptFilter !== 'all' && emp.department !== selectedDeptFilter) return false;
       if (selectedStatuutFilter !== 'all' && emp.statuut !== selectedStatuutFilter) return false;
 
@@ -701,7 +701,7 @@ export default function AvailabilityGanttTimeline({
           let availCount = 0;
           let schedCount = 0;
           employees.forEach(emp => {
-            if (emp.id === 'emp1' && emp.role === 'beheerder') return;
+            if (emp.id === 'open_shift') return;
             const w = getEmployeeDayWindow(emp, idx);
             if (w.isAvail) {
               availCount++;

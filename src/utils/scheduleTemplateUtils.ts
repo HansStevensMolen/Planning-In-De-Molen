@@ -307,7 +307,7 @@ export function applyTemplateToWeek(
       const dayScheduled = scheduledOnDay(finalDay);
       
       const candidate = employees.find(emp => {
-        if (emp.id === 'emp1' && emp.role === 'beheerder') return false;
+        if (emp.id === 'open_shift') return false;
         if (emp.department !== tplShift.department) return false;
         if (dayScheduled.has(emp.id)) return false; // Nog niet ingepland op deze dag
         
