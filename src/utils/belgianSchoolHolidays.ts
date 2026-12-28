@@ -11,7 +11,7 @@ export interface BelgianSchoolHolidayPeriod {
   key: 'herfst' | 'kerst' | 'krokus' | 'pasen' | 'zomer';
   name: string;
   shortName: string;
-  schoolYear: '2024-2025' | '2025-2026' | '2026-2027';
+  schoolYear: '2024-2025' | '2025-2026' | '2026-2027' | '2027-2028';
   startDate: string; // YYYY-MM-DD (inclusief)
   endDate: string;   // YYYY-MM-DD (inclusief)
 }
@@ -47,7 +47,7 @@ const FULL_MONTHS_NL = [
  * Officiële Vlaamse / Belgische schoolvakanties (onderwijs.vlaanderen.be)
  */
 export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
-  // Schooljaar 2024–2025 (Kerstvakantie relevant voor januari 2025)
+  // Schooljaar 2024–2025 (relevant voor januari t/m augustus 2025)
   {
     id: 'kerst-2024',
     key: 'kerst',
@@ -56,6 +56,33 @@ export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
     schoolYear: '2024-2025',
     startDate: '2024-12-23',
     endDate: '2025-01-05'
+  },
+  {
+    id: 'krokus-2025',
+    key: 'krokus',
+    name: 'Krokusvakantie',
+    shortName: 'Krokusvak.',
+    schoolYear: '2024-2025',
+    startDate: '2025-03-03',
+    endDate: '2025-03-09'
+  },
+  {
+    id: 'pasen-2025',
+    key: 'pasen',
+    name: 'Paasvakantie',
+    shortName: 'Paasvak.',
+    schoolYear: '2024-2025',
+    startDate: '2025-04-07',
+    endDate: '2025-04-20'
+  },
+  {
+    id: 'zomer-2025',
+    key: 'zomer',
+    name: 'Zomervakantie',
+    shortName: 'Zomervak.',
+    schoolYear: '2024-2025',
+    startDate: '2025-07-01',
+    endDate: '2025-08-31'
   },
 
   // Schooljaar 2025–2026
@@ -150,6 +177,17 @@ export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
     schoolYear: '2026-2027',
     startDate: '2027-07-01',
     endDate: '2027-08-31'
+  },
+
+  // Schooljaar 2027–2028 (Herfstvakantie relevant voor november 2027)
+  {
+    id: 'herfst-2027',
+    key: 'herfst',
+    name: 'Herfstvakantie',
+    shortName: 'Herfstvak.',
+    schoolYear: '2027-2028',
+    startDate: '2027-11-01',
+    endDate: '2027-11-07'
   }
 ];
 
@@ -159,6 +197,15 @@ export const BELGIAN_SCHOOL_HOLIDAYS: BelgianSchoolHolidayPeriod[] = [
 export const BELGIAN_PUBLIC_HOLIDAYS: Record<string, string> = {
   // 2025
   '2025-01-01': 'Nieuwjaar',
+  '2025-04-20': 'Pasen',
+  '2025-04-21': 'Paasmaandag',
+  '2025-05-01': 'Dag van de Arbeid',
+  '2025-05-29': 'O.L.H. Hemelvaart',
+  '2025-05-30': 'Brugdag Hemelvaart',
+  '2025-06-08': 'Pinksteren',
+  '2025-06-09': 'Pinkstermaandag',
+  '2025-07-21': 'Nationale Feestdag',
+  '2025-08-15': 'O.L.V. Hemelvaart',
   '2025-11-01': 'Allerheiligen',
   '2025-11-11': 'Wapenstilstand',
   '2025-12-06': 'Sinterklaas',

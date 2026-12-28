@@ -54,6 +54,12 @@ import {
 import { sortEmployeesByDayAvailability, deduplicateEmployees } from '../utils/employeeSortUtils';
 import { formatShiftRangeDisplay } from '../utils/i18n';
 import { isShiftModifiedDuringWeek } from '../utils/midWeekChangeUtils';
+import {
+  formatEuroRounded,
+  getComparableDayRevenueInfo,
+  getComparableWeekRevenueSummary,
+  getDecember2026DayForecast
+} from '../utils/december2026Forecast';
 
 export interface ScheduleGanttTimelineProps {
   shifts: Shift[];
@@ -439,13 +445,16 @@ export default function ScheduleGanttTimeline({
           const dayShifts = weekShifts.filter(s => s.day === idx);
           const hasDraft = dayShifts.some(s => s.status === 'draft');
           const isSelected = selectedDay === idx;
+          const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
+          const dayForecast = getDecember2026DayForecast(selectedWeek, idx);
+          const dayRev = getComparableDayRevenueInfo(dayForecast, effDept);
 
           return (
             <button
               key={idx}
               type="button"
               onClick={() => setSelectedDay(idx)}
-              className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[105px] border transition cursor-pointer shrink-0 text-left ${
+              className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[122px] border transition cursor-pointer shrink-0 text-left ${
                 isSelected
                   ? 'bg-slate-900 text-white border-slate-900 shadow-sm ring-2 ring-orange-500/30'
                   : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
@@ -471,27 +480,87 @@ export default function ScheduleGanttTimeline({
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title="Bevat concept-diensten" />
                 )}
               </div>
+              {dayRev && (dayRev.year2025 || dayRev.year2026) && (
+                <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
+                  isSelected ? 'border-slate-700/80' : 'border-slate-100'
+                }`}>
+                  {dayRev.year2025 && (
+                    <div
+                      className="flex items-center justify-between gap-1.5"
+                      title={`Inkomsten ${dayRev.year2025.labelShort}: ${formatEuroRounded(dayRev.year2025.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayRev.year2025.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRev.year2025.drinkRevenue)} drank)`}
+                    >
+                      <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
+                        {dayRev.isKeukenFilter ? "🍳 '25:" : "Omzet '25:"}
+                      </span>
+                      <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
+                        {formatEuroRounded(dayRev.year2025.filteredRevenue)}
+                      </span>
+                    </div>
+                  )}
+                  {dayRev.year2026 && (
+                    <div
+                      className="flex items-center justify-between gap-1.5"
+                      title={`Inkomsten ${dayRev.year2026.labelShort}: ${formatEuroRounded(dayRev.year2026.totalRevenue)} totaal (🍳 ${formatEuroRounded(dayRev.year2026.keukenRevenue)} keuken • 🍺 ${formatEuroRounded(dayRev.year2026.drinkRevenue)} drank)`}
+                    >
+                      <span className={isSelected ? 'text-teal-300' : 'text-teal-700'}>
+                        {dayRev.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
+                      </span>
+                      <span className={`font-black ${isSelected ? 'text-teal-100' : 'text-teal-900'}`}>
+                        {formatEuroRounded(dayRev.year2026.filteredRevenue)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </button>
           );
         })}
 
-        <button
-          type="button"
-          onClick={() => setSelectedDay('week')}
-          className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[110px] border transition cursor-pointer shrink-0 text-left ${
-            selectedDay === 'week'
-              ? 'bg-purple-900 text-white border-purple-900 shadow-sm ring-2 ring-purple-400/40'
-              : 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200'
-          }`}
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-[11px] font-black uppercase tracking-tight">Hele Week</span>
-            <Layers size={13} className="text-purple-400" />
-          </div>
-          <span className="text-[10px] font-bold mt-1 text-purple-200">
-            Alle 7 Dagen
-          </span>
-        </button>
+        {(() => {
+          const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
+          const weekRev = getComparableWeekRevenueSummary(selectedWeek, effDept);
+          return (
+            <button
+              type="button"
+              onClick={() => setSelectedDay('week')}
+              className={`px-3 py-2 rounded-2xl flex flex-col items-start min-w-[126px] border transition cursor-pointer shrink-0 text-left ${
+                selectedDay === 'week'
+                  ? 'bg-purple-900 text-white border-purple-900 shadow-sm ring-2 ring-purple-400/40'
+                  : 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200'
+              }`}
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-[11px] font-black uppercase tracking-tight">Hele Week</span>
+                <Layers size={13} className={selectedDay === 'week' ? 'text-purple-300' : 'text-purple-600'} />
+              </div>
+              <span className={`text-[10px] font-bold mt-1 ${selectedDay === 'week' ? 'text-purple-200' : 'text-purple-700'}`}>
+                Alle 7 Dagen
+              </span>
+              {(weekRev.days2025 > 0 || weekRev.days2026 > 0) && (
+                <div className={`w-full mt-1.5 pt-1 border-t text-[9.5px] font-bold tabular-nums space-y-0.5 ${
+                  selectedDay === 'week' ? 'border-purple-700/80' : 'border-purple-200'
+                }`}>
+                  {weekRev.days2025 > 0 && (
+                    <div className="flex items-center justify-between gap-1.5" title={`Vergelijkbare weekinkomsten 2025 (${weekRev.days2025}d): ${formatEuroRounded(weekRev.total2025)} totaal (🍳 ${formatEuroRounded(weekRev.keuken2025)} keuken)`}>
+                      <span className={selectedDay === 'week' ? 'text-teal-300' : 'text-teal-800'}>
+                        {weekRev.isKeukenFilter ? "🍳 '25:" : "Omzet '25:"}
+                      </span>
+                      <span className="font-black">{formatEuroRounded(weekRev.filtered2025)}</span>
+                    </div>
+                  )}
+                  {weekRev.days2026 > 0 && (
+                    <div className="flex items-center justify-between gap-1.5" title={`Vergelijkbare weekinkomsten 2026 (${weekRev.days2026}d): ${formatEuroRounded(weekRev.total2026)} totaal (🍳 ${formatEuroRounded(weekRev.keuken2026)} keuken)`}>
+                      <span className={selectedDay === 'week' ? 'text-teal-300' : 'text-teal-800'}>
+                        {weekRev.isKeukenFilter ? "🍳 '26:" : "Omzet '26:"}
+                      </span>
+                      <span className="font-black">{formatEuroRounded(weekRev.filtered2026)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </button>
+          );
+        })()}
       </div>
 
       {/* 3. Filter Bar & Quick Stats */}
@@ -637,6 +706,100 @@ export default function ScheduleGanttTimeline({
           )}
         </div>
       </div>
+
+      {/* 3b. Vergelijkbare daginkomsten 2025 & 2026 */}
+      {(() => {
+        const effDept: 'all' | Department = isKitchenMode ? 'keuken' : selectedDeptFilter;
+        if (selectedDay === 'week') {
+          const wr = getComparableWeekRevenueSummary(selectedWeek, effDept);
+          if (wr.days2025 === 0 && wr.days2026 === 0) return null;
+          return (
+            <div className="bg-teal-50/75 border border-teal-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-black uppercase tracking-wider text-[10.5px] text-teal-900 flex items-center gap-1.5">
+                <TrendingUp size={13} className="text-teal-700 shrink-0" />
+                <span>Inkomsten vergelijkbare week (Week {selectedWeek})</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                {wr.days2025 > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]">
+                    📅 2025 ({wr.days2025}d): {formatEuroRounded(wr.filtered2025)}
+                    {wr.isKeukenFilter ? (
+                      <span className="text-teal-700 font-bold">keuken</span>
+                    ) : (
+                      <span className="text-slate-500 font-semibold">(🍳 {formatEuroRounded(wr.keuken2025)})</span>
+                    )}
+                  </span>
+                )}
+                {wr.days2026 > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]">
+                    📅 2026 ({wr.days2026}d): {formatEuroRounded(wr.filtered2026)}
+                    {wr.isKeukenFilter ? (
+                      <span className="text-teal-700 font-bold">keuken</span>
+                    ) : (
+                      <span className="text-slate-500 font-semibold">(🍳 {formatEuroRounded(wr.keuken2026)})</span>
+                    )}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        const dayForecast = getDecember2026DayForecast(selectedWeek, selectedDay);
+        const dayRev = getComparableDayRevenueInfo(dayForecast, effDept);
+        if (!dayRev || (!dayRev.year2025 && !dayRev.year2026)) return null;
+        const dayDateInfo = getDayDateInfo(selectedWeek, selectedDay);
+        const mr = dayForecast?.multiYearReference;
+
+        return (
+          <div className="bg-teal-50/75 border border-teal-200 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="font-black uppercase tracking-wider text-[10.5px] text-teal-900 flex items-center gap-1.5">
+              <TrendingUp size={13} className="text-teal-700 shrink-0" />
+              <span>
+                Inkomsten vergelijkbare dagen ({DAYS_OF_WEEK[selectedDay]} {dayDateInfo.shortDate})
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+              {dayRev.year2025 && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]"
+                  title={`Totaal: ${formatEuroRounded(dayRev.year2025.totalRevenue)} • Keuken: ${formatEuroRounded(dayRev.year2025.keukenRevenue)} • Drank: ${formatEuroRounded(dayRev.year2025.drinkRevenue)}`}
+                >
+                  📅 {dayRev.year2025.labelShort}: {formatEuroRounded(dayRev.year2025.filteredRevenue)}
+                  {dayRev.isKeukenFilter ? (
+                    <span className="text-teal-700 font-bold">keuken</span>
+                  ) : (
+                    <span className="text-slate-500 font-semibold">(🍳 {formatEuroRounded(dayRev.year2025.keukenRevenue)})</span>
+                  )}
+                  {mr && (
+                    <span className="text-amber-800 font-bold">
+                      · {effDept === 'keuken' ? mr.year2025.keukenHours : effDept === 'zaal' ? mr.year2025.zaalHours : mr.year2025.totalHours}u
+                    </span>
+                  )}
+                </span>
+              )}
+              {dayRev.year2026 && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-teal-200 text-teal-950 font-black text-[11px]"
+                  title={`Totaal: ${formatEuroRounded(dayRev.year2026.totalRevenue)} • Keuken: ${formatEuroRounded(dayRev.year2026.keukenRevenue)} • Drank: ${formatEuroRounded(dayRev.year2026.drinkRevenue)}`}
+                >
+                  📅 {dayRev.year2026.labelShort}: {formatEuroRounded(dayRev.year2026.filteredRevenue)}
+                  {dayRev.isKeukenFilter ? (
+                    <span className="text-teal-700 font-bold">keuken</span>
+                  ) : (
+                    <span className="text-slate-500 font-semibold">(🍳 {formatEuroRounded(dayRev.year2026.keukenRevenue)})</span>
+                  )}
+                  {mr && (
+                    <span className="text-amber-800 font-bold">
+                      · {effDept === 'keuken' ? mr.year2026.keukenHours : effDept === 'zaal' ? mr.year2026.zaalHours : mr.year2026.totalHours}u
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 4. VISUAL PART 1: RECHARTS HOURLY STAFFING DISTRIBUTION (BEZETTING PER UUR) */}
       <div className="bg-slate-50/70 rounded-3xl p-4 sm:p-5 border border-slate-200 space-y-3">

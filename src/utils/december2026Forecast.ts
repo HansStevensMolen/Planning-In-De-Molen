@@ -23,8 +23,12 @@ import {
   getCustomDayForecastByIsoDate,
   getCustomForecastWeekNumbers
 } from './customHistoricalForecast';
+import {
+  BUILT_IN_HISTORICAL_MONTHS_SUMMARY,
+  HISTORICAL_2025_2026_FORECAST_BY_DATE
+} from './historicalWorkedHours2025_2026';
 
-export { getCustomForecastWeekNumbers };
+export { getCustomForecastWeekNumbers, BUILT_IN_HISTORICAL_MONTHS_SUMMARY };
 
 export {
   JANUARY_2025_ACTUALS,
@@ -133,9 +137,9 @@ export const DECEMBER_2025_ACTUALS: December2025ActualDay[] = [
   { isoDate: '2025-12-26', keukenHours: 42.75, zaalHours: 40.25, totalHours: 83, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 69.91, revenuePerHourKeuken: 89.74, revenuePerHourZaal: 144.17 },
   { isoDate: '2025-12-27', keukenHours: 29, zaalHours: 50, totalHours: 79, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 116.83, revenuePerHourKeuken: 211.55, revenuePerHourZaal: 184.59 },
   { isoDate: '2025-12-28', keukenHours: 44, zaalHours: 57.75, totalHours: 101.75, statusTotal: 'too_few', statusKeuken: 'sufficient', statusZaal: 'sufficient', revenuePerHourTotal: 99.72, revenuePerHourKeuken: 147.03, revenuePerHourZaal: 175.7 },
-  { isoDate: '2025-12-29', keukenHours: 35.5, zaalHours: 32.75, totalHours: 68.25, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 120.21, revenuePerHourKeuken: 160.12, revenuePerHourZaal: 250.52 },
-  { isoDate: '2025-12-30', keukenHours: 39, zaalHours: 45.25, totalHours: 84.25, statusTotal: 'attention', statusKeuken: 'attention', statusZaal: 'attention', revenuePerHourTotal: 82.98, revenuePerHourKeuken: 114.41, revenuePerHourZaal: 154.5 },
-  { isoDate: '2025-12-31', keukenHours: 11.5, zaalHours: 6.75, totalHours: 18.25, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_few', revenuePerHourTotal: 74.35, revenuePerHourKeuken: 40.78, revenuePerHourZaal: 201.02 }
+  { isoDate: '2025-12-29', keukenHours: 35.5, zaalHours: 37.75, totalHours: 73.25, statusTotal: 'too_few', statusKeuken: 'too_few', statusZaal: 'too_few', revenuePerHourTotal: 112.01, revenuePerHourKeuken: 160.12, revenuePerHourZaal: 217.34 },
+  { isoDate: '2025-12-30', keukenHours: 39, zaalHours: 53, totalHours: 92, statusTotal: 'too_many', statusKeuken: 'attention', statusZaal: 'too_many', revenuePerHourTotal: 75.99, revenuePerHourKeuken: 114.41, revenuePerHourZaal: 131.91 },
+  { isoDate: '2025-12-31', keukenHours: 11.5, zaalHours: 13.75, totalHours: 25.25, statusTotal: 'too_many', statusKeuken: 'too_many', statusZaal: 'too_many', revenuePerHourTotal: 53.74, revenuePerHourKeuken: 40.78, revenuePerHourZaal: 98.68 }
 ];
 
 export const DECEMBER_2025_ACTUALS_BY_DATE: Record<string, December2025ActualDay> =
@@ -143,6 +147,43 @@ export const DECEMBER_2025_ACTUALS_BY_DATE: Record<string, December2025ActualDay
     acc[item.isoDate] = item;
     return acc;
   }, {} as Record<string, December2025ActualDay>);
+
+export interface SingleYearComparableRevenue {
+  year: 2025 | 2026;
+  isoDate: string;
+  labelShort: string;
+  totalRevenue: number;
+  keukenRevenue: number;
+  drinkRevenue: number;
+}
+
+export interface ComparableYearRevenueEntry {
+  year: 2025 | 2026;
+  labelShort: string;
+  totalRevenue: number;
+  keukenRevenue: number;
+  drinkRevenue: number;
+  /** Relevante omzet volgens afdelingsfilter (keuken -> keukenomzet, anders totale omzet) */
+  filteredRevenue: number;
+}
+
+export interface ComparableDayRevenueInfo {
+  year2025: ComparableYearRevenueEntry | null;
+  year2026: ComparableYearRevenueEntry | null;
+  isKeukenFilter: boolean;
+}
+
+export interface ComparableWeekRevenueSummary {
+  days2025: number;
+  days2026: number;
+  total2025: number;
+  keuken2025: number;
+  filtered2025: number;
+  total2026: number;
+  keuken2026: number;
+  filtered2026: number;
+  isKeukenFilter: boolean;
+}
 
 export interface December2026DayForecast {
   isoDate: string; // YYYY-MM-DD in december 2026 of januari 2027
@@ -168,8 +209,10 @@ export interface December2026DayForecast {
   referenceShortTag?: string;
   /** Leesbare referentieperiode ("dec 2025" of "jan 2025 & 2026") */
   referencePeriodLabel?: string;
-  /** Detailcijfers per afzonderlijk referentiejaar (januari 2025 & januari 2026) */
+  /** Detailcijfers per afzonderlijk referentiejaar (2025 & 2026) */
   multiYearReference?: MultiYearComparableReference;
+  /** Exacte omzetgegevens wanneer slechts één referentiejaar (2025 of 2026) beschikbaar is */
+  singleYearRevenue?: SingleYearComparableRevenue;
 }
 
 export interface December2026WeekForecastSummary {
@@ -504,8 +547,47 @@ const RAW_DECEMBER_2026_MAPPING: RawDecember2026Entry[] = [
   }
 ];
 
+/**
+ * Exacte daginkomsten december 2025 (PDF p. 14: totaal €211.718,20 | drank €70.541,40 | keuken €141.176,80),
+ * uitsluitend gebruikt voor inkomstenweergave bij vergelijkbare dagen — gewerkte uren & december 2026 blijven ongewijzigd.
+ */
+const DECEMBER_2025_REVENUES_BY_DATE: Record<string, { totalRevenue: number; drinkRevenue: number; keukenRevenue: number }> = {
+  '2025-12-01': { totalRevenue: 4816.3, drinkRevenue: 1662.2, keukenRevenue: 3154.1 },
+  '2025-12-02': { totalRevenue: 4280.4, drinkRevenue: 1469.4, keukenRevenue: 2811.0 },
+  '2025-12-03': { totalRevenue: 6718.7, drinkRevenue: 2404.0, keukenRevenue: 4314.7 },
+  '2025-12-04': { totalRevenue: 6414.6, drinkRevenue: 2092.8, keukenRevenue: 4321.8 },
+  '2025-12-05': { totalRevenue: 9847.5, drinkRevenue: 2971.5, keukenRevenue: 6876.0 },
+  '2025-12-06': { totalRevenue: 6322.6, drinkRevenue: 2059.0, keukenRevenue: 4263.6 },
+  '2025-12-07': { totalRevenue: 7877.6, drinkRevenue: 2509.5, keukenRevenue: 5368.1 },
+  '2025-12-08': { totalRevenue: 4010.7, drinkRevenue: 1367.1, keukenRevenue: 2643.6 },
+  '2025-12-09': { totalRevenue: 5065.9, drinkRevenue: 1831.8, keukenRevenue: 3234.1 },
+  '2025-12-10': { totalRevenue: 5306.3, drinkRevenue: 1878.8, keukenRevenue: 3427.5 },
+  '2025-12-11': { totalRevenue: 6665.0, drinkRevenue: 2173.8, keukenRevenue: 4491.2 },
+  '2025-12-12': { totalRevenue: 7796.3, drinkRevenue: 2515.3, keukenRevenue: 5281.0 },
+  '2025-12-13': { totalRevenue: 8610.4, drinkRevenue: 2655.5, keukenRevenue: 5954.9 },
+  '2025-12-14': { totalRevenue: 8633.2, drinkRevenue: 2797.9, keukenRevenue: 5835.3 },
+  '2025-12-15': { totalRevenue: 5353.4, drinkRevenue: 1943.3, keukenRevenue: 3410.1 },
+  '2025-12-16': { totalRevenue: 4707.1, drinkRevenue: 1714.5, keukenRevenue: 2992.6 },
+  '2025-12-17': { totalRevenue: 7766.9, drinkRevenue: 2465.7, keukenRevenue: 5301.2 },
+  '2025-12-18': { totalRevenue: 8242.1, drinkRevenue: 2732.6, keukenRevenue: 5509.5 },
+  '2025-12-19': { totalRevenue: 8503.7, drinkRevenue: 2511.6, keukenRevenue: 5992.1 },
+  '2025-12-20': { totalRevenue: 10371.8, drinkRevenue: 3285.8, keukenRevenue: 7086.0 },
+  '2025-12-21': { totalRevenue: 9843.5, drinkRevenue: 3224.0, keukenRevenue: 6619.5 },
+  '2025-12-22': { totalRevenue: 8609.1, drinkRevenue: 2544.6, keukenRevenue: 6064.5 },
+  '2025-12-23': { totalRevenue: 8667.7, drinkRevenue: 2894.9, keukenRevenue: 5772.8 },
+  '2025-12-24': { totalRevenue: 1139.7, drinkRevenue: 532.6, keukenRevenue: 607.1 },
+  '2025-12-25': { totalRevenue: 4415.9, drinkRevenue: 1627.8, keukenRevenue: 2788.1 },
+  '2025-12-26': { totalRevenue: 5802.9, drinkRevenue: 1966.4, keukenRevenue: 3836.5 },
+  '2025-12-27': { totalRevenue: 9229.7, drinkRevenue: 3094.7, keukenRevenue: 6135.0 },
+  '2025-12-28': { totalRevenue: 10146.8, drinkRevenue: 3677.3, keukenRevenue: 6469.5 },
+  '2025-12-29': { totalRevenue: 8204.4, drinkRevenue: 2520.0, keukenRevenue: 5684.4 },
+  '2025-12-30': { totalRevenue: 6991.1, drinkRevenue: 2529.1, keukenRevenue: 4462.0 },
+  '2025-12-31': { totalRevenue: 1356.9, drinkRevenue: 887.9, keukenRevenue: 469.0 }
+};
+
 export const DECEMBER_2026_FORECAST: December2026DayForecast[] = RAW_DECEMBER_2026_MAPPING.map(item => {
   const actual2025 = DECEMBER_2025_ACTUALS_BY_DATE[item.comparable2025IsoDate];
+  const rev2025 = DECEMBER_2025_REVENUES_BY_DATE[item.comparable2025IsoDate];
   const holidayInfo = getBelgianHolidayInfoForDate(item.isoDate);
 
   return {
@@ -522,7 +604,17 @@ export const DECEMBER_2026_FORECAST: December2026DayForecast[] = RAW_DECEMBER_20
     isSchoolHoliday: holidayInfo.isSchoolHoliday,
     schoolHolidayLabel: holidayInfo.schoolHoliday?.name,
     referenceShortTag: "'25",
-    referencePeriodLabel: 'dec 2025'
+    referencePeriodLabel: 'dec 2025',
+    singleYearRevenue: rev2025
+      ? {
+          year: 2025,
+          isoDate: item.comparable2025IsoDate,
+          labelShort: item.comparable2025LabelShort,
+          totalRevenue: rev2025.totalRevenue,
+          keukenRevenue: rev2025.keukenRevenue,
+          drinkRevenue: rev2025.drinkRevenue
+        }
+      : undefined
   };
 });
 
@@ -533,10 +625,13 @@ export const DECEMBER_2026_FORECAST_BY_DATE: Record<string, December2026DayForec
   }, {} as Record<string, December2026DayForecast>);
 
 /**
- * Gecombineerde opzoektabel voor zowel december 2026 (op basis van dec 2025)
- * als januari 2027 (op basis van jan 2025 én jan 2026).
+ * Gecombineerde opzoektabel voor alle gedekte maanden uit 2025 & 2026:
+ * - Jan t/m nov 2026 & feb t/m nov 2027 via de geverifieerde PDF-dagcijfers (excl. april, gesloten)
+ * - December 2026 (op basis van dec 2025) blijft 100% ongewijzigd en heeft voorrang
+ * - Januari 2027 (op basis van jan 2025 & jan 2026) blijft ongewijzigd en heeft voorrang
  */
 export const ALL_FORECAST_BY_DATE: Record<string, December2026DayForecast> = {
+  ...HISTORICAL_2025_2026_FORECAST_BY_DATE,
   ...DECEMBER_2026_FORECAST_BY_DATE,
   ...JANUARY_2027_FORECAST_BY_DATE
 };
@@ -547,9 +642,16 @@ export const ALL_FORECAST_BY_DATE: Record<string, December2026DayForecast> = {
 export const DECEMBER_2026_WEEK_NUMBERS = [49, 50, 51, 52, 53];
 
 /**
- * Alle ISO weken waarvoor historische referentiedata beschikbaar is (december 2026 + januari 2027).
+ * Alle ISO weken waarvoor ingebouwde historische referentiedata beschikbaar is
+ * (alle maanden uit 2025–2026 m.u.v. april; december 2026 ongewijzigd).
  */
-export const FORECAST_WEEK_NUMBERS = [49, 50, 51, 52, 53, 1, 2, 3, 4];
+export const FORECAST_WEEK_NUMBERS = [
+  49, 50, 51, 52, 53,
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+  18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+  31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+  44, 45, 46, 47, 48
+];
 
 /**
  * Berekent exact YYYY-MM-DD voor (weekNumber, dayIndex).
@@ -867,10 +969,9 @@ export function getDecember2026WeekComparable2025Summary(
   let predictedZaalHours = 0;
   let predictedKeukenHours = 0;
   let predictedTotalHours = 0;
-  let hasDec2025 = false;
-  let hasJan2526 = false;
-  const customLabels = new Set<string>();
-  const customTags = new Set<string>();
+  let hasMultiYearRef = false;
+  const periodLabels = new Set<string>();
+  const shortTags = new Set<string>();
 
   for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
     const f = getDecember2026DayForecast(weekNumber, dayIdx);
@@ -883,13 +984,10 @@ export function getDecember2026WeekComparable2025Summary(
     predictedKeukenHours += f.predictedKeukenHours;
     predictedTotalHours += f.predictedTotalHours;
     if (f.multiYearReference) {
-      hasJan2526 = true;
-    } else if (f.referencePeriodLabel && f.referencePeriodLabel !== 'dec 2025') {
-      customLabels.add(f.referencePeriodLabel);
-      if (f.referenceShortTag) customTags.add(f.referenceShortTag);
-    } else {
-      hasDec2025 = true;
+      hasMultiYearRef = true;
     }
+    periodLabels.add(f.referencePeriodLabel || 'dec 2025');
+    shortTags.add(f.referenceShortTag || "'25");
   }
 
   zaalHours = Math.round(zaalHours * 100) / 100;
@@ -913,23 +1011,23 @@ export function getDecember2026WeekComparable2025Summary(
       ? predictedKeukenHours
       : predictedTotalHours;
 
-  const customLabelArr = Array.from(customLabels);
+  const periodArr = Array.from(periodLabels);
   const referencePeriodLabel =
-    customLabelArr.length > 0 && !hasDec2025 && !hasJan2526
-      ? customLabelArr.join(' & ')
-      : hasDec2025 && hasJan2526
+    periodArr.length === 2 &&
+    periodArr.includes('dec 2025') &&
+    periodArr.includes('jan 2025 & 2026')
       ? "dec '25 & jan '25/'26"
-      : hasJan2526
-      ? 'jan 2025 & 2026'
+      : periodArr.length > 0
+      ? periodArr.join(' & ')
       : 'dec 2025';
 
-  const customTagArr = Array.from(customTags);
+  const tagArr = Array.from(shortTags);
   const referenceShortTag =
-    customTagArr.length > 0 && !hasDec2025 && !hasJan2526
-      ? customTagArr[0]
-      : hasJan2526
+    tagArr.length === 1
+      ? tagArr[0]
+      : hasMultiYearRef
       ? "'25/'26"
-      : "'25";
+      : tagArr[0] || "'25";
 
   return {
     daysCovered,
@@ -943,7 +1041,7 @@ export function getDecember2026WeekComparable2025Summary(
     predictedFilteredHours,
     referencePeriodLabel,
     referenceShortTag,
-    hasMultiYearJanReference: hasJan2526
+    hasMultiYearJanReference: hasMultiYearRef
   };
 }
 
@@ -975,3 +1073,113 @@ export function getDecember2026WeekForecastSummary(
     filteredHours: summary.predictedFilteredHours
   };
 }
+
+/**
+ * Formatteert een eurobedrag compact op hele euro's (bvb. "€8.645") voor kaarten & tijdlijn.
+ */
+export function formatEuroRounded(amount: number): string {
+  return `€${Math.round(amount).toLocaleString('nl-BE')}`;
+}
+
+/**
+ * Geeft de inkomsten van de vergelijkbare dag(en) uit 2025 en/of 2026 voor de tijdlijn.
+ */
+export function getComparableDayRevenueInfo(
+  forecast: December2026DayForecast | null | undefined,
+  departmentFilter: 'all' | Department
+): ComparableDayRevenueInfo | null {
+  if (!forecast) return null;
+  const isKeukenFilter = departmentFilter === 'keuken';
+
+  if (forecast.multiYearReference) {
+    const mr = forecast.multiYearReference;
+    return {
+      isKeukenFilter,
+      year2025: {
+        year: 2025,
+        labelShort: mr.label2025Short,
+        totalRevenue: mr.year2025.totalRevenue,
+        keukenRevenue: mr.year2025.keukenRevenue,
+        drinkRevenue: mr.year2025.drinkRevenue,
+        filteredRevenue: isKeukenFilter ? mr.year2025.keukenRevenue : mr.year2025.totalRevenue
+      },
+      year2026: {
+        year: 2026,
+        labelShort: mr.label2026Short,
+        totalRevenue: mr.year2026.totalRevenue,
+        keukenRevenue: mr.year2026.keukenRevenue,
+        drinkRevenue: mr.year2026.drinkRevenue,
+        filteredRevenue: isKeukenFilter ? mr.year2026.keukenRevenue : mr.year2026.totalRevenue
+      }
+    };
+  }
+
+  if (forecast.singleYearRevenue) {
+    const s = forecast.singleYearRevenue;
+    const entry: ComparableYearRevenueEntry = {
+      year: s.year,
+      labelShort: s.labelShort,
+      totalRevenue: s.totalRevenue,
+      keukenRevenue: s.keukenRevenue,
+      drinkRevenue: s.drinkRevenue,
+      filteredRevenue: isKeukenFilter ? s.keukenRevenue : s.totalRevenue
+    };
+    return {
+      isKeukenFilter,
+      year2025: s.year === 2025 ? entry : null,
+      year2026: s.year === 2026 ? entry : null
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Sommeert de inkomsten van de vergelijkbare dagen in 2025 en/of 2026 over alle 7 dagen van een week.
+ */
+export function getComparableWeekRevenueSummary(
+  weekNumber: number,
+  departmentFilter: 'all' | Department
+): ComparableWeekRevenueSummary {
+  const isKeukenFilter = departmentFilter === 'keuken';
+  let days2025 = 0;
+  let days2026 = 0;
+  let total2025 = 0;
+  let keuken2025 = 0;
+  let total2026 = 0;
+  let keuken2026 = 0;
+
+  for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
+    const f = getDecember2026DayForecast(weekNumber, dayIdx);
+    const rev = getComparableDayRevenueInfo(f, departmentFilter);
+    if (!rev) continue;
+    if (rev.year2025) {
+      days2025 += 1;
+      total2025 += rev.year2025.totalRevenue;
+      keuken2025 += rev.year2025.keukenRevenue;
+    }
+    if (rev.year2026) {
+      days2026 += 1;
+      total2026 += rev.year2026.totalRevenue;
+      keuken2026 += rev.year2026.keukenRevenue;
+    }
+  }
+
+  total2025 = Math.round(total2025 * 100) / 100;
+  keuken2025 = Math.round(keuken2025 * 100) / 100;
+  total2026 = Math.round(total2026 * 100) / 100;
+  keuken2026 = Math.round(keuken2026 * 100) / 100;
+
+  return {
+    days2025,
+    days2026,
+    total2025,
+    keuken2025,
+    filtered2025: isKeukenFilter ? keuken2025 : total2025,
+    total2026,
+    keuken2026,
+    filtered2026: isKeukenFilter ? keuken2026 : total2026,
+    isKeukenFilter
+  };
+}
+

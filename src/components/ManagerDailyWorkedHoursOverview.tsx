@@ -296,9 +296,9 @@ export default function ManagerDailyWorkedHoursOverview({
         '""',
         '""'
       ]);
-      if (week2025Ref.hasMultiYearJanReference) {
+      if (week2025Ref.hasMultiYearJanReference || week2025Ref.referenceShortTag === "'26") {
         ref2025Rows.push([
-          `"NORM-RICHTUREN 2027 (${departmentFilter === 'all' ? 'TOTAAL' : departmentFilter.toUpperCase()}) (U)"`,
+          `"NORM-RICHTUREN (${departmentFilter === 'all' ? 'TOTAAL' : departmentFilter.toUpperCase()}) (U)"`,
           '""',
           '""',
           ...dayForecasts.map(f => (f ? String(getForecastHoursForDepartment(f, departmentFilter)) : '-')),
@@ -490,9 +490,9 @@ export default function ManagerDailyWorkedHoursOverview({
                   Zaal {week2025Ref.zaalHours}u • Keuken {week2025Ref.keukenHours}u
                 </span>
               )}
-              {week2025Ref.hasMultiYearJanReference && (
+              {(week2025Ref.hasMultiYearJanReference || week2025Ref.referenceShortTag === "'26") && (
                 <div className="text-[9.5px] font-black text-sky-900">
-                  🎯 Norm-richturen &apos;27: {week2025Ref.predictedFilteredHours}u
+                  🎯 Norm-richturen: {week2025Ref.predictedFilteredHours}u
                 </div>
               )}
             </div>
@@ -616,7 +616,7 @@ export default function ManagerDailyWorkedHoursOverview({
                   {dayForecast && comparable2025Hours !== null ? (
                     <div
                       className="pt-1.5 mt-1.5 border-t border-slate-100 space-y-1"
-                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull}: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u totaal${dayForecast.multiYearReference ? ` • Norm-richturen 2027: ${getForecastHoursForDepartment(dayForecast, departmentFilter)}u` : ''}${scopeSummary ? ` • ${scopeSummary.fullText}` : ''}${comparable2025RevPerHour ? ` (€${comparable2025RevPerHour.toFixed(0)}/u)` : ''}`}
+                      title={`Vergelijkbaar met ${dayForecast.comparable2025LabelFull}: ${dayForecast.comparable2025ZaalHours}u zaal + ${dayForecast.comparable2025KeukenHours}u keuken = ${dayForecast.comparable2025TotalHours}u totaal${(dayForecast.multiYearReference || dayForecast.referenceShortTag === "'26") ? ` • Norm-richturen: ${getForecastHoursForDepartment(dayForecast, departmentFilter)}u` : ''}${scopeSummary ? ` • ${scopeSummary.fullText}` : ''}${comparable2025RevPerHour ? ` (€${comparable2025RevPerHour.toFixed(0)}/u)` : ''}`}
                     >
                       <div className="flex items-center justify-between text-amber-900">
                         <span className="flex items-center gap-1 truncate">
@@ -630,9 +630,9 @@ export default function ManagerDailyWorkedHoursOverview({
                           🍽️ {dayForecast.comparable2025ZaalHours}u • 🍳 {dayForecast.comparable2025KeukenHours}u
                         </div>
                       )}
-                      {dayForecast.multiYearReference && (
+                      {(dayForecast.multiYearReference || dayForecast.referenceShortTag === "'26") && (
                         <div className="flex items-center justify-between text-[9.5px] font-black text-sky-900 tabular-nums">
-                          <span>🎯 Norm &apos;27:</span>
+                          <span>🎯 Norm:</span>
                           <span>{getForecastHoursForDepartment(dayForecast, departmentFilter)}u</span>
                         </div>
                       )}
@@ -723,7 +723,7 @@ export default function ManagerDailyWorkedHoursOverview({
                   <div className="flex items-center gap-2 text-amber-950 font-bold flex-wrap">
                     <TrendingUp size={14} className="text-amber-700 shrink-0" />
                     <span>
-                      Vergelijkbare dag {mr ? '(2025 & 2026)' : '2025'}: <strong>{f.comparable2025LabelFull}</strong>
+                      Referentie ({f.referencePeriodLabel || '2025'}): <strong>{f.comparable2025LabelFull}</strong>
                     </span>
                     {hInfo?.badgeLabel && (
                       <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200 text-[10px] font-black">
@@ -732,7 +732,7 @@ export default function ManagerDailyWorkedHoursOverview({
                     )}
                   </div>
                   <div className="text-amber-900 font-bold tabular-nums">
-                    {mr ? "Gem. '25/'26 gewerkt:" : '2025 gewerkt:'}{' '}
+                    {refTag === "'25/'26" ? "Gem. '25/'26 gewerkt:" : `Gewerkt (${refTag}):`}{' '}
                     <strong>{getComparable2025HoursForDepartment(f, departmentFilter)}u</strong>
                     {departmentFilter === 'all' && (
                       <span className="text-amber-800 font-semibold">
@@ -741,34 +741,38 @@ export default function ManagerDailyWorkedHoursOverview({
                     )}
                   </div>
                 </div>
-                {mr && (
+                {(mr || refTag === "'26") && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] pt-1 border-t border-amber-200/60 tabular-nums">
-                    <div className="flex flex-wrap items-center gap-3 text-amber-900 font-semibold">
-                      <span>
-                        📅 {mr.label2025Short}:{' '}
-                        <strong>
-                          {departmentFilter === 'zaal'
-                            ? mr.year2025.zaalHours
-                            : departmentFilter === 'keuken'
-                            ? mr.year2025.keukenHours
-                            : mr.year2025.totalHours}u
-                        </strong>
-                        {departmentFilter === 'all' && ` (🍽️ ${mr.year2025.zaalHours}u / 🍳 ${mr.year2025.keukenHours}u)`}
-                      </span>
-                      <span>
-                        📅 {mr.label2026Short}:{' '}
-                        <strong>
-                          {departmentFilter === 'zaal'
-                            ? mr.year2026.zaalHours
-                            : departmentFilter === 'keuken'
-                            ? mr.year2026.keukenHours
-                            : mr.year2026.totalHours}u
-                        </strong>
-                        {departmentFilter === 'all' && ` (🍽️ ${mr.year2026.zaalHours}u / 🍳 ${mr.year2026.keukenHours}u)`}
-                      </span>
-                    </div>
+                    {mr ? (
+                      <div className="flex flex-wrap items-center gap-3 text-amber-900 font-semibold">
+                        <span>
+                          📅 {mr.label2025Short}:{' '}
+                          <strong>
+                            {departmentFilter === 'zaal'
+                              ? mr.year2025.zaalHours
+                              : departmentFilter === 'keuken'
+                              ? mr.year2025.keukenHours
+                              : mr.year2025.totalHours}u
+                          </strong>
+                          {departmentFilter === 'all' && ` (🍽️ ${mr.year2025.zaalHours}u / 🍳 ${mr.year2025.keukenHours}u)`}
+                        </span>
+                        <span>
+                          📅 {mr.label2026Short}:{' '}
+                          <strong>
+                            {departmentFilter === 'zaal'
+                              ? mr.year2026.zaalHours
+                              : departmentFilter === 'keuken'
+                              ? mr.year2026.keukenHours
+                              : mr.year2026.totalHours}u
+                          </strong>
+                          {departmentFilter === 'all' && ` (🍽️ ${mr.year2026.zaalHours}u / 🍳 ${mr.year2026.keukenHours}u)`}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-amber-900 font-semibold">Basisnorm €124/€140 keuken • €162 zaal</span>
+                    )}
                     <span className="px-2 py-0.5 rounded-lg bg-sky-100 text-sky-950 border border-sky-200 font-black">
-                      🎯 Norm-richturen 2027: {normHours}u
+                      🎯 Norm-richturen: {normHours}u
                       {departmentFilter === 'all' && ` (🍽️ ${f.predictedZaalHours}u • 🍳 ${f.predictedKeukenHours}u)`}
                     </span>
                   </div>
@@ -940,15 +944,15 @@ export default function ManagerDailyWorkedHoursOverview({
             return (
               <div className="bg-amber-50/80 border border-amber-200 rounded-2xl px-3.5 py-2 text-[11px] space-y-1">
                 <div className="flex items-center justify-between font-bold text-amber-950">
-                  <span>{mf.multiYearReference ? "Vergelijkbaar '25/'26:" : 'Vergelijkbaar 2025:'}</span>
+                  <span>{mTag === "'25/'26" ? "Vergelijkbaar '25/'26:" : `Gewerkt (${mTag}):`}</span>
                   <span className="font-black tabular-nums">
                     {getComparable2025HoursForDepartment(mf, departmentFilter)}u
                     {departmentFilter === 'all' && ` (🍽️ ${mf.comparable2025ZaalHours}u / 🍳 ${mf.comparable2025KeukenHours}u)`}
                   </span>
                 </div>
-                {mf.multiYearReference && (
+                {(mf.multiYearReference || mTag === "'26") && (
                   <div className="flex items-center justify-between text-[10px] font-black text-sky-900 tabular-nums">
-                    <span>🎯 Norm-richturen 2027:</span>
+                    <span>🎯 Norm-richturen:</span>
                     <span>
                       {getForecastHoursForDepartment(mf, departmentFilter)}u
                       {departmentFilter === 'all' && ` (🍽️ ${mf.predictedZaalHours}u / 🍳 ${mf.predictedKeukenHours}u)`}
@@ -1219,7 +1223,9 @@ export default function ManagerDailyWorkedHoursOverview({
                 <tr className="bg-amber-50/70 border-t border-amber-200 text-amber-950">
                   <td className="py-2.5 px-3 sticky left-0 bg-amber-50/95 uppercase text-[10px] leading-snug">
                     <div className="font-black text-amber-950">
-                      {week2025Ref.hasMultiYearJanReference ? "Vergelijkbaar '25/'26" : 'Vergelijkbaar 2025'}
+                      {week2025Ref.referenceShortTag === "'25"
+                        ? 'Vergelijkbaar 2025'
+                        : `Referentie ${week2025Ref.referenceShortTag}`}
                     </div>
                     <div className="text-[9px] font-semibold text-amber-800 normal-case">
                       gewerkte uren &amp; norm ({week2025Ref.referencePeriodLabel})
@@ -1238,11 +1244,12 @@ export default function ManagerDailyWorkedHoursOverview({
                     const scopeSummary = getComparable2025ScopeSummary(f, departmentFilter);
                     const revPerHour = getComparable2025RevenuePerHourForDepartment(f, departmentFilter);
                     const normVal = getForecastHoursForDepartment(f, departmentFilter);
+                    const showNorm = Boolean(f.multiYearReference || f.referenceShortTag === "'26");
                     return (
                       <td
                         key={`ref25_${dayBucket.day}`}
                         className="py-2.5 px-1.5 text-center font-mono align-top"
-                        title={`Vergelijkbaar met ${f.comparable2025LabelFull}: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u${f.multiYearReference ? ` • Norm-richturen 2027: ${normVal}u` : ''} • ${scopeSummary.fullText} (€${revPerHour.toFixed(0)}/u)`}
+                        title={`Referentie ${f.comparable2025LabelFull}: ${f.comparable2025ZaalHours}u zaal + ${f.comparable2025KeukenHours}u keuken = ${f.comparable2025TotalHours}u${showNorm ? ` • Norm-richturen: ${normVal}u` : ''} • ${scopeSummary.fullText} (€${revPerHour.toFixed(0)}/u)`}
                       >
                         <div className="text-xs font-black text-amber-950">{refVal}u</div>
                         {departmentFilter === 'all' && (
@@ -1250,7 +1257,7 @@ export default function ManagerDailyWorkedHoursOverview({
                             🍽️ {f.comparable2025ZaalHours} • 🍳 {f.comparable2025KeukenHours}
                           </div>
                         )}
-                        {f.multiYearReference && (
+                        {showNorm && (
                           <div className="text-[8.5px] font-sans font-black text-sky-900 leading-tight mt-0.5 whitespace-nowrap">
                             🎯 Norm: {normVal}u
                           </div>

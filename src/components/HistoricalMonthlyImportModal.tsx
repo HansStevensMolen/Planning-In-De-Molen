@@ -14,6 +14,7 @@ import {
   parseHistoricalMonthlyFile,
   saveCustomHistoricalMonths
 } from '../utils/customHistoricalForecast';
+import { BUILT_IN_HISTORICAL_MONTHS_SUMMARY } from '../utils/december2026Forecast';
 
 interface HistoricalMonthlyImportModalProps {
   onClose: () => void;
@@ -253,19 +254,23 @@ export default function HistoricalMonthlyImportModal({
             </h4>
 
             <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
+              {BUILT_IN_HISTORICAL_MONTHS_SUMMARY.map(item => (
+                <div key={item.month} className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-slate-50/70">
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-900">{item.label}</span>
+                    <span className="text-slate-500 ml-2">{item.targetDescription}</span>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">
+                    {item.days2025 + item.days2026} dagen
+                  </span>
+                </div>
+              ))}
               <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-slate-50/70">
                 <div>
                   <span className="font-bold text-slate-900">December 2025</span>
-                  <span className="text-slate-500 ml-2">Standaard ingebouwd → voorspelt december 2026</span>
+                  <span className="text-slate-500 ml-2">Standaard ingebouwd (ongewijzigd) → december 2026</span>
                 </div>
-                <span className="text-[11px] font-bold text-slate-500 tabular-nums">31 dagen</span>
-              </div>
-              <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-slate-50/70">
-                <div>
-                  <span className="font-bold text-slate-900">Januari 2025 &amp; Januari 2026</span>
-                  <span className="text-slate-500 ml-2">Standaard ingebouwd → voorspelt januari 2027</span>
-                </div>
-                <span className="text-[11px] font-bold text-slate-500 tabular-nums">62 dagen</span>
+                <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">31 dagen</span>
               </div>
 
               {storedMonths.map(ds => (
