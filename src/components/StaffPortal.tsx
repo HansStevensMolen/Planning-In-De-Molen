@@ -1609,6 +1609,11 @@ export default function StaffPortal({
     );
   }
 
+  // Schedule viewer accounts (e.g., Patrick Verdrengh) use the dedicated ScheduleViewerPortal only
+  if (isScheduleViewerRole(currentEmployee)) {
+    return null;
+  }
+
   return (
     <div className="space-y-5 font-sans">
       {/* Success Notification Alert */}

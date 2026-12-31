@@ -878,8 +878,13 @@ export default function App() {
           );
           const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(withViewers);
           const sorted = sortEmployeesByFirstName(cleanEmployees);
+          const roleChangedOnBoot = rawCloud.some((orig) => {
+            const matched = sorted.find((e) => e.id === orig.id);
+            return matched && matched.role !== orig.role;
+          });
           const needsTeamCloudUpdate =
             viewerAccountsAdded ||
+            roleChangedOnBoot ||
             idRemap.size > 0 ||
             withoutDeleted.length !== rawCloud.length ||
             sorted.length !== rawCloud.length;
@@ -1289,6 +1294,30 @@ export default function App() {
           dismissedBy: []
         };
         newNoticesList = [reassignedNotice, ...newNoticesList];
+
+        // Breng ook planning-kijkers (zoals Patrick Verdrengh) op de hoogte van een directe wissel tussen medewerkers
+        if (finalShift.employeeId && finalShift.employeeId !== 'open_shift') {
+          const viewerAccounts = employees.filter((e) => e.active !== false && isScheduleViewerRole(e));
+          const nowSwapTs = Date.now();
+          viewerAccounts.forEach((viewerEmp) => {
+            const viewerSwapNotice: Notice = {
+              id: `notice_viewer_swap_${nowSwapTs}_${Math.random().toString(36).slice(2, 6)}`,
+              title: `🔄 Shiftwissel: ${prevEmpName} → ${empName}`,
+              content: `De ${finalDept === 'keuken' ? 'Keuken' : 'Zaal'}-dienst op ${newDayName}${dateStrPart} (${finalRange}, ${weekLabel}) is gewisseld van ${prevEmpName} naar ${empName}.`,
+              date: new Date().toISOString().split('T')[0],
+              category: 'wijziging',
+              department: finalDept,
+              author: 'Hans Stevens (Beheerder)',
+              targetEmployeeId: viewerEmp.id,
+              shiftId: finalShift.id,
+              weekNumber: weekNum,
+              createdAt: nowSwapTs,
+              readBy: [],
+              dismissedBy: []
+            };
+            newNoticesList = [viewerSwapNotice, ...newNoticesList];
+          });
+        }
       }
 
       setNotices(newNoticesList);
@@ -1954,6 +1983,19 @@ export default function App() {
     saveNoticesToCloud(nextNotices);
   };
 
+  const handleDismissMultipleNoticesForEmployee = (noticeIds: string[], employeeId: string) => {
+    if (noticeIds.length === 0) return;
+    const idSet = new Set(noticeIds);
+    const nextNotices = notices.map(n => {
+      if (!idSet.has(n.id)) return n;
+      const readBy = Array.from(new Set([...(n.readBy || []), employeeId]));
+      const dismissedBy = Array.from(new Set([...(n.dismissedBy || []), employeeId]));
+      return { ...n, readBy, dismissedBy };
+    });
+    setNotices(nextNotices);
+    saveNoticesToCloud(nextNotices);
+  };
+
   // Action: Mark all notices as read for an employee
   const handleMarkAllNoticesRead = (employeeId: string) => {
     const nextNotices = notices.map(n => {
@@ -2433,6 +2475,8 @@ export default function App() {
         category: 'wijziging',
         department: targetShift.department || newOwner?.department || oldOwner?.department || 'zaal',
         shiftId: targetShift.id,
+        weekNumber: targetShift.weekNumber || CURRENT_WEEK_NUMBER,
+        createdAt: Date.now(),
         author: 'Systeem'
       };
       const nextNotices = [updateNotice, ...notices];
@@ -2858,6 +2902,9 @@ export default function App() {
           viewer={currentLoggedInStaff}
           employees={employees}
           shifts={shifts}
+          notices={notices}
+          onDismissNotice={handleDismissNotice}
+          onDismissMultipleNotices={handleDismissMultipleNoticesForEmployee}
           onLogout={() => {
             try {
               localStorage.removeItem('staff_logged_in_id');

@@ -35,8 +35,22 @@ export function isManagerRole(employee?: Pick<Employee, 'role'> | null): boolean
  * Read-only schedule viewer role (e.g., Patrick Verdrengh) who can ONLY view
  * the Zaal and/or Keuken schedules without editing, swaps, availability, or manager tools.
  */
-export function isScheduleViewerRole(employee?: Pick<Employee, 'role'> | null): boolean {
-  return employee?.role === 'planning_kijker';
+export function isScheduleViewerRole(
+  employee?: Pick<Employee, 'role'> & Partial<Pick<Employee, 'id' | 'name'>> | null
+): boolean {
+  if (!employee) return false;
+  if (employee.role === 'planning_kijker') return true;
+  if (employee.id === PATRICK_VIEWER_EMPLOYEE_ID) return true;
+  if (employee.name) {
+    const normalized = employee.name
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (normalized === 'patrick verdrengh') return true;
+  }
+  return false;
 }
 
 /**

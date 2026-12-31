@@ -203,7 +203,10 @@ export function deduplicateEmployeesWithRemap<T extends { id: string; name?: str
       if (targetId !== emp.id) {
         idRemap.set(emp.id, targetId);
       }
-      const finalEmp = targetId !== emp.id ? { ...emp, id: targetId } : emp;
+      let finalEmp = targetId !== emp.id ? { ...emp, id: targetId } : emp;
+      if (isPatrick && (finalEmp as any).role !== 'planning_kijker') {
+        finalEmp = { ...finalEmp, role: 'planning_kijker' };
+      }
       idMap.set(targetId, finalEmp);
       if (normName) {
         nameMap.set(normName, targetId);
@@ -320,19 +323,25 @@ export function enrichExistingEmployeesFromDefaults(
   }
 
   return currentEmployees.map(emp => {
-    const def = byId.get(emp.id) || (emp.name ? byName.get(normalizeEmployeeName(emp.name)) : undefined);
-    if (!def) return emp;
+    const normName = emp.name ? normalizeEmployeeName(emp.name) : '';
+    const isPatrick = emp.id === 'emp_patrick_verdrengh' || normName === 'patrick verdrengh';
+    const def = byId.get(emp.id) || (normName ? byName.get(normName) : undefined);
+    if (!def && !isPatrick) return emp;
 
     return {
       ...emp,
-      role: emp.id === 'emp1' ? 'beheerder' : (emp.role || def.role || 'medewerker'),
-      phone: (emp.phone && String(emp.phone).trim()) ? emp.phone : (def.phone || ''),
-      email: (emp.email && String(emp.email).trim()) ? emp.email : (def.email || ''),
-      birthDate: (emp.birthDate && String(emp.birthDate).trim()) ? emp.birthDate : def.birthDate,
-      facebookUrl: (emp.facebookUrl && String(emp.facebookUrl).trim()) ? emp.facebookUrl : def.facebookUrl,
-      color: emp.color || def.color,
-      textBgColor: emp.textBgColor || def.textBgColor,
-      textColor: emp.textColor || def.textColor
+      role: emp.id === 'emp1'
+        ? 'beheerder'
+        : isPatrick
+          ? 'planning_kijker'
+          : (emp.role || def?.role || 'medewerker'),
+      phone: (emp.phone && String(emp.phone).trim()) ? emp.phone : (def?.phone || ''),
+      email: (emp.email && String(emp.email).trim()) ? emp.email : (def?.email || ''),
+      birthDate: (emp.birthDate && String(emp.birthDate).trim()) ? emp.birthDate : def?.birthDate,
+      facebookUrl: (emp.facebookUrl && String(emp.facebookUrl).trim()) ? emp.facebookUrl : def?.facebookUrl,
+      color: emp.color || def?.color,
+      textBgColor: emp.textBgColor || def?.textBgColor,
+      textColor: emp.textColor || def?.textColor
     };
   });
 }
