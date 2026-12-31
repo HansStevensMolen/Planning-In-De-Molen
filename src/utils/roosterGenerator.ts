@@ -2,6 +2,7 @@ import { Shift, Employee, EmployeeAvailability, Department } from '../types';
 import { isMinorStudent, isShiftEndingAfter23, calculateShiftDurationHours, validateExtraConsecutiveDays } from './employeeAgeUtils';
 import { getEffectiveEmployeeAvailability, SPECIAL_DAYS_WEEK_NUMBER } from './weekUtils';
 import { getOpenOptionLabel, getSluitOptionLabel } from './availabilityTimeOptions';
+import { isScheduleViewerRole } from './accessControl';
 
 export interface RequiredSlot {
   period: 'overdag' | 'avond';
@@ -248,15 +249,16 @@ export function generateSmartAutoPlan(
     return [];
   }
 
-  const activeEmployees = employees.filter(e => e.active !== false);
+  const schedulableEmployees = employees.filter(e => e.id !== 'open_shift' && !isScheduleViewerRole(e));
+  const activeEmployees = schedulableEmployees.filter(e => e.active !== false);
   const deptScopedEmployees = departmentScope
     ? activeEmployees.filter(e => (e.department || 'zaal') === departmentScope)
     : activeEmployees;
   const pool = deptScopedEmployees.length > 0
     ? deptScopedEmployees
     : departmentScope
-      ? employees.filter(e => (e.department || 'zaal') === departmentScope)
-      : (activeEmployees.length > 0 ? activeEmployees : employees);
+      ? schedulableEmployees.filter(e => (e.department || 'zaal') === departmentScope)
+      : (activeEmployees.length > 0 ? activeEmployees : schedulableEmployees);
 
   if (pool.length === 0) {
     return [];

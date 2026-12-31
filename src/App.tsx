@@ -10,6 +10,7 @@ import {
 import { Employee, Shift, Notice, SwapRequest, SwapCandidate, ChangeLog, EmployeeAvailability, DayAvailability, WorkedHoursEntry, ManagerWorkLogEntry, Department } from './types';
 import ManagerDashboard from './components/ManagerDashboard';
 import StaffPortal from './components/StaffPortal';
+import ScheduleViewerPortal from './components/ScheduleViewerPortal';
 import InDeMolenLogo from './components/InDeMolenLogo';
 import { formatDurationCompact, getISOWeekFromDate, getLocalDateStr } from './components/ManagerAppTimeTracker';
 import { 
@@ -80,6 +81,7 @@ import {
   deduplicateEmployees, 
   deduplicateEmployeesWithRemap,
   enrichExistingEmployeesFromDefaults,
+  ensureScheduleViewerAccounts,
   filterOutDeletedEmployees,
   normalizeEmployeeName,
   remapShiftsEmployeeIds, 
@@ -116,7 +118,8 @@ import {
   getEnforcedAppModeForStaff,
   getShiftDepartment,
   isManagerRole,
-  isPermanentZaalEmployee
+  isPermanentZaalEmployee,
+  isScheduleViewerRole
 } from './utils/accessControl';
 import { stripOpenShiftPromoNote, sanitizeClaimedOpenShiftNotes } from './utils/openShiftNoteUtils';
 import { isTimestampDuringWeek, buildMidWeekChangeSummary } from './utils/midWeekChangeUtils';
@@ -150,7 +153,13 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const withoutDeleted = filterOutDeletedEmployees(parsed, tombstones.ids, tombstones.names);
           const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
-          return sortEmployeesByFirstName(deduplicateEmployees(enriched));
+          const { employees: withViewers } = ensureScheduleViewerAccounts(
+            enriched,
+            INITIAL_EMPLOYEES,
+            tombstones.ids,
+            tombstones.names
+          );
+          return sortEmployeesByFirstName(deduplicateEmployees(withViewers));
         }
       } catch (e) {
         // ignore
@@ -396,14 +405,19 @@ export default function App() {
     }
   }, [activeTab, currentLoggedInStaff, appMode, setAppMode]);
 
+  const isScheduleViewerActive =
+    activeTab === 'personeel' && isScheduleViewerRole(currentLoggedInStaff);
+
   // Default the kitchen staff portal to English automatically on entry or kitchen staff login
-  // (do not force Dutch permanent zaal staff into English when they merely consult the kitchen schedule)
+  // (do not force Dutch permanent zaal staff or schedule viewers into English)
   const lastKitchenLangAutoKeyRef = useRef<string>('');
   useEffect(() => {
     const isPermanentZaalViewer = isPermanentZaalEmployee(currentLoggedInStaff);
+    const isScheduleViewer = isScheduleViewerRole(currentLoggedInStaff);
     const isKitchenStaffPortal =
       activeTab === 'personeel' &&
       !isPermanentZaalViewer &&
+      !isScheduleViewer &&
       (appMode === 'keuken' ||
         (currentLoggedInStaff && !isManagerRole(currentLoggedInStaff) && getEmployeeDepartment(currentLoggedInStaff) === 'keuken'));
     if (!isKitchenStaffPortal) {
@@ -856,9 +870,16 @@ export default function App() {
           const rawCloud = cloudEmployees || [];
           const withoutDeleted = filterOutDeletedEmployees(rawCloud, tombstones.ids, tombstones.names);
           const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
-          const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(enriched);
+          const { employees: withViewers, added: viewerAccountsAdded } = ensureScheduleViewerAccounts(
+            enriched,
+            INITIAL_EMPLOYEES,
+            tombstones.ids,
+            tombstones.names
+          );
+          const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(withViewers);
           const sorted = sortEmployeesByFirstName(cleanEmployees);
           const needsTeamCloudUpdate =
+            viewerAccountsAdded ||
             idRemap.size > 0 ||
             withoutDeleted.length !== rawCloud.length ||
             sorted.length !== rawCloud.length;
@@ -989,7 +1010,13 @@ export default function App() {
         const tombstones = getDeletedEmployeeTombstones();
         const withoutDeleted = filterOutDeletedEmployees(updatedEmployees, tombstones.ids, tombstones.names);
         const enriched = enrichExistingEmployeesFromDefaults(withoutDeleted, INITIAL_EMPLOYEES);
-        const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(enriched);
+        const { employees: withViewers } = ensureScheduleViewerAccounts(
+          enriched,
+          INITIAL_EMPLOYEES,
+          tombstones.ids,
+          tombstones.names
+        );
+        const { cleanEmployees, idRemap } = deduplicateEmployeesWithRemap(withViewers);
         const sorted = sortEmployeesByFirstName(cleanEmployees);
         setEmployees(sorted);
         localStorage.setItem('cafe_employees', JSON.stringify(sorted));
@@ -2824,6 +2851,28 @@ export default function App() {
     }
   };
 
+  if (isScheduleViewerActive && currentLoggedInStaff) {
+    return (
+      <>
+        <ScheduleViewerPortal
+          viewer={currentLoggedInStaff}
+          employees={employees}
+          shifts={shifts}
+          onLogout={() => {
+            try {
+              localStorage.removeItem('staff_logged_in_id');
+              sessionStorage.removeItem('staff_logged_in_id');
+            } catch {
+              // ignore
+            }
+            setActiveStaffEmployeeId(null);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-orange-50 text-slate-800 flex flex-col antialiased font-sans">
       
@@ -3464,7 +3513,7 @@ export default function App() {
         let bannerNotice: Notice | null = null;
         let isManagerBanner = false;
         if (activeTab === 'personeel') {
-          if (activeStaffEmployee) {
+          if (activeStaffEmployee && !isScheduleViewerRole(activeStaffEmployee)) {
             const visibleForStaff = scopedBannerPool.filter(n => {
               if (n.targetEmployeeId && n.targetEmployeeId !== activeStaffEmployee.id) return false;
               if (n.readBy?.includes(activeStaffEmployee.id) || n.dismissedBy?.includes(activeStaffEmployee.id)) return false;

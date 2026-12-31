@@ -6,7 +6,7 @@ import { sortEmployeesByFirstName, deduplicateEmployees } from '../utils/employe
 import { safeStorage } from '../utils/safeStorage';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getDeptLabel, getStatuutLabel, AppMode } from '../utils/i18n';
-import { canAppearInStaffLoginForMode } from '../utils/accessControl';
+import { canAppearInStaffLoginForMode, isScheduleViewerRole } from '../utils/accessControl';
 
 interface StaffLoginProps {
   employees: Employee[];
@@ -244,7 +244,9 @@ export default function StaffLogin({
                   >
                     {sortedEmployees.map((emp) => (
                       <option key={emp.id} value={emp.id}>
-                        {emp.name} ({getDeptLabel(emp.department, lang)} • {getStatuutLabel(emp.statuut, lang)})
+                        {isScheduleViewerRole(emp)
+                          ? `${emp.name} (${t('Alleen planning • Zaal & Keuken', 'Schedule only • Floor & Kitchen')})`
+                          : `${emp.name} (${getDeptLabel(emp.department, lang)} • ${getStatuutLabel(emp.statuut, lang)})`}
                       </option>
                     ))}
                   </select>
@@ -269,7 +271,9 @@ export default function StaffLogin({
                     <div className="flex-1 min-w-0">
                       <div className="text-xs font-black text-slate-800 truncate">{selectedEmployee.name}</div>
                       <div className="text-[10px] font-semibold text-slate-500">
-                        {getDeptLabel(selectedEmployee.department, lang, true)} • {getStatuutLabel(selectedEmployee.statuut, lang)}
+                        {isScheduleViewerRole(selectedEmployee)
+                          ? t('Alleen planning bekijken • Zaal & Keuken', 'View schedule only • Floor & Kitchen')
+                          : `${getDeptLabel(selectedEmployee.department, lang, true)} • ${getStatuutLabel(selectedEmployee.statuut, lang)}`}
                       </div>
                     </div>
                     <div className="px-2 py-0.5 bg-white border border-orange-200 rounded-lg text-[10px] font-bold text-orange-700">

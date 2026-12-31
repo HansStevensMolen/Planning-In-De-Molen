@@ -123,7 +123,11 @@ function mergeEmployeeRecords<T extends { id: string; name?: string }>(canonical
     textBgColor: c.textBgColor || d.textBgColor,
     textColor: c.textColor || d.textColor,
     pin: (c.pin && c.pin !== '1234') ? c.pin : (d.pin || c.pin || '1234'),
-    role: (c.role === 'beheerder' || d.role === 'beheerder') ? 'beheerder' : (c.role || d.role || 'personeel'),
+    role: (c.role === 'beheerder' || d.role === 'beheerder')
+      ? 'beheerder'
+      : (c.role === 'planning_kijker' || d.role === 'planning_kijker')
+        ? 'planning_kijker'
+        : (c.role || d.role || 'personeel'),
     active: c.active !== false && d.active !== false,
     firstLoginComplete: c.firstLoginComplete || d.firstLoginComplete || false
   };
@@ -162,11 +166,14 @@ export function deduplicateEmployeesWithRemap<T extends { id: string; name?: str
 
     const normName = emp.name ? normalizeEmployeeName(emp.name) : '';
     const isHans = emp.id === 'emp1' || normName === 'hans stevens';
+    const isPatrick = emp.id === 'emp_patrick_verdrengh' || normName === 'patrick verdrengh';
 
     // Vind of deze medewerker al bestaat op ID of op naam
     let canonicalId: string | null = null;
     if (isHans) {
       canonicalId = 'emp1';
+    } else if (isPatrick) {
+      canonicalId = 'emp_patrick_verdrengh';
     } else if (idMap.has(emp.id)) {
       canonicalId = emp.id;
     } else if (normName && nameMap.has(normName)) {
@@ -178,7 +185,7 @@ export function deduplicateEmployeesWithRemap<T extends { id: string; name?: str
       const incomingIsPreferred = preferredIds && preferredIds.has(emp.id);
       const currentIsPreferred = preferredIds && preferredIds.has(currentCanonical.id);
 
-      if (!isHans && incomingIsPreferred && !currentIsPreferred) {
+      if (!isHans && !isPatrick && incomingIsPreferred && !currentIsPreferred) {
         idRemap.set(currentCanonical.id, emp.id);
         const merged = mergeEmployeeRecords(emp, currentCanonical);
         idMap.delete(currentCanonical.id);
@@ -192,11 +199,11 @@ export function deduplicateEmployeesWithRemap<T extends { id: string; name?: str
         idMap.set(canonicalId, merged);
       }
     } else {
-      const targetId = isHans ? 'emp1' : emp.id;
-      if (isHans && emp.id !== 'emp1') {
-        idRemap.set(emp.id, 'emp1');
+      const targetId = isHans ? 'emp1' : isPatrick ? 'emp_patrick_verdrengh' : emp.id;
+      if (targetId !== emp.id) {
+        idRemap.set(emp.id, targetId);
       }
-      const finalEmp = isHans && emp.id !== 'emp1' ? { ...emp, id: 'emp1' } : emp;
+      const finalEmp = targetId !== emp.id ? { ...emp, id: targetId } : emp;
       idMap.set(targetId, finalEmp);
       if (normName) {
         nameMap.set(normName, targetId);
@@ -328,6 +335,45 @@ export function enrichExistingEmployeesFromDefaults(
       textColor: emp.textColor || def.textColor
     };
   });
+}
+
+/**
+ * Zorgt ervoor dat ingebouwde read-only planning-kijker accounts (zoals Patrick Verdrengh)
+ * automatisch beschikbaar zijn in bestaande cloud-databases zonder ze terug te plaatsen
+ * indien de beheerder ze expliciet heeft verwijderd.
+ */
+export function ensureScheduleViewerAccounts(
+  currentEmployees: Employee[],
+  defaultEmployees: Employee[],
+  deletedIds: string[] = [],
+  deletedNames: string[] = []
+): { employees: Employee[]; added: boolean } {
+  const viewerDefaults = defaultEmployees.filter(e => e && e.role === 'planning_kijker');
+  if (viewerDefaults.length === 0) {
+    return { employees: currentEmployees, added: false };
+  }
+
+  const deletedIdSet = new Set(deletedIds.filter(Boolean));
+  const deletedNameSet = new Set(deletedNames.map(n => normalizeEmployeeName(n)).filter(Boolean));
+  const existingIds = new Set(currentEmployees.map(e => e.id));
+  const existingNames = new Set(currentEmployees.map(e => normalizeEmployeeName(e.name)));
+
+  const toAppend: Employee[] = [];
+  for (const viewer of viewerDefaults) {
+    const norm = normalizeEmployeeName(viewer.name);
+    if (deletedIdSet.has(viewer.id) || (norm && deletedNameSet.has(norm))) continue;
+    if (existingIds.has(viewer.id) || (norm && existingNames.has(norm))) continue;
+    toAppend.push(viewer);
+  }
+
+  if (toAppend.length === 0) {
+    return { employees: currentEmployees, added: false };
+  }
+
+  return {
+    employees: [...currentEmployees, ...toAppend],
+    added: true
+  };
 }
 
 /**

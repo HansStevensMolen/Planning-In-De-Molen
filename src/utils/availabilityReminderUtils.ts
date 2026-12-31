@@ -2,6 +2,7 @@ import { Department, Employee, EmployeeAvailability, Notice, AppSettings } from 
 import { CURRENT_WEEK_NUMBER, getWeekMeta, getEffectiveEmployeeAvailability, getDateOfISOWeek } from './weekUtils';
 import { cleanBelgianPhoneNumber } from './notificationUtils';
 import { safeStorage } from './safeStorage';
+import { isScheduleViewerRole } from './accessControl';
 
 /**
  * Result of checking which employees need an availability reminder.
@@ -50,8 +51,10 @@ export function checkUpcomingAvailabilityReminders(
   const todayStr = currentDate.toISOString().split('T')[0]; // "YYYY-MM-DD"
   const alreadyRunToday = appSettings?.lastAutoReminderRunDate === todayStr;
 
-  // Filter team members (exclude manager and open_shift)
-  const teamEmployees = employees.filter(e => e.active && e.id !== 'emp1' && e.id !== 'open_shift');
+  // Filter team members (exclude manager, open_shift, and read-only schedule viewers)
+  const teamEmployees = employees.filter(
+    e => e.active && e.id !== 'emp1' && e.id !== 'open_shift' && !isScheduleViewerRole(e)
+  );
 
   const missingEmployees: Employee[] = [];
   const submittedEmployees: Employee[] = [];

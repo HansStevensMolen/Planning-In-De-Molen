@@ -1307,6 +1307,22 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "active": true,
     "statuut": "Student",
     "facebookUrl": "https://www.facebook.com/ynske.cukon"
+  },
+  {
+    "id": "emp_patrick_verdrengh",
+    "name": "Patrick Verdrengh",
+    "department": "zaal",
+    "statuut": "Vast",
+    "experience": "Verantwoordelijke",
+    "role": "planning_kijker",
+    "color": "#0f766e",
+    "textBgColor": "bg-teal-50 border-teal-200",
+    "textColor": "text-teal-700",
+    "email": "",
+    "phone": "",
+    "active": true,
+    "firstLoginComplete": true,
+    "pin": "1234"
   }
 ];
 

@@ -87,7 +87,7 @@ import {
 } from '../utils/i18n';
 import { Employee, Shift, Notice, SwapRequest, ChangeLog, EmployeeStatuut, ExperienceLevel, EmployeeAvailability, DayAvailability, Department, KitchenTask, WeekMeta, AppSettings, WorkedHoursEntry, ManagerWorkLogEntry, ScheduleBackup } from '../types';
 import { isKitchenRelatedNotice, resolveNoticeDepartment } from '../utils/noticeUtils';
-import { getEmployeeDepartment, getShiftDepartment } from '../utils/accessControl';
+import { getEmployeeDepartment, getShiftDepartment, isScheduleViewerRole } from '../utils/accessControl';
 import NotificationModal from './NotificationModal';
 import SendWeekScheduleModal from './SendWeekScheduleModal';
 import SendOpenShiftsModal from './SendOpenShiftsModal';
@@ -546,7 +546,7 @@ export default function ManagerDashboard({
     phone: '', 
     facebookUrl: '', 
     pin: '1234',
-    role: 'medewerker' as 'medewerker' | 'beheerder',
+    role: 'medewerker' as 'medewerker' | 'beheerder' | 'planning_kijker',
     manualLastScheduledDate: '',
     kitchenTasks: [] as KitchenTask[]
   });
@@ -568,7 +568,7 @@ export default function ManagerDashboard({
   const [editEmpPhone, setEditEmpPhone] = useState('');
   const [editEmpFacebook, setEditEmpFacebook] = useState('');
   const [editEmpPin, setEditEmpPin] = useState('1234');
-  const [editEmpRole, setEditEmpRole] = useState<'medewerker' | 'beheerder'>('medewerker');
+  const [editEmpRole, setEditEmpRole] = useState<'medewerker' | 'beheerder' | 'planning_kijker'>('medewerker');
   const [editEmpKitchenTasks, setEditEmpKitchenTasks] = useState<KitchenTask[]>([]);
   const [selectedAvatarEmployee, setSelectedAvatarEmployee] = useState<Employee | null>(null);
 
@@ -604,9 +604,9 @@ export default function ManagerDashboard({
   const [showSchedulePrintModal, setShowSchedulePrintModal] = useState(false);
   const [showPreliminaryPreviewModal, setShowPreliminaryPreviewModal] = useState(false);
 
-  // Scoped datasets for Kitchen Mode (preserving Zaal data safely in Firestore)
+  // Scoped datasets for Kitchen Mode (preserving Zaal data safely in Firestore; excluding read-only schedule viewers from shift rosters)
   const scopedEmployees = useMemo(() => {
-    const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'open_shift');
+    const deduped = deduplicateEmployees(employees).filter(e => e.id !== 'open_shift' && !isScheduleViewerRole(e));
     return isKitchenMode ? deduped.filter(e => getEmployeeDepartment(e) === 'keuken') : deduped;
   }, [employees, isKitchenMode]);
 
@@ -1820,7 +1820,13 @@ export default function ManagerDashboard({
     setEditEmpPhone(emp.phone || '');
     setEditEmpFacebook(emp.facebookUrl || '');
     setEditEmpPin(emp.pin || '1234');
-    setEditEmpRole(emp.role === 'beheerder' ? 'beheerder' : 'medewerker');
+    setEditEmpRole(
+      emp.role === 'beheerder'
+        ? 'beheerder'
+        : emp.role === 'planning_kijker'
+          ? 'planning_kijker'
+          : 'medewerker'
+    );
     setEditEmpKitchenTasks(sanitizeKitchenTasks(emp.kitchenTasks));
   };
 
@@ -5442,7 +5448,7 @@ export default function ManagerDashboard({
       {/* 1b. BESCHIKBAARHEID TAB - STRICTLY ADMIN ONLY */}
       {activeSubTab === 'beschikbaarheid' && (() => {
         const activeAvailDept: 'all' | Department = isKitchenMode ? 'keuken' : managerAvailDeptFilter;
-        const fullAvailPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'open_shift');
+        const fullAvailPool = isKitchenMode ? scopedEmployees : deduplicateEmployees(employees).filter(e => e.id !== 'open_shift' && !isScheduleViewerRole(e));
         const availZaalPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'zaal');
         const availKeukenPool = fullAvailPool.filter(e => getEmployeeDepartment(e) === 'keuken');
         const availPool = activeAvailDept === 'all'
@@ -8090,10 +8096,11 @@ export default function ManagerDashboard({
                         </label>
                         <select
                           value={editEmpRole}
-                          onChange={(e) => setEditEmpRole(e.target.value as 'medewerker' | 'beheerder')}
+                          onChange={(e) => setEditEmpRole(e.target.value as 'medewerker' | 'beheerder' | 'planning_kijker')}
                           className="w-full bg-white border border-slate-300 text-slate-850 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-bold cursor-pointer"
                         >
                           <option value="medewerker">Medewerker (Personeelsportaal)</option>
+                          <option value="planning_kijker">Alleen planning (Zaal &amp; Keuken bekijken)</option>
                           <option value="beheerder">👑 Beheerder (Beheerdersdashboard toegang)</option>
                         </select>
                       </div>
@@ -8188,6 +8195,11 @@ export default function ManagerDashboard({
                               {emp.role === 'beheerder' && (
                                 <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-200 text-amber-950 border border-amber-300 shadow-2xs">
                                   👑 Beheerder
+                                </span>
+                              )}
+                              {emp.role === 'planning_kijker' && (
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-teal-100 text-teal-900 border border-teal-300 shadow-2xs">
+                                  Alleen planning (Zaal &amp; Keuken)
                                 </span>
                               )}
                               {renderStatuutBadge(emp.statuut)}
@@ -10871,16 +10883,19 @@ export default function ManagerDashboard({
                   </label>
                   <select
                     value={newEmp.role || 'medewerker'}
-                    onChange={(e) => setNewEmp({ ...newEmp, role: e.target.value as 'medewerker' | 'beheerder' })}
+                    onChange={(e) => setNewEmp({ ...newEmp, role: e.target.value as 'medewerker' | 'beheerder' | 'planning_kijker' })}
                     className="w-full bg-white border border-slate-300 text-slate-850 rounded-xl px-3 py-2 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-orange-500 cursor-pointer"
                   >
                     <option value="medewerker">Medewerker (Toegang tot Personeelsportaal)</option>
+                    <option value="planning_kijker">Alleen planning (Zaal &amp; Keuken bekijken)</option>
                     <option value="beheerder">👑 Beheerder (Volledige toegang tot Beheerdersdashboard)</option>
                   </select>
                   <p className="text-[10px] text-slate-600 leading-tight">
                     {newEmp.role === 'beheerder' 
                       ? '👑 Deze beheerder kan inloggen in het Beheerdersdashboard met zijn/haar naam of e-mail en pincode.'
-                      : 'Medewerkers hebben toegang tot hun eigen shifts, beschikbaarheden en ruilverzoeken.'}
+                      : newEmp.role === 'planning_kijker'
+                        ? 'Alleen-lezen account: ziet uitsluitend een eenvoudige planning per dag voor Zaal en/of Keuken.'
+                        : 'Medewerkers hebben toegang tot hun eigen shifts, beschikbaarheden en ruilverzoeken.'}
                   </p>
                 </div>
 

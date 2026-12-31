@@ -6,6 +6,7 @@ import {
   isSpecialDaysWeek
 } from './weekUtils';
 import { formatShiftRangeDisplay } from './i18n';
+import { isScheduleViewerRole } from './accessControl';
 
 export const DAYS_OF_WEEK = [
   'Maandag',
@@ -36,9 +37,10 @@ export function findAvailableUnscheduledStaffForShift(
   const shiftDay = shift.day;
 
   return allEmployees.filter(emp => {
-    // 1. Exclude manager (emp1) and open_shift placeholder
+    // 1. Exclude manager (emp1), open_shift placeholder, and read-only schedule viewers
     if (emp.id === 'emp1' && emp.role === 'beheerder') return false;
     if (emp.id === 'open_shift') return false;
+    if (isScheduleViewerRole(emp)) return false;
     if (!emp.active) return false;
 
     // 2. Exclude current owner of the shift (if any)

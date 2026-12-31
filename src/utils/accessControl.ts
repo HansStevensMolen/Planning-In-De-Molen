@@ -25,8 +25,28 @@ export function getShiftDepartment(shift: Shift, employees: Employee[] = []): De
   return 'zaal';
 }
 
+export const PATRICK_VIEWER_EMPLOYEE_ID = 'emp_patrick_verdrengh';
+
 export function isManagerRole(employee?: Pick<Employee, 'role'> | null): boolean {
   return employee?.role === 'beheerder';
+}
+
+/**
+ * Read-only schedule viewer role (e.g., Patrick Verdrengh) who can ONLY view
+ * the Zaal and/or Keuken schedules without editing, swaps, availability, or manager tools.
+ */
+export function isScheduleViewerRole(employee?: Pick<Employee, 'role'> | null): boolean {
+  return employee?.role === 'planning_kijker';
+}
+
+/**
+ * Operational staff member who can be scheduled for shifts and submit availability.
+ * Excludes open_shift placeholders and read-only schedule viewer accounts.
+ */
+export function isOperationalStaffEmployee(
+  employee?: Pick<Employee, 'id' | 'role'> | null
+): boolean {
+  return Boolean(employee && employee.id !== 'open_shift' && !isScheduleViewerRole(employee));
 }
 
 /**
@@ -35,7 +55,7 @@ export function isManagerRole(employee?: Pick<Employee, 'role'> | null): boolean
 export function isPermanentZaalEmployee(
   employee?: Pick<Employee, 'department' | 'statuut' | 'role'> | null
 ): boolean {
-  if (!employee || isManagerRole(employee)) return false;
+  if (!employee || isManagerRole(employee) || isScheduleViewerRole(employee)) return false;
   return getEmployeeDepartment(employee) === 'zaal' && employee.statuut === 'Vast';
 }
 
@@ -47,7 +67,7 @@ export function canViewZaalSection(
   employee?: Pick<Employee, 'department' | 'role'> | null
 ): boolean {
   if (!employee) return true;
-  if (isManagerRole(employee)) return true;
+  if (isManagerRole(employee) || isScheduleViewerRole(employee)) return true;
   return getEmployeeDepartment(employee) === 'zaal';
 }
 
@@ -55,6 +75,7 @@ export function canViewZaalSection(
  * Whether an employee may view the Keuken planning (kitchen schedule).
  * Allowed for:
  * - Managers ('beheerder')
+ * - Read-only schedule viewers ('planning_kijker')
  * - Kitchen staff (department === 'keuken')
  * - Permanent ('Vast') Zaal staff (read-only consultation)
  * Non-permanent Zaal staff (Flexi, Jobstudent, etc.) may NEVER view the kitchen planning.
@@ -63,7 +84,7 @@ export function canViewKitchenPlanning(
   employee?: Pick<Employee, 'department' | 'statuut' | 'role'> | null
 ): boolean {
   if (!employee) return false;
-  if (isManagerRole(employee)) return true;
+  if (isManagerRole(employee) || isScheduleViewerRole(employee)) return true;
   if (getEmployeeDepartment(employee) === 'keuken') return true;
   return isPermanentZaalEmployee(employee);
 }
@@ -74,21 +95,23 @@ export function canViewKitchenPlanning(
 export function canInteractWithKitchenSection(
   employee?: Pick<Employee, 'department' | 'role'> | null
 ): boolean {
-  if (!employee) return false;
+  if (!employee || isScheduleViewerRole(employee)) return false;
   if (isManagerRole(employee)) return true;
   return getEmployeeDepartment(employee) === 'keuken';
 }
 
 /**
  * Determines which employees may appear and sign in on StaffLogin for a given portal mode.
- * - 'keuken' login: only kitchen employees
- * - 'zaal' login: only zaal employees (kitchen staff are excluded)
+ * - Read-only schedule viewers ('planning_kijker') appear in both Zaal and Keuken login screens
+ * - 'keuken' login: kitchen employees (+ schedule viewers)
+ * - 'zaal' login: zaal employees (+ schedule viewers; kitchen staff are excluded)
  */
 export function canAppearInStaffLoginForMode(
   employee: Pick<Employee, 'department' | 'active' | 'role'>,
   mode: AppMode
 ): boolean {
   if (employee.active === false) return false;
+  if (isScheduleViewerRole(employee)) return true;
   const dept = getEmployeeDepartment(employee);
   if (mode === 'keuken') {
     return dept === 'keuken';
@@ -105,7 +128,7 @@ export function isEmployeeAllowedInPortalMode(
   mode: AppMode
 ): boolean {
   if (!employee) return true;
-  if (isManagerRole(employee)) return true;
+  if (isManagerRole(employee) || isScheduleViewerRole(employee)) return true;
   if (mode === 'keuken') {
     return canViewKitchenPlanning(employee);
   }
@@ -115,6 +138,7 @@ export function isEmployeeAllowedInPortalMode(
 /**
  * Returns the forced portal mode for a logged-in non-manager staff member if they are
  * currently in a portal mode they are not allowed to access.
+ * - Schedule viewers -> allowed in both (dedicated view)
  * - Kitchen staff -> always 'keuken' (never allowed in 'zaal')
  * - Permanent ('Vast') Zaal staff -> allowed in both 'zaal' and read-only 'keuken'
  * - Non-permanent Zaal staff -> always 'zaal' (never allowed in 'keuken')
@@ -123,7 +147,7 @@ export function getEnforcedAppModeForStaff(
   employee: Pick<Employee, 'department' | 'statuut' | 'role'> | null | undefined,
   currentMode: AppMode
 ): AppMode {
-  if (!employee || isManagerRole(employee)) return currentMode;
+  if (!employee || isManagerRole(employee) || isScheduleViewerRole(employee)) return currentMode;
   if (getEmployeeDepartment(employee) === 'keuken') return 'keuken';
   if (currentMode === 'keuken' && !canViewKitchenPlanning(employee)) return 'zaal';
   return currentMode;

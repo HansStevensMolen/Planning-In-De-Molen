@@ -46,7 +46,7 @@ export interface Employee {
   department: Department;
   statuut: EmployeeStatuut;
   experience: ExperienceLevel;
-  role?: 'beheerder' | 'medewerker' | 'personeel';
+  role?: 'beheerder' | 'medewerker' | 'personeel' | 'planning_kijker';
   contractDaysPerWeek?: number; // e.g. 4 for Pat & Matthias (fulltime 4 dagen regime), 5 for standard Vast
   color: string; // Used for UI backgrounds/borders
   textBgColor: string; // Tailwind background color

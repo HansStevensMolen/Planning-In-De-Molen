@@ -58,7 +58,8 @@ import {
   getEmployeeDepartment,
   getShiftDepartment,
   isManagerRole,
-  isPermanentZaalEmployee
+  isPermanentZaalEmployee,
+  isScheduleViewerRole
 } from '../utils/accessControl';
 import StaffProfileModal from './StaffProfileModal';
 import { downloadInDeMolenPdf } from '../utils/inDeMolenPdfGenerator';
@@ -518,6 +519,12 @@ export default function StaffPortal({
         localStorage.removeItem('staff_logged_in_id');
       }
     } catch {}
+    if (onAuthChange) {
+      onAuthChange(employee.id);
+    }
+    if (isScheduleViewerRole(employee)) {
+      return;
+    }
     setSuccessMsg(
       t(
         `Welkom terug, ${employee.name}! Je bent veilig ingelogd in je persoonlijke portaal.`,
@@ -729,11 +736,12 @@ export default function StaffPortal({
   );
 
   const scopedColleagues = React.useMemo(() => {
+    const operationalStaff = employees.filter(e => !isScheduleViewerRole(e));
     if (isEmployeeManager) {
-      return isKitchenMode ? employees.filter(e => getEmployeeDepartment(e) === 'keuken') : employees;
+      return isKitchenMode ? operationalStaff.filter(e => getEmployeeDepartment(e) === 'keuken') : operationalStaff;
     }
     const allowedDept: Department = isKitchenStaff ? 'keuken' : 'zaal';
-    return employees.filter(e => getEmployeeDepartment(e) === allowedDept);
+    return operationalStaff.filter(e => getEmployeeDepartment(e) === allowedDept);
   }, [employees, isEmployeeManager, isKitchenMode, isKitchenStaff]);
 
   // Sync default department filters when mode or logged-in employee changes
@@ -773,7 +781,7 @@ export default function StaffPortal({
 
   // Dedicated Kitchen ('keuken') derived data for the Kitchen portal tab
   const kitchenStaff = React.useMemo(
-    () => sortEmployeesByFirstName(deduplicateEmployees(employees.filter(e => e.department === 'keuken'))),
+    () => sortEmployeesByFirstName(deduplicateEmployees(employees.filter(e => e.department === 'keuken' && !isScheduleViewerRole(e)))),
     [employees]
   );
 
@@ -2963,11 +2971,12 @@ export default function StaffPortal({
                 <button
                   type="button"
                   onClick={() => {
+                    const operationalStaff = employees.filter(e => !isScheduleViewerRole(e));
                     const targetEmps = (isEffectiveKitchenPortal || (isEmployeeManager && rosterDeptFilter === 'keuken'))
-                      ? employees.filter(e => getEmployeeDepartment(e) === 'keuken')
+                      ? operationalStaff.filter(e => getEmployeeDepartment(e) === 'keuken')
                       : (isEmployeeManager && rosterDeptFilter === 'all')
-                        ? employees
-                        : employees.filter(e => getEmployeeDepartment(e) === 'zaal');
+                        ? operationalStaff
+                        : operationalStaff.filter(e => getEmployeeDepartment(e) === 'zaal');
                     downloadInDeMolenPdf(selectedRosterWeek, targetEmps, publishedTeamShifts, undefined, lang);
                   }}
                   className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
